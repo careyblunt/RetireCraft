@@ -16,7 +16,7 @@ use super::common::{Reading, commit, read_household};
 use super::data::{
     Boundary, EventData, EventEndData, EventOverrideData, EventRow, EventScope, OfEvent, SetOverride, args,
 };
-use super::event_task::{fresh_events, point_problem};
+use super::event_task::{fresh_events, point_problem, task_title};
 use super::events::{EventKey, EventsIntent, EventsModel};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -322,11 +322,13 @@ impl EventsModel {
         // typed it gives way.
         if let Some(task) = self.task.as_mut() {
             if task.changed() {
-                let why = tr(
-                    "Add or change an event is still open with what was typed: save it or cancel it, then change the shared event.",
+                // Named as its tile names it: a life-event tile's task by its own title (#505).
+                let why = trf(
+                    "{task} is still open with what was typed: save it or cancel it, then change the shared event.",
+                    &[("task", task_title(task.preset))],
                 );
-                self.said.push(why.to_owned());
-                task.kept = Some(why.to_owned());
+                self.said.push(why.clone());
+                task.kept = Some(why);
                 self.kept_task = true;
                 return;
             }

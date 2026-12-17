@@ -212,6 +212,141 @@ impl EventTask {
     }
 }
 
+/// The presets of the Events hub's tiles, in the order they are offered (#499): the life-event tiles, each opening the
+/// task with its one effect already chosen, then the generic task, `None`. A life-event tile is added by giving its
+/// preset a place here and its words in [`task_title`] and the functions after it.
+pub const TILE_PRESETS: [Option<NewEffect>; 5] =
+    [Some(NewEffect::PaymentOut), Some(NewEffect::MoneyIn), Some(NewEffect::Spending), Some(NewEffect::Income), None];
+
+/// The title of the tile that opens the task with `preset`, verb first; also its button's name.
+pub fn task_title(preset: Option<NewEffect>) -> &'static str {
+    match preset {
+        Some(NewEffect::PaymentOut) => tr("Add a one-off payment out"),
+        Some(NewEffect::MoneyIn) => tr("Add a one-off payment in"),
+        Some(NewEffect::Spending) => tr("Add a period of extra spending"),
+        Some(NewEffect::Income) => tr("Add a period of extra income"),
+        _ => tr("Add or change an event"),
+    }
+}
+
+/// The one sentence the tile that opens the task with `preset` says of it.
+pub fn task_description(preset: Option<NewEffect>) -> &'static str {
+    match preset {
+        Some(NewEffect::PaymentOut) => {
+            tr("Adds or changes a single payment out on one date, such as a wedding, a car or a gift to family.")
+        }
+        Some(NewEffect::MoneyIn) => {
+            tr("Adds or changes a single sum coming in on one date, such as an inheritance, a windfall or a gift.")
+        }
+        Some(NewEffect::Spending) => {
+            tr("Adds or changes spending each year from a start to an end, such as school fees or care costs.")
+        }
+        Some(NewEffect::Income) => {
+            tr("Adds or changes income each year from a start to an end, such as part-time work or a rental.")
+        }
+        _ => tr("Adds an event, or changes or removes one: when it happens and what it does."),
+    }
+}
+
+/// The heading of the task screen opened with `preset`, naming the hub and the task.
+pub fn task_heading(preset: Option<NewEffect>) -> &'static str {
+    match preset {
+        Some(NewEffect::PaymentOut) => tr("Events: add a one-off payment out"),
+        Some(NewEffect::MoneyIn) => tr("Events: add a one-off payment in"),
+        Some(NewEffect::Spending) => tr("Events: add a period of extra spending"),
+        Some(NewEffect::Income) => tr("Events: add a period of extra income"),
+        _ => tr("Events: add or change an event"),
+    }
+}
+
+/// The confirm of the task opened with `preset`, on a new event.
+pub fn task_add(preset: Option<NewEffect>) -> &'static str {
+    match preset {
+        Some(NewEffect::PaymentOut) => tr("Add the one-off payment out"),
+        Some(NewEffect::MoneyIn) => tr("Add the one-off payment in"),
+        Some(NewEffect::Spending) => tr("Add the period of extra spending"),
+        Some(NewEffect::Income) => tr("Add the period of extra income"),
+        _ => tr("Add the event"),
+    }
+}
+
+/// What the live region says once the task opened with `preset` has added an event named `name`, living in `scope`, in
+/// the plan named `plan`: a whole sentence for each task, so no phrase is put into another sentence (rule 16).
+fn said_added(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: &str) -> String {
+    match (preset, scope) {
+        (Some(NewEffect::PaymentOut), EventScope::Household) => {
+            trf("Added the one-off payment out {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::PaymentOut), EventScope::Scenario) => {
+            trf("Added the one-off payment out {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Household) => {
+            trf("Added the one-off payment in {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Scenario) => {
+            trf("Added the one-off payment in {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Spending), EventScope::Household) => {
+            trf("Added the period of extra spending {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Spending), EventScope::Scenario) => {
+            trf("Added the period of extra spending {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Income), EventScope::Household) => {
+            trf("Added the period of extra income {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Income), EventScope::Scenario) => {
+            trf("Added the period of extra income {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (_, EventScope::Household) => trf("Added the event {name}, shared by every plan.", &[("name", name)]),
+        (_, EventScope::Scenario) => trf("Added the event {name}, in {plan} only.", &[("name", name), ("plan", plan)]),
+    }
+}
+
+/// What the live region says once the task opened with `preset` has changed the event named `name`, as
+/// [`said_added`] says an event added.
+fn said_changed(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: &str) -> String {
+    match (preset, scope) {
+        (Some(NewEffect::PaymentOut), EventScope::Household) => {
+            trf("Changed the one-off payment out {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::PaymentOut), EventScope::Scenario) => {
+            trf("Changed the one-off payment out {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Household) => {
+            trf("Changed the one-off payment in {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Scenario) => {
+            trf("Changed the one-off payment in {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Spending), EventScope::Household) => {
+            trf("Changed the period of extra spending {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Spending), EventScope::Scenario) => {
+            trf("Changed the period of extra spending {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Income), EventScope::Household) => {
+            trf("Changed the period of extra income {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Income), EventScope::Scenario) => {
+            trf("Changed the period of extra income {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (_, EventScope::Household) => trf("Changed the event {name}, in every plan.", &[("name", name)]),
+        (_, EventScope::Scenario) => trf("Changed the event {name}, in {plan}.", &[("name", name), ("plan", plan)]),
+    }
+}
+
+/// How many events the tile with `preset` counts, `n` of them, in its own words: "2 one-off payments out".
+fn tile_count(preset: Option<NewEffect>, n: u64) -> String {
+    match preset {
+        Some(NewEffect::PaymentOut) => trn(n, "{n} one-off payment out", "{n} one-off payments out"),
+        Some(NewEffect::MoneyIn) => trn(n, "{n} one-off payment in", "{n} one-off payments in"),
+        Some(NewEffect::Spending) => trn(n, "{n} period of extra spending", "{n} periods of extra spending"),
+        Some(NewEffect::Income) => trn(n, "{n} period of extra income", "{n} periods of extra income"),
+        _ => trn(n, "{n} event", "{n} events"),
+    }
+}
+
 /// Whether `event` is one a task with `preset` offers: any, with none; with one, an event whose effects are just one
 /// effect of that kind (#499: an event with several effects, or with none, is changed through the generic task).
 pub fn fits(event: &EventData, preset: Option<NewEffect>) -> bool {
@@ -428,7 +563,7 @@ impl EventsModel {
             .collect();
         match (offered.len(), stray.as_slice()) {
             (0, _) => TileStatus::Nothing,
-            (n, []) => TileStatus::Count(trn(count(n), "{n} event", "{n} events")),
+            (n, []) => TileStatus::Count(tile_count(preset, count(n))),
             (_, [(event, off)]) => TileStatus::Attention(trf(
                 "{event} is dated from {off}, switched off in this plan",
                 &[("event", event), ("off", off)],
@@ -472,14 +607,13 @@ impl EventsModel {
     /// something typed is kept when it is asked for again, as another screen's link asks: what was typed is not dropped,
     /// and it says why, in the live region and at its top.
     pub(super) fn open_task(&mut self, preset: Option<NewEffect>) {
-        if self.task.as_ref().is_some_and(EventTask::changed) {
-            let why = tr(
-                "Add or change an event is still open with what was typed: save it or cancel it, then add the event.",
+        if let Some(task) = self.task.as_mut().filter(|task| task.changed()) {
+            let why = trf(
+                "{task} is still open with what was typed: save it or cancel it, then add the event.",
+                &[("task", task_title(task.preset))],
             );
-            self.said.push(why.to_owned());
-            if let Some(task) = self.task.as_mut() {
-                task.kept = Some(why.to_owned());
-            }
+            self.said.push(why.clone());
+            task.kept = Some(why);
             return;
         }
         let place = self.shell_at.clone();
@@ -621,29 +755,13 @@ impl EventsModel {
         let name = self.name_once(&key, &event.name);
         let request = PutEvent { household: &household, scope, scenario: scenario.as_deref(), event: &event };
         let (op, done) = match now.flatten() {
-            None => (
-                ADD_EVENT,
-                match scope {
-                    EventScope::Household => trf("Added the event {name}, shared by every plan.", &[("name", &name)]),
-                    EventScope::Scenario => {
-                        trf("Added the event {name}, in {plan} only.", &[("name", &name), ("plan", &plan)])
-                    }
-                },
-            ),
+            None => (ADD_EVENT, said_added(task.preset, scope, &name, &plan)),
             Some(now) if now == event => {
                 self.task = None;
                 self.said.push(tr("Nothing was changed.").to_owned());
                 return;
             }
-            Some(_) => (
-                UPDATE_EVENT,
-                match scope {
-                    EventScope::Household => trf("Changed the event {name}, in every plan.", &[("name", &name)]),
-                    EventScope::Scenario => {
-                        trf("Changed the event {name}, in {plan}.", &[("name", &name), ("plan", &plan)])
-                    }
-                },
-            ),
+            Some(_) => (UPDATE_EVENT, said_changed(task.preset, scope, &name, &plan)),
         };
         let outcome = commit(shell, Some(&fresh), op, args(&request), &done);
         if self.took(outcome) {
@@ -706,6 +824,16 @@ impl EventsModel {
                 planning.debts.extend(loan.iter().map(|l| l.id.clone()));
             }
             effects.extend(made);
+        }
+        // A life-event tile's task saves only an event its tile offers: one that does just its one thing (#505 review).
+        if let Some(kind) = task.preset
+            && !matches!(effects.as_slice(), [one] if NewEffect::of(one) == kind)
+        {
+            let why = trf(
+                "{task} saves only an event that does just this one thing: change this one through Add or change an event.",
+                &[("task", task_title(Some(kind)))],
+            );
+            return Err((EventField::Whole, why));
         }
         if task.held {
             return Err((
@@ -804,7 +932,10 @@ mod tests {
         assert_eq!(ids(Some(NewEffect::Spending)), ["fees"], "spending alone, not spending and a payment");
         assert_eq!(ids(Some(NewEffect::PaymentOut)), ["gift"], "a payment out alone");
         assert_eq!(ids(Some(NewEffect::MoneyIn)), Vec::<String>::new(), "a payment out is not money in");
-        assert_eq!(model.event_tile_status(Some(NewEffect::PaymentOut)), TileStatus::Count("1 event".to_owned()));
+        assert_eq!(
+            model.event_tile_status(Some(NewEffect::PaymentOut)),
+            TileStatus::Count("1 one-off payment out".to_owned())
+        );
         model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::PaymentOut)));
         let task = model.event_task().ok_or("the task opens")?;
         let kinds: Vec<NewEffect> = task.draft.effects.iter().map(|e| e.effect.kind()).collect();

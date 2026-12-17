@@ -82,6 +82,14 @@ pub enum Form {
     Phase,
     /// Withdrawals: a new conversion.
     Conversion,
+    /// Events: the "Add a one-off payment out" task, on a new one (#505).
+    PaymentOut,
+    /// Events: the "Add a one-off payment in" task, on a new one (#505).
+    PaymentIn,
+    /// Events: the "Add a period of extra spending" task, on a new one (#505).
+    ExtraSpending,
+    /// Events: the "Add a period of extra income" task, on a new one (#505).
+    ExtraIncome,
     /// Events: the "Add or change an event" task, on a new event (#504).
     Event,
     /// Events: the "Add or change an event" task, with the first event chosen and "Add an effect" pressed (#504).
@@ -92,7 +100,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 25] = [
+    pub const ALL: [Form; 29] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -115,6 +123,10 @@ impl Form {
         Form::Move,
         Form::Phase,
         Form::Conversion,
+        Form::PaymentOut,
+        Form::PaymentIn,
+        Form::ExtraSpending,
+        Form::ExtraIncome,
         Form::Event,
         Form::Effect,
         Form::Override,
@@ -145,6 +157,10 @@ impl Form {
             Form::Move => "new-move",
             Form::Phase => "new-phase",
             Form::Conversion => "new-conversion",
+            Form::PaymentOut => "new-payment-out",
+            Form::PaymentIn => "new-payment-in",
+            Form::ExtraSpending => "new-extra-spending",
+            Form::ExtraIncome => "new-extra-income",
             Form::Event => "new-event",
             Form::Effect => "new-effect",
             Form::Override => "change-shared-event",
@@ -168,7 +184,13 @@ impl Form {
             Form::Expense | Form::Rule | Form::Guardrail | Form::Search => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
-            Form::Event | Form::Effect | Form::Override => View::Events,
+            Form::PaymentOut
+            | Form::PaymentIn
+            | Form::ExtraSpending
+            | Form::ExtraIncome
+            | Form::Event
+            | Form::Effect
+            | Form::Override => View::Events,
         }
     }
 
@@ -192,6 +214,10 @@ impl Form {
             Form::Move => tr("Add a move"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
+            Form::PaymentOut => tr("Add a one-off payment out"),
+            Form::PaymentIn => tr("Add a one-off payment in"),
+            Form::ExtraSpending => tr("Add a period of extra spending"),
+            Form::ExtraIncome => tr("Add a period of extra income"),
             Form::Event | Form::Effect => tr("Add or change an event"),
             Form::Override => tr("Change a shared event in this plan"),
         }
@@ -249,6 +275,10 @@ impl Form {
             Form::Move => tr("Add the move"),
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
+            Form::PaymentOut => tr("Add the one-off payment out"),
+            Form::PaymentIn => tr("Add the one-off payment in"),
+            Form::ExtraSpending => tr("Add the period of extra spending"),
+            Form::ExtraIncome => tr("Add the period of extra income"),
             Form::Event => tr("Add the event"),
             Form::Effect | Form::Override => tr("Save the changes"),
         }

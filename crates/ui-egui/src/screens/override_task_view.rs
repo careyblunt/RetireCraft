@@ -241,7 +241,7 @@ impl EventsScreen {
                 let end_alert = alert(OverrideField::End);
                 let ends = (tr("Ends in this plan"), end_alert.as_ref());
                 let current = end_in_plan(shared, &task.draft);
-                if let Some(Some(end)) = end_of(ui, ends, &field_key(&key, 2), (current, false), &anchors, state) {
+                if let Some(Some(end)) = end_of(ui, ends, &field_key(&key, 2), (current, false, false), &anchors, state) {
                     next.end = Some(end);
                 }
                 // The core's change to a shared event has no way to say "no end" (gap 158).

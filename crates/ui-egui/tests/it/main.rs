@@ -10,6 +10,7 @@ mod create;
 mod debt_task;
 mod empty;
 mod event_task;
+mod event_tiles;
 mod events;
 mod expense_task;
 mod figures;
