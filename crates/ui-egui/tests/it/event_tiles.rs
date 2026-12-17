@@ -420,20 +420,24 @@ fn tiles_and_region(window: &Fixture) -> Got<(Vec<(String, Rect)>, Rect)> {
     Ok((tiles, region))
 }
 
-/// The lead's ruling: at the reference window size, 1920×1080, the tiles are seen without scrolling (ui-style-guide
-/// §2), inside the screen's region, above the status bar, and none cut on the right. Until the Events hub (#510), the
-/// interim list of events stands over them: with the sample's events, none, and with one of each kind.
+/// In this fixture's window of 1920×1080, every tile is drawn inside the screen's region, none is cut on the right, and
+/// they come in reading order: with the sample's events, none, and with one of each kind under the interim list.
+///
+/// This does not show that the tiles fit the real app at 1920×1080: the fixture's rail is narrower than the app's, so
+/// its tiles fall into rows of four, where the app's fall into rows of two and its last tiles are below the fold. That
+/// fit is a known gap until the Events hub (#510) lays out its tiles.
 #[test]
-fn the_tiles_are_in_view_at_1920_by_1080_and_none_is_cut_on_the_right() -> Got<()> {
+fn the_tiles_sit_in_the_fixture_s_region_in_reading_order_and_none_is_cut_on_the_right() -> Got<()> {
     for (case, events) in [("the sample's events", Vec::new()), ("one event of each kind", one_of_each())] {
         let (_dir, shell) = shell_with(&events)?;
         let (mut window, _shell) = window_of(shell, [1920.0, 1080.0]);
         window.idle(4);
         let (tiles, region) = tiles_and_region(&window)?;
         assert_eq!(tiles.len(), all_tiles().count() + 1, "with {case}, every tile is drawn: {tiles:?}");
-        assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
+        assert!(region.bottom() < 1080.0, "the fixture's region ends above its status bar: {region:?}");
         for (title, tile) in &tiles {
-            assert!(tile.bottom() <= region.bottom(), "with {case}, {title} ends in view: {tile:?} {region:?}");
+            let inside = tile.bottom() <= region.bottom();
+            assert!(inside, "with {case}, {title} sits in the fixture's region: {tile:?} {region:?}");
             assert!(
                 tile.right() <= region.right(),
                 "with {case}, {title} is not cut on the right: {tile:?} {region:?}"
@@ -768,5 +772,59 @@ fn a_property_or_debt_of_one_name_is_told_apart_in_the_sale_and_the_repayment() 
     crate::events::pick(&mut window, "Debt", "Flat loan (2)")?;
     let chosen = field_value(&window, "Debt").unwrap_or_default();
     assert!(chosen.starts_with("Flat loan (2)"), "the second loan is chosen by its own name: {chosen}");
+    Ok(())
+}
+
+/// The words a tile's live region names its event with, after "Changed the", for every life-event tile.
+fn changed_thing(preset: NewEffect) -> &'static str {
+    match preset {
+        NewEffect::PaymentOut => "one-off payment out",
+        NewEffect::MoneyIn => "one-off payment in",
+        NewEffect::Spending => "period of extra spending",
+        NewEffect::Income => "period of extra income",
+        other => thing(other),
+    }
+}
+
+/// #523 review: each tile's task, on a stored event it offers, saves a change to it and says so in its own sentence,
+/// not the generic one.
+#[test]
+fn each_tile_s_task_says_a_change_to_its_event_in_its_own_words() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&with_property_events())?;
+    let mut model = model_of(&mut shell);
+    for (preset, title, _, _) in all_tiles() {
+        let id = fitting(preset).first().ok_or(format!("{title} has an event"))?;
+        model.apply(&mut shell, EventsIntent::OpenTask(Some(preset)));
+        model.apply(&mut shell, EventsIntent::ChooseEvent(Some(crate::events::shared(id))));
+        let name = format!("Renamed by {title}");
+        edit(&mut model, &mut shell, |d| name.clone_into(&mut d.name))?;
+        model.take_said();
+        confirm(&mut model, &mut shell).map_err(|why| format!("{title} saves the change: {why}"))?;
+        let said = model.take_said();
+        let words = format!("Changed the {} {name}, in every plan.", changed_thing(preset));
+        assert!(said.iter().any(|s| *s == words), "{title} says {words}: {said:?}");
+    }
+    Ok(())
+}
+
+/// #523 review: a shared purchase that this plan switches off buys nothing in it, so the sale and the repayment still
+/// need a property and a debt first, and neither its property nor its loan is offered.
+#[test]
+fn a_purchase_switched_off_in_this_plan_leaves_the_sale_and_the_repayment_needing_one() -> Got<()> {
+    // The England sample, which has no debt, without its home.
+    let mut household = crate::accounts::uk_household()?;
+    let buy = event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)]));
+    let fields = household.as_object_mut().ok_or("a household")?;
+    fields.insert("properties".to_owned(), json!([]));
+    fields.insert("events".to_owned(), json!([buy]));
+    household.pointer_mut("/scenarios/0").ok_or("a plan")?["event_overrides"] = json!({ "buy": { "enabled": false } });
+    let (_dir, mut shell) = crate::events::opened(household)?;
+    let model = model_of(&mut shell);
+    let property = TileStatus::Needs("Needs a property first".to_owned());
+    let debt = TileStatus::Needs("Needs a debt first".to_owned());
+    assert_eq!(model.event_tile_status(Some(NewEffect::SellProperty)), property, "the flat is not bought here");
+    assert_eq!(model.event_tile_status(Some(NewEffect::Overpay)), debt, "nor its loan taken out");
+    assert_eq!(model.properties_offered(), Vec::<(String, String)>::new(), "so the flat is not offered for sale");
+    assert_eq!(model.debts_offered(), Vec::<(String, String)>::new(), "nor its loan for repayment");
     Ok(())
 }

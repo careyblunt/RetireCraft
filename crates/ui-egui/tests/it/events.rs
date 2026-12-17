@@ -313,22 +313,28 @@ pub fn window_with(event: Value) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<
     Ok((dir, fixture, shell))
 }
 
-/// Clicks the control named `label`, or presses it through its AccessKit node, as a screen reader does, when it is
-/// out of the Events screen's region: with nine tiles the screen's last ones are below the fold of a 1280×720 window,
-/// under the status bar, until the Events hub (#510) lays them out.
-pub fn press(window: &mut Fixture, label: &str) -> Got<()> {
-    let found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
+/// The bounds of the Events screen's region, where its controls can be pressed: none while it is not shown.
+fn events_region(window: &Fixture) -> Option<craft::egui::Rect> {
     let tree = window.tree();
-    let region = tree
-        .with_role(Role::Node(AccessRole::Group))
-        .into_iter()
-        .find(|k| tree.name_of(*k) == Some("Events"))
-        .and_then(|k| tree.bounds_of(k));
-    if region.is_some_and(|region| !region.contains(found.rect.center())) {
-        window.access(AccessActionKind::Click, &found).idle(4);
-    } else {
-        window.click(&found).idle(4);
+    let region = tree.with_role(Role::Node(AccessRole::Group)).into_iter().find(|k| tree.name_of(*k) == Some("Events"));
+    region.and_then(|k| tree.bounds_of(k))
+}
+
+/// Clicks the control named `label`, with the pointer. One out of the Events screen's region is first brought into
+/// view, as a user scrolls to it: it is given the focus through its AccessKit node, which scrolls the region to it. With
+/// nine tiles the screen's last ones are below the fold of a 1280×720 window until the Events hub (#510) lays them out.
+/// A control that is still not in the region after that is refused, not pressed: a layout that hides it is a bug.
+pub fn press(window: &mut Fixture, label: &str) -> Got<()> {
+    let mut found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
+    if events_region(window).is_some_and(|region| !region.contains(found.rect.center())) {
+        window.access(AccessActionKind::Focus, &found).idle(4);
+        found = window.by_label(label).ok_or_else(|| format!("{label} is still on the screen"))?;
+        let region = events_region(window);
+        if region.is_some_and(|region| !region.contains(found.rect.center())) {
+            return Err(format!("{label} is not brought into view: {:?} out of {region:?}", found.rect).into());
+        }
     }
+    window.click(&found).idle(4);
     Ok(())
 }
 

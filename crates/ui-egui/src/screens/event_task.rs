@@ -655,7 +655,8 @@ impl EventsModel {
         }
     }
 
-    /// The properties a sale can sell: the household's own, then those its events buy, each by its id and its name. Two
+    /// The properties a sale can sell: the household's own, then those the events this plan runs buy, each by its id and
+    /// its name. Two
     /// of one name are told apart by their place among them, "(2)" and so on, as the Home and debts hub tells them.
     pub fn properties_offered(&self) -> Vec<(String, String)> {
         let mut properties: Vec<(String, String)> = self
@@ -673,8 +674,8 @@ impl EventsModel {
         told_apart_all(&properties)
     }
 
-    /// The debts an early repayment can pay: the household's own, then the loans its events' purchases take out, each by
-    /// its id and its name, two of one name told apart as [`Self::properties_offered`] tells them.
+    /// The debts an early repayment can pay: the household's own, then the loans the purchases this plan runs take out,
+    /// each by its id and its name, two of one name told apart as [`Self::properties_offered`] tells them.
     pub fn debts_offered(&self) -> Vec<(String, String)> {
         let mut debts: Vec<(String, String)> = self
             .reading
@@ -691,9 +692,10 @@ impl EventsModel {
         told_apart_all(&debts)
     }
 
-    /// The effects of the events: the shared ones as stored, then those the plan sees.
+    /// The effects of the events this plan runs, as it has them: a shared event it switches off plans nothing here, so
+    /// what it buys is neither sold nor paid off in it (#523 review).
     fn planned_effects(&self) -> impl Iterator<Item = &EffectData> {
-        self.shared.iter().chain(self.rows.iter().map(|r| &r.event)).flat_map(|e| &e.effects)
+        self.rows.iter().filter(|r| r.enabled).flat_map(|r| &r.event.effects)
     }
 
     /// The task on event `which`, or on a new one, with `preset`, belonging to `place`.
