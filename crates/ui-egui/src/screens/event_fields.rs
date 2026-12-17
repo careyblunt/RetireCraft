@@ -669,16 +669,17 @@ pub fn end_field(
     anchors: &Anchors,
     state: &mut EditorState,
 ) -> Option<Option<EventEndData>> {
-    end_of(ui, (label, None), key, (current, moment), anchors, state)
+    end_of(ui, (label, None), key, (current, moment, false), anchors, state)
 }
 
 /// [`end_field`], with `alert`, when given, said beside the choice of how it ends: a problem a task's confirm found
-/// with the end.
+/// with the end. With `needed`, the event must have an end, so "a single moment" is not offered, and an event that has
+/// none yet says that its end is still to be chosen (#505).
 fn end_of(
     ui: &mut Ui,
     (label, alert): (&str, Option<&String>),
     key: &str,
-    (current, moment): (Option<&EventEndData>, bool),
+    (current, moment, needed): (Option<&EventEndData>, bool, bool),
     anchors: &Anchors,
     state: &mut EditorState,
 ) -> Option<Option<EventEndData>> {
@@ -689,7 +690,10 @@ fn end_of(
     };
     let kind = *state.ends.entry(key.to_owned()).or_insert(now);
     let mut kinds = Vec::new();
-    if moment || kind == EndKind::Moment {
+    let moment = moment && !needed;
+    if needed && kind == EndKind::Moment {
+        kinds.push(Entry::new(EndKind::Moment, tr("Not chosen yet: it needs an end")));
+    } else if moment || kind == EndKind::Moment {
         kinds.push(Entry::new(EndKind::Moment, tr("No end: a single moment")));
     }
     kinds.push(Entry::new(EndKind::For, tr("After a number of months")));
@@ -1574,8 +1578,14 @@ fn effect_draft_fields(
     currency: &str,
     state: &mut EditorState,
 ) -> (Option<EffectDraft>, Option<Id>) {
-    let entries: Vec<Entry<NewEffect>> = kinds.iter().map(|e| Entry::new(*e, new_effect_name(*e))).collect();
-    let (picked, first) = choice_at(ui, &effect_label(named, tr("What it does")), draft.kind, &entries);
+    // With one kind to offer, as a life-event tile's task has, nothing is asked: the effect's heading says what it does.
+    let (picked, first) = match kinds {
+        [_] => (None, None),
+        _ => {
+            let entries: Vec<Entry<NewEffect>> = kinds.iter().map(|e| Entry::new(*e, new_effect_name(*e))).collect();
+            choice_at(ui, &effect_label(named, tr("What it does")), draft.kind, &entries)
+        }
+    };
     let mut next = match picked {
         Some(kind) => draft.with_kind(kind),
         None => draft.clone(),
@@ -1906,10 +1916,17 @@ pub fn task_fields(
     if let Some(point) = point_of(ui, start, &start_key, Some(&draft.start), anchors, EventEdge::Start, state) {
         next.start = point;
     }
-    let end_alert = alert(EventField::End);
-    let end = (tr("Ends"), end_alert.as_ref());
-    if let Some(ends) = end_of(ui, end, &field_key(prefix, 3), (draft.end.as_ref(), true), anchors, state) {
-        next.end = ends;
+    // A life-event tile's task asks only what its effect needs (#505): a one-off payment has no end to ask, and a
+    // period must have one.
+    let preset = task.preset;
+    if !preset.is_some_and(|kind| matches!(kind, NewEffect::PaymentOut | NewEffect::MoneyIn)) {
+        let end_alert = alert(EventField::End);
+        let end = (tr("Ends"), end_alert.as_ref());
+        let needed = preset.is_some_and(NewEffect::yearly);
+        let at = (draft.end.as_ref(), true, needed);
+        if let Some(ends) = end_of(ui, end, &field_key(prefix, 3), at, anchors, state) {
+            next.end = ends;
+        }
     }
     outline::subheading_at(ui, tr("What it does"), level + 1);
     if draft.effects.is_empty() {
@@ -1924,7 +1941,12 @@ pub fn task_fields(
         .shade(Shade::Muted)
         .show(ui);
     }
-    let kinds: Vec<NewEffect> = NewEffect::ALL.into_iter().filter(|k| *k != NewEffect::Nothing).collect();
+    // A life-event tile's task offers only its own effect, and adds and takes off none: an event with another effect, or
+    // with two, is no longer one its tile offers (#505).
+    let kinds: Vec<NewEffect> = match preset {
+        Some(kind) => vec![kind],
+        None => NewEffect::ALL.into_iter().filter(|k| *k != NewEffect::Nothing).collect(),
+    };
     for (i, item) in draft.effects.iter().enumerate() {
         let n = (i + 1).to_string();
         let name = trf("Effect {n}", &[("n", &n)]);
@@ -1936,6 +1958,7 @@ pub fn task_fields(
             }
             (EffectSlot::Set(effect), false) => effect_words(effect, anchors, currency),
             (EffectSlot::New(_), true) => trf("{effect}: new", &[("effect", &name)]),
+            (EffectSlot::New(effect), false) if preset.is_some() => new_effect_name(effect.kind).to_owned(),
             (EffectSlot::New(_), false) => tr("New effect").to_owned(),
         };
         outline::subheading_at(ui, heading, level + 2);
@@ -1981,6 +2004,9 @@ pub fn task_fields(
                     intents.push(EventsIntent::MoveTaskEffect { key: item.key, earlier: false });
                 }
             }
+            if preset.is_some() {
+                return;
+            }
             let remove = flat::icon_button(trf("Remove effect {n}", &[("n", &n)]), flat::REMOVE)
                 .description(tr("Takes it off what is typed; nothing is saved until the task is confirmed."))
                 .show(ui);
@@ -1991,14 +2017,16 @@ pub fn task_fields(
         });
         out.effect_buttons.push((item.key, ids));
     }
-    let add = flat::icon_button(tr("Add an effect"), flat::ADD)
-        .description(tr(
-            "Adds another thing the event does: an amount each year or once, a scaling, an overpayment, a sale or a purchase. Nothing is saved until the task is confirmed.",
-        ))
-        .show(ui);
-    out.add_effect = Some(add.response.id);
-    if add.clicks > 0 {
-        intents.push(EventsIntent::AddTaskEffect);
+    if preset.is_none() {
+        let add = flat::icon_button(tr("Add an effect"), flat::ADD)
+            .description(tr(
+                "Adds another thing the event does: an amount each year or once, a scaling, an overpayment, a sale or a purchase. Nothing is saved until the task is confirmed.",
+            ))
+            .show(ui);
+        out.add_effect = Some(add.response.id);
+        if add.clicks > 0 {
+            intents.push(EventsIntent::AddTaskEffect);
+        }
     }
     if let Some(note) = text_field(ui, tr("Note"), &mut state.buffers, &field_key(prefix, 4), &draft.note) {
         next.note = note;

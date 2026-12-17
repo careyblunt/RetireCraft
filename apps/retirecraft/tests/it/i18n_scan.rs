@@ -125,6 +125,10 @@ const NOT_TEXT: &[&str] = &[
     "new-move",
     "new-phase",
     "new-conversion",
+    "new-payment-out",
+    "new-payment-in",
+    "new-extra-spending",
+    "new-extra-income",
     "new-event",
     "new-effect",
     // The keys under which the folded sections' open state is remembered, and their ids (#344).
