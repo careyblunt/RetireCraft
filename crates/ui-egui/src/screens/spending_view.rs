@@ -17,6 +17,7 @@ use super::fields::{
     number_field, questions_fold, reading_notices, removal_question, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
+use super::rule_task::settled_set_aside;
 use super::rule_task_view::{RULE, rule_alert_key};
 use super::spending::{SpendingIntent, SpendingModel};
 use super::spending_run::{
@@ -353,9 +354,8 @@ impl SpendingScreen {
             run_status(ui, run, out);
         }
         self.expenses(ui, out);
-        // The last run's results, when they are of the mode shown: a rule it set aside needs attention.
-        let results = run.filter(|r| !r.shows_other_mode()).and_then(|r| r.model());
-        self.rule_tile(ui, results.as_ref().and_then(|r| r.rule_set_aside.as_ref()), out);
+        // A rule the last finished run set aside needs attention.
+        self.rule_tile(ui, settled_set_aside(run).as_ref(), out);
         if needs::no_spending(needs) {
             outline::heading(ui, tr("Spending cuts and sustainable spending"));
             if needs::blocks(needs) {

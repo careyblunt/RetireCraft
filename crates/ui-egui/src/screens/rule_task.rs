@@ -10,7 +10,7 @@
 use super::common::{Names, boundary_words, commit, read_household};
 use super::data::{Boundary, GuardrailMeasureItem, RestoreItem, SetSpendingRule, SpendingRuleItem, args};
 use super::spending::SpendingModel;
-use super::spending_run::RuleSetAside;
+use super::spending_run::{RuleSetAside, SpendingRun, set_aside_why};
 use super::task::{TaskPlace, TileStatus};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
@@ -168,10 +168,10 @@ impl RuleDraft {
         };
         match self.measure {
             MeasureKind::PlannedPath if release < trigger => Some(tr(
-                "The release has to be at or above the trigger when the rule measures the portfolio against the plan, or the rule would not act. Nothing was changed.",
+                "The release has to be at or above the trigger when the rule measures the portfolio against the plan, or the rule would not act. Nothing was saved.",
             )),
             MeasureKind::WithdrawalRate if release > trigger => Some(tr(
-                "The release has to be at or below the trigger when the rule measures the withdrawal rate, or the rule would not act. Nothing was changed.",
+                "The release has to be at or below the trigger when the rule measures the withdrawal rate, or the rule would not act. Nothing was saved.",
             )),
             _ => None,
         }
@@ -223,15 +223,16 @@ pub fn release_label(measure: MeasureKind) -> &'static str {
 /// Why the last run set the rule aside, in a few words, for the tile's status line (docs/ui-style-guide.md §3). The
 /// whole sentence is the run's ([`super::spending_run::set_aside_text`]).
 pub fn set_aside_reason(why: &RuleSetAside) -> &'static str {
-    match (why.code.as_str(), why.reason.as_str()) {
-        ("spending_rule_nothing_to_cut", _) => tr("no discretionary spending to cut"),
-        (_, "release_on_the_wrong_side") => tr("the release is on the wrong side of the trigger"),
-        (_, "restore" | "values") => tr("a share is out of range"),
-        (_, "no_planned_withdrawal_at_reference") => tr("no withdrawal at the first retirement"),
-        (_, "assumption_not_entered") => tr("an assumption is not entered"),
-        ("spending_rule_not_reached", _) => tr("the first retirement is after the plan ends"),
-        _ => tr("the rule did not act"),
-    }
+    set_aside_why(why).0
+}
+
+/// The rule the last run set aside, when that run speaks for the plan as it is now: one that finished, was not
+/// cancelled and did not fail. A run going is of a change not yet worked out, and the results shown after a cancelled
+/// or failed run are of the run before it, which may be of another rule: the tile then says only whether a rule is set,
+/// rather than that it needs attention it may no longer need (#515 review).
+pub fn settled_set_aside(run: Option<&SpendingRun>) -> Option<RuleSetAside> {
+    let run = run.filter(|r| !r.running() && !r.cancelled() && r.failure().is_none())?;
+    run.model()?.rule_set_aside
 }
 
 /// The "Set the spending rule" task (docs/ui-style-guide.md §4, #502): the current plan's rule as a draft. Nothing
@@ -463,6 +464,7 @@ impl SpendingModel {
         }
         if rule == scenario.spending_rule {
             self.rule_task = None;
+            self.problem = None;
             self.said.push(tr("Nothing was changed.").to_owned());
             return;
         }
@@ -601,6 +603,12 @@ mod tests {
         model.problem = Some("A problem the task shows".to_owned());
         model.apply(&mut shell, SpendingIntent::CloseRuleTask);
         assert!(model.problem().is_none(), "nor is one carried back to the hub: {:?}", model.problem());
+        // Nor when a confirm with nothing changed closes the task.
+        model.apply(&mut shell, SpendingIntent::OpenRuleTask);
+        model.problem = Some("A problem the task shows".to_owned());
+        model.apply(&mut shell, SpendingIntent::ConfirmRule);
+        assert!(model.rule_task().is_none(), "nothing changed closes the task");
+        assert!(model.problem().is_none(), "and takes the problem with it: {:?}", model.problem());
         Ok(())
     }
 }

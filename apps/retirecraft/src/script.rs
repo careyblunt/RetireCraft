@@ -70,6 +70,9 @@ pub enum Form {
     Expense,
     /// Spending: the "Set the spending rule" task, on the plan's rule (#502).
     Rule,
+    /// Spending: the same task with a guardrail chosen and its trigger, release and cut typed, as a user types them, so
+    /// the picture shows "Advanced: the guardrail" open (#515 review).
+    Guardrail,
     /// Scenarios: a new move.
     Move,
     /// Withdrawals: a new phase.
@@ -84,7 +87,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 22] = [
+    pub const ALL: [Form; 23] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -102,6 +105,7 @@ impl Form {
         Form::Annuity,
         Form::Expense,
         Form::Rule,
+        Form::Guardrail,
         Form::Move,
         Form::Phase,
         Form::Conversion,
@@ -129,6 +133,7 @@ impl Form {
             Form::Annuity => "new-annuity",
             Form::Expense => "new-expense",
             Form::Rule => "set-spending-rule",
+            Form::Guardrail => "set-spending-guardrail",
             Form::Move => "new-move",
             Form::Phase => "new-phase",
             Form::Conversion => "new-conversion",
@@ -151,7 +156,7 @@ impl Form {
             }
             Form::Property | Form::PropertyChange | Form::Debt | Form::Value => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
-            Form::Expense | Form::Rule => View::Spending,
+            Form::Expense | Form::Rule | Form::Guardrail => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
             Form::Event | Form::Effect => View::Events,
@@ -173,7 +178,7 @@ impl Form {
             Form::Income | Form::IncomeChange => tr("Add or change an income"),
             Form::Annuity => tr("Add or change an annuity purchase"),
             Form::Expense => tr("Add or change an expense"),
-            Form::Rule => tr("Set the spending rule"),
+            Form::Rule | Form::Guardrail => tr("Set the spending rule"),
             Form::Move => tr("Add a move"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
@@ -225,7 +230,7 @@ impl Form {
             Form::IncomeChange => tr("Save the changes"),
             Form::Annuity => tr("Add the annuity purchase"),
             Form::Expense => tr("Add the expense"),
-            Form::Rule => tr("Save the spending rule"),
+            Form::Rule | Form::Guardrail => tr("Save the spending rule"),
             Form::Move => tr("Add the move"),
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
@@ -266,6 +271,8 @@ enum Step {
     },
     /// Press the button named so.
     Press(String),
+    /// Press a key, with its modifiers, where the focus is.
+    Key(Key, Mods),
     /// Press the disclosure of every folded section on the screen that is closed; the count is of the looks made for
     /// one, while the screen shows none yet.
     Unfold(usize),
@@ -310,6 +317,9 @@ impl Script {
                 steps.push_back(Step::Pick(form));
             }
             steps.push_back(Step::Opened(form));
+            if form == Form::Guardrail {
+                steps.extend(guardrail_steps());
+            }
         }
         if let Some(name) = scroll_to {
             steps.extend([Step::Scroll(name.clone(), 0), Step::Rest, Step::Scrolled(name)]);
@@ -398,6 +408,10 @@ impl Script {
             (Step::Pick(form), Some(tree)) => pick(&host, tree, *form),
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
             (Step::Press(button), Some(tree)) => press(&host, tree, button),
+            (Step::Key(key, mods), Some(_)) => {
+                host.inject_key(ViewportId::ROOT, *key, *mods, false);
+                Ok(())
+            }
             (Step::Unfold(looks), Some(tree)) => unfold(&host, tree, *looks).map(|pressed| {
                 // The results that hold the sections may not have landed yet: look again once the window settles.
                 if !pressed {
@@ -453,6 +467,22 @@ impl Script {
         }
         Ok(())
     }
+}
+
+/// The steps that choose a guardrail in the open "Set the spending rule" task and type its values, as a user does by
+/// keyboard: the rule's list is opened, moved from "No rule" to the guardrail with Down and chosen with Enter, then
+/// the trigger, release and cut are typed. The sample is held in memory, and nothing is saved until the task's confirm,
+/// which the script does not press.
+fn guardrail_steps() -> Vec<Step> {
+    let typed = |field: &str, text: &str| Step::Type { field: field.to_owned(), text: text.to_owned() };
+    vec![
+        Step::Press(tr("Spending rule").to_owned()),
+        Step::Key(Key::Down, Mods::default()),
+        Step::Key(Key::Enter, Mods::default()),
+        typed(tr("Cut when the portfolio falls below this share of the plan"), "80"),
+        typed(tr("Restore when the portfolio is back above this share of the plan"), "90"),
+        typed(tr("Cut to discretionary spending"), "10"),
+    ]
 }
 
 /// The nodes of the tree in reading order: depth first from the root, the children in their order, the hidden left out.

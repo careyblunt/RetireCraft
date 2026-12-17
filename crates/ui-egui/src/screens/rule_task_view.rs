@@ -25,8 +25,9 @@ use craft::ui::notices::Notice;
 pub(super) const RULE: &str = "!";
 /// The key of the rule's tile grid.
 const TILES: &str = "retirecraft.spending.rule.tiles";
-/// The icon of the "Set the spending rule" tile: the settings icon, as the household's own "Change" action has.
-const RULE_ICON: IconId = IconId::new("adjustments");
+/// The icon of the "Set the spending rule" tile: a funnel, for spending narrowed while the rule cuts it. No other tile or
+/// rail row uses it.
+const RULE_ICON: IconId = IconId::new("funnel");
 
 /// The field a problem with `field` is said beside: `None` for one said at the top of the task.
 pub(super) fn rule_alert_key(field: RuleField) -> Option<String> {
@@ -112,6 +113,19 @@ impl SpendingScreen {
             _ => None,
         });
         let typed = edited.unwrap_or_else(|| task.changed());
+        // A changed trigger or release answers a refusal of either, such as a release on the wrong side of the trigger:
+        // what was said beside them no longer stands (#515 review).
+        let moved = drawn.intents.iter().any(|intent| {
+            matches!(intent, SpendingIntent::EditRule(draft)
+                if draft.trigger != task.draft.trigger || draft.release != task.draft.release)
+        });
+        if moved {
+            for field in [RuleField::Trigger, RuleField::Release] {
+                if let Some(key) = rule_alert_key(field) {
+                    self.buffers.unalert(&key);
+                }
+            }
+        }
         // Escape belongs to the warnings panel while it is open.
         let escaped = !panel && self.frame.escape(ctx, rtl);
         match self.frame.settle(ctx, frame_drawn, escaped, typed) {

@@ -8,14 +8,14 @@ use crate::spending::{
     turn_on_guardrail,
 };
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Event, Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::scenarios::SET_SPENDING_RULE;
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, RestoreItem, SpendingRuleItem};
 use retirecraft_ui::screens::needs::AddForm;
-use retirecraft_ui::screens::rule_task::{MeasureKind, RestoreKind, RuleDraft, RuleField, RuleKind};
+use retirecraft_ui::screens::rule_task::{MeasureKind, RestoreKind, RuleDraft, RuleField, RuleKind, settled_set_aside};
 use retirecraft_ui::screens::spending::{SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::SpendingResults;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -137,6 +137,44 @@ fn a_release_on_the_wrong_side_of_the_trigger_is_refused_beside_it_and_said_not_
 }
 
 #[test]
+fn a_restore_at_once_drops_the_step_and_a_release_at_the_trigger_is_saved() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, SpendingIntent::OpenRuleTask);
+    edit(&mut model, &mut shell, |d| {
+        d.kind = RuleKind::Guardrail;
+        d.restore = RestoreKind::InSteps;
+        d.step = Some(0.25);
+    });
+    // Restored at once, there is no step: none is kept to come back with a stepped restore unasked.
+    edit(&mut model, &mut shell, |d| d.restore = RestoreKind::AtOnce);
+    assert_eq!(rule_draft(&model).and_then(|d| d.step), None, "the step goes with the stepped restore");
+    // A release at the trigger is on neither wrong side (docs/07 §7.9: the core acts on release >= trigger for the
+    // portfolio measure), as the editor allowed: saved.
+    edit(&mut model, &mut shell, |d| {
+        d.trigger = Some(0.85);
+        d.release = Some(0.85);
+        d.cut = Some(0.1);
+    });
+    model.apply(&mut shell, SpendingIntent::ConfirmRule);
+    assert!(model.rule_task().is_none(), "saved: {:?}", model.rule_task().map(|t| &t.problems));
+    model.refresh(&shell);
+    let saved = matches!(model.rule(), SpendingRuleItem::Guardrail { trigger, release, restore: RestoreItem::AtOnce, .. }
+        if trigger == release);
+    assert!(saved, "{:?}", model.rule());
+    // The same under the withdrawal rate, released at or below its trigger.
+    model.apply(&mut shell, SpendingIntent::OpenRuleTask);
+    edit(&mut model, &mut shell, |d| d.measure = MeasureKind::WithdrawalRate);
+    edit(&mut model, &mut shell, |d| {
+        d.trigger = Some(1.2);
+        d.release = Some(1.2);
+    });
+    model.apply(&mut shell, SpendingIntent::ConfirmRule);
+    assert!(model.rule_task().is_none(), "saved: {:?}", model.rule_task().map(|t| &t.problems));
+    Ok(())
+}
+
+#[test]
 fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
     // Moved from the inline editor (#502).
     let (_dir, mut shell) = uk_shell()?;
@@ -225,9 +263,10 @@ fn results(shell: &mut ShellModel) -> Option<SpendingResults> {
 fn the_tile_says_whether_a_rule_is_set_and_when_the_last_run_set_it_aside() -> Got<()> {
     let (_dir, mut shell) = quick_shell()?;
     let mut model = screen(&mut shell);
+    // As the hub reads it: from the last run, once it has finished.
     let status = |model: &SpendingModel, shell: &mut ShellModel| {
-        let results = results(shell);
-        model.rule_tile_status(results.as_ref().and_then(|r| r.rule_set_aside.as_ref())).text()
+        results(shell);
+        model.rule_tile_status(settled_set_aside(shell.spending().map(|r| &*r)).as_ref()).text()
     };
     assert_eq!(status(&model, &mut shell), "No rule set");
     // The sample has no discretionary spending, so the run sets a guardrail aside.
@@ -239,6 +278,21 @@ fn the_tile_says_whether_a_rule_is_set_and_when_the_last_run_set_it_aside() -> G
     let sentence = results(&mut shell).and_then(|r| r.rule_set_aside).ok_or("the run set it aside")?;
     let sentence = retirecraft_ui::screens::spending_run::set_aside_text(&sentence).sentence;
     assert!(set_aside.len() < sentence.len(), "fewer words than the run's own sentence: {set_aside} / {sentence}");
+    // While another run is going, the last one's results may be of another rule: the tile claims no attention.
+    shell.rerun_spending();
+    let going = shell.spending().map(|r| &*r);
+    assert!(going.is_some_and(|r| r.running()), "a run is going");
+    let now = model.rule_tile_status(settled_set_aside(going).as_ref()).text();
+    assert_eq!(now, "A guardrail is set", "not the attention of a run that may be stale");
+    // Nor after a cancelled run, whose results shown are of the run before it.
+    let cancelled = shell.spending().map(|r| {
+        r.cancel();
+        r.wait();
+        &*r
+    });
+    assert!(cancelled.is_some_and(|r| r.cancelled()), "the run was cancelled");
+    assert_eq!(model.rule_tile_status(settled_set_aside(cancelled).as_ref()).text(), "A guardrail is set");
+    shell.rerun_spending();
     // With something to cut, the rule acts.
     add_discretionary(&mut model, &mut shell, "Holidays", 8_000.0);
     model.refresh(&shell);
@@ -358,6 +412,7 @@ fn task_open(window: &Fixture) -> bool {
 
 const CONFIRM: &str = "Save the spending rule";
 const CUT: &str = "Cut to discretionary spending";
+const TRIGGER: &str = "Cut when the portfolio falls below this share of the plan";
 const RELEASE: &str = "Restore when the portfolio is back above this share of the plan";
 
 /// The spending window over a plan whose rule is `rule`, its first run landed before it is drawn and the run's toasts
@@ -421,6 +476,10 @@ fn a_refused_confirm_keeps_what_was_typed_and_says_why_beside_the_release() -> G
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     assert!(texts.contains(&why), "and the task shows why: {texts:?}");
     assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    // A trigger moved below the release answers the refusal: what was said beside the release goes (#515 review).
+    type_into(&mut window, TRIGGER, "60");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(!texts.contains(&why), "the refusal no longer stands: {texts:?}");
     Ok(())
 }
 
@@ -472,6 +531,30 @@ fn cancel_back_and_escape_ask_first_after_typing_and_close_at_once_with_nothing_
 }
 
 #[test]
+fn leaving_in_the_pass_the_cut_is_typed_asks_first() -> Got<()> {
+    // The cut typed in the pass the task is left in counts as typed, though the task does not hold it yet.
+    let (_dir, mut window, shell) = settled_window(&planned_path())?;
+    let generation = shell.borrow().model.generation();
+    open_task(&mut window);
+    let reached = tab_to(&mut window, CUT);
+    assert!(focused_name(&window).starts_with(CUT), "Tab reaches {CUT}: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND);
+    // The cut is typed and committed with Enter, and Escape pressed, in one pass: the task does not hold the cut yet.
+    let key = |key: Key, pressed: bool| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    window.frame(vec![Event::Text("25".to_owned()), key(Key::Enter, true), key(Key::Escape, true)]);
+    window.frame(vec![key(Key::Enter, false), key(Key::Escape, false)]).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "leaving asks before dropping what was just typed");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    Ok(())
+}
+
+#[test]
 fn the_task_closes_when_its_plan_changes_and_the_tile_takes_the_focus() -> Got<()> {
     let (_dir, mut window, shell) = settled_window(&planned_path())?;
     let rules = |shell: &Rc<RefCell<Shell>>| -> Vec<SpendingRuleItem> {
@@ -505,8 +588,12 @@ fn a_link_to_the_expense_task_keeps_the_rule_task_with_something_typed_and_says_
     let (_dir, mut window, shell) = settled_window(&planned_path())?;
     open_task(&mut window);
     type_into(&mut window, CUT, "25");
-    shell.borrow_mut().model.ask_form(AddForm::Expense);
-    window.idle(4);
+    let said = said_after(&mut window, 4, |window| {
+        shell.borrow_mut().model.ask_form(AddForm::Expense);
+        window.idle(4);
+    });
+    let kept = said.iter().any(|s| s.starts_with("Set the spending rule is still open"));
+    assert!(kept, "the live region says why the task is still open: {said:?}");
     assert!(task_open(&window) && field_value(&window, CUT).contains("25"), "what was typed is kept");
     assert_eq!(focused_name(&window), RULE_HEADING, "and the task's heading takes the focus");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
@@ -528,7 +615,13 @@ fn a_link_to_the_expense_task_keeps_the_rule_task_with_something_typed_and_says_
 /// §2). The rule's tile sits after the expense tile, where the rule's editor was, until the Spending rule hub (#509).
 #[test]
 fn both_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
-    let (_dir, mut window, _shell) = settled_window(&planned_path())?;
+    // The run is cancelled before it lands, so nothing below the tiles is as wide as the page, as in the picture where
+    // the expense tile spilled past its cell (#515 review): the grid takes the width it is given by itself.
+    let (_dir, mut model) = quick_shell()?;
+    set_rule(&mut model, &planned_path())?;
+    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::CancelRun);
+    let (mut window, _shell) = window_over(model, View::Spending);
     window.window(vec2(1920.0, 1080.0)).idle(4);
     let tree = window.tree();
     let bounds = |name: &str| {
@@ -543,5 +636,11 @@ fn both_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     let rule = bounds(RULE_TILE).ok_or("the rule tile's panel")?;
     assert!(rule.top() > expense.top(), "the rule's tile comes after the expense tile: {rule:?} {expense:?}");
     assert!(rule.top() >= region.top() && rule.bottom() <= region.bottom(), "the tile is in view: {rule:?} {region:?}");
+    // Each tile stays inside the screen's region across: a grid takes the width it is given, whatever else the hub
+    // shows (#515 review).
+    assert!(expense.right() <= region.right(), "the expense tile is not cut at the right: {expense:?} {region:?}");
+    assert!(rule.right() <= region.right(), "nor the rule's: {rule:?} {region:?}");
+    // Each grid holds one tile, so each tile has the same room: one wider than the other spilled past its cell.
+    assert!((expense.width() - rule.width()).abs() < 1.0, "the tiles are as wide as each other: {expense:?} {rule:?}");
     Ok(())
 }
