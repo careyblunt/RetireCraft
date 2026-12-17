@@ -262,28 +262,15 @@ impl Anchors {
             anchors.people = h.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
             anchors.whos = h.people.iter().map(|p| (Who::Person(p.id.clone()), p.name.clone())).collect();
             anchors.whos.extend(h.dependants.iter().map(|d| (Who::Dependant(d.id.clone()), d.name.clone())));
-            anchors.debts = h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
             anchors.accounts = h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect();
-            anchors.properties = h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
             if let Some(scenario) = h.scenarios.iter().find(|s| Some(s.id.as_str()) == model.scenario()) {
                 anchors.streams = scenario.streams.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
             }
         }
-        // What the events plan: the properties purchases buy, and the loans they start, which a sale or an
-        // overpayment can name.
-        let events = model.shared().iter().chain(model.rows().iter().map(|r| &r.event));
-        for effect in events.flat_map(|e| &e.effects) {
-            if let EffectData::BuyProperty { property, loan, .. } = effect {
-                if !anchors.properties.iter().any(|(id, _)| *id == property.id) {
-                    anchors.properties.push((property.id.clone(), property.name.clone()));
-                }
-                if let Some(loan) = loan
-                    && !anchors.debts.iter().any(|(id, _)| *id == loan.id)
-                {
-                    anchors.debts.push((loan.id.clone(), loan.name.clone()));
-                }
-            }
-        }
+        // The household's properties and debts, and what the events plan: the properties purchases buy, and the loans
+        // they start, which a sale or an overpayment can name, two of one name told apart (#506).
+        anchors.properties = model.properties_offered();
+        anchors.debts = model.debts_offered();
         anchors.property_fields = model.property_fields().clone();
         anchors.taken_debts = model.planning().debts;
         anchors.milestones = names
@@ -753,7 +740,10 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
     let account = |id: &str| {
         anchors.accounts.iter().find(|(a, _, _)| a == id).map_or_else(|| id.to_owned(), |(_, name, _)| name.clone())
     };
-    let debt = |id: &str| anchors.names.debts.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    let debt = |id: &str| match anchors.debts.iter().find(|(d, _)| d == id) {
+        Some((_, name)) => name.clone(),
+        None => anchors.names.debts.get(id).cloned().unwrap_or_else(|| id.to_owned()),
+    };
     match effect {
         EffectData::Flow { direction: super::data::StreamDirection::Income, annual_amount, .. } => {
             trf("Income of {amount} a year, in plan-start money", &[("amount", &amount(*annual_amount))])
@@ -1918,10 +1908,10 @@ pub fn task_fields(
     if let Some(point) = point_of(ui, start, &start_key, Some(&draft.start), anchors, EventEdge::Start, state) {
         next.start = point;
     }
-    // A life-event tile's task asks only what its effect needs (#505): a one-off payment has no end to ask, and a
-    // period must have one.
+    // A life-event tile's task asks only what its effect needs (#505, #506): a one-off payment, a purchase, a sale or an
+    // early repayment takes place at the event's start and has no end to ask, and a period must have one.
     let preset = task.preset;
-    if !preset.is_some_and(|kind| matches!(kind, NewEffect::PaymentOut | NewEffect::MoneyIn)) {
+    if !preset.is_some_and(|kind| !kind.yearly()) {
         let end_alert = alert(EventField::End);
         let end = (tr("Ends"), end_alert.as_ref());
         let needed = preset.is_some_and(NewEffect::yearly);

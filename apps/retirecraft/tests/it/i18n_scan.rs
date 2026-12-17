@@ -36,6 +36,8 @@ const NOT_TEXT: &[&str] = &[
     // The icon of the Events hub's "Add a period of extra income" tile (crates/ui-egui/src/screens/event_task_view.rs,
     // #505).
     "clock",
+    // The icon of the Events hub's "Sell a property" tile (crates/ui-egui/src/screens/event_task_view.rs, #506).
+    "swap_horizontal",
     // The icon of Spending's "Set the spending rule" tile (crates/ui-egui/src/screens/rule_task_view.rs).
     "funnel",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
@@ -132,6 +134,9 @@ const NOT_TEXT: &[&str] = &[
     "new-conversion",
     "new-payment-out",
     "new-payment-in",
+    "new-property-purchase",
+    "new-property-sale",
+    "new-early-repayment",
     "new-extra-spending",
     "new-extra-income",
     "new-event",

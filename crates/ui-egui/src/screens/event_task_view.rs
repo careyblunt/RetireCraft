@@ -22,15 +22,33 @@ use craft::ui::notices::Notice;
 
 /// The icon of the tile that opens the task with `preset`, each tile's its own (#505): the rail's Events icon for "Add
 /// or change an event"; an arrow up for a payment out, down for a payment in; a line over time for a period of
-/// spending, a clock for a period of income.
+/// spending, a clock for a period of income. For a purchase, the Home and debts hub's own property icon; for a sale, an
+/// exchange, the property for money; for an early repayment, that hub's own debt icon (#506).
 fn tile_icon(preset: Option<NewEffect>) -> IconId {
     IconId::new(match preset {
         Some(NewEffect::PaymentOut) => "arrow_up",
         Some(NewEffect::MoneyIn) => "arrow_down",
         Some(NewEffect::Spending) => "chart_line",
         Some(NewEffect::Income) => "clock",
+        Some(NewEffect::BuyProperty) => "folder",
+        Some(NewEffect::SellProperty) => "swap_horizontal",
+        Some(NewEffect::Overpay) => "layers",
         _ => "flag",
     })
+}
+
+/// What a tile's task with `preset` needs before it can be done, and where to add it, when the household lacks it: a
+/// property to sell, or a debt to pay off (#506).
+fn needs_first(model: &EventsModel, preset: Option<NewEffect>) -> Option<&'static str> {
+    match preset {
+        Some(NewEffect::SellProperty) if model.properties_offered().is_empty() => Some(tr(
+            "The household has no property to sell yet. Add one on Assets and debts, under Home and debts, or plan one with Buy a property first.",
+        )),
+        Some(NewEffect::Overpay) if model.debts_offered().is_empty() => Some(tr(
+            "The household has no debt to pay off yet. Add one on Assets and debts, under Home and debts, first.",
+        )),
+        _ => None,
+    }
 }
 
 /// The key of the Events screen's tile grid.
@@ -139,6 +157,10 @@ impl EventsScreen {
             }
             if let Some((EventField::Whole, why)) = &task.problem {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
+            }
+            // With nothing to sell or to pay off, the task can't be done yet: it says so, and where to add one (rule 15).
+            if let Some(why) = needs_first(model, task.preset) {
+                Notice::new(Tone::Warn, why.to_owned()).show(ui);
             }
             let items = model.task_items(task.preset);
             if let Some(which) = which_item(ui, tr("Which event"), &items, true, &task.which, *focus_choice, None) {
