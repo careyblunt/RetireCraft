@@ -7,9 +7,10 @@
 //! ([`super::expenses_hub`]), then one tile, "Add or change an expense", whose task takes the hub's place while it is
 //! open ([`super::expense_task_view`], #501). The Spending rule tab holds the rule's tile, "Set the spending rule"
 //! ([`super::rule_task_view`], #502), and "Change the sustainable spending search" ([`super::search_task_view`],
-//! #503), each task taking the tab's place in the same way, then the run's progress, the cuts and the sustainable
-//! spending, until #509 makes it a hub. One task of the screen is open at a time, shown on its own tab: a request for
-//! a task that keeps another, with something typed, shows the tab of the one kept.
+//! #503), each task taking the tab's place in the same way. It is a hub too (#509): the run's state, then its output,
+//! the sustainable spending beside the plan's own and a chart of the cuts the rule made ([`super::rule_hub`]), then
+//! the two tiles. One task of the screen is open at a time, shown on its own tab: a request for a task that keeps
+//! another, with something typed, shows the tab of the one kept.
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
@@ -19,24 +20,22 @@ use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{chart_heading, series_names};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Held, SeriesChart, reading_notices, removal_question, series_chart_with,
-    what_if_notice,
+    Buffers, ChartKind, ChartNotes, Held, SeriesChart, about_count, reading_notices, removal_question,
+    series_chart_headed, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
+use super::rule_hub::{cuts_chart, headline};
 use super::rule_task::settled_set_aside;
 use super::rule_task_view::{RULE, rule_alert_key};
 use super::search_task::SearchIntent;
 use super::search_task_view::{self as search, SearchView};
 use super::spending::{SpendingIntent, SpendingModel};
-use super::spending_run::{
-    Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
-};
+use super::spending_run::{Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, set_aside_text};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, tile_grid};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat;
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
@@ -128,10 +127,8 @@ pub(super) struct Drawn {
     go: Option<AddForm>,
 }
 
-/// The key the cuts chart's readout is kept under.
+/// The key the Spending rule hub's cuts chart keeps its readout, its table and its fold under.
 const CUTS: &str = "#";
-/// The key the chart of paths cut by tax year keeps its readout under.
-const PATHS_CUT: &str = "%";
 /// The key of the Expenses hub's tile grid.
 const TILES: &str = "retirecraft.spending.tiles";
 /// The key the Expenses hub's chart keeps its readout, its table and its fold under.
@@ -458,38 +455,7 @@ impl SpendingScreen {
             self.expenses_hub(ui, run, needs, out);
             return;
         }
-        // How far the run has gone, and a cancelled or failed run with the way to run again, at the top as on the Cash
-        // flow screen: the results it is about sit below the rule, often past the window's foot.
-        if let Some(run) = run {
-            run_status(ui, run, out);
-        }
-        // A rule the last finished run set aside needs attention. The search's tile comes after the rule's (#503).
-        self.rule_tile(ui, settled_set_aside(run).as_ref(), search::tile(settings, default), out);
-        if needs::no_spending(needs) {
-            outline::heading(ui, tr("Spending cuts and sustainable spending"));
-            if needs::blocks(needs) {
-                out.go = needs::show(ui, needs, View::SpendingRule);
-            } else {
-                Text::new(tr(
-                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add or change an expense, on Expenses, to add some.",
-                ))
-                .show(ui);
-            }
-            return;
-        }
-        if !needs.is_empty() {
-            out.go = needs::show(ui, needs, View::SpendingRule);
-        }
-        let Some(run) = run else { return };
-        let Some(results) = run.model() else { return };
-        if let Some(replayed) = &results.what_if
-            && !run.shows_other_mode()
-        {
-            what_if_notice(ui, replayed);
-        }
-        self.cuts(ui, &results);
-        self.sustainable(ui, &results);
-        figures_and_disclaimer(ui, &results.figures, &results.disclaimer);
+        self.rule_hub(ui, run, settings, default, needs, out);
     }
 
     /// The question before a removal, while one is asked (C5).
@@ -547,7 +513,7 @@ impl SpendingScreen {
             out.run_again = expenses_status(ui, run);
         }
         let yearly = landed.map(|landed| self.model.spending_by_year(landed)).unwrap_or_default();
-        let warnings = run.map(|run| run_warnings(run, &self.warning_context)).unwrap_or_default();
+        let warnings = run.map(|run| said_warnings(run.warnings(), &self.warning_context)).unwrap_or_default();
         // The lines that can't be sorted by kind are warnings of the chart's own: counted outside the fold with the run's,
         // and opening it when they change (ui-style-guide §2).
         let said: Vec<String> = warnings.iter().map(|w| w.line()).chain(yearly.unsorted.iter().cloned()).collect();
@@ -605,173 +571,174 @@ impl SpendingScreen {
         });
     }
 
-    /// The cuts the rule made: on the single path by tax year, and how often across the simulated paths.
-    fn cuts(&mut self, ui: &mut Ui, results: &SpendingResults) {
-        let what_if = results.what_if.is_some();
-        let Some(years) = &results.cuts else {
-            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
-            Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
-            return;
+    /// The Spending rule hub (docs/ui-style-guide.md §2, #509): its output, the headline and the cuts chart
+    /// ([`super::rule_hub`]), then its two tiles, "Set the spending rule" and "Change the sustainable spending search"
+    /// (§3), and nothing else. `default` is the share the last result was searched at, when none is set.
+    fn rule_hub(
+        &mut self,
+        ui: &mut Ui,
+        run: Option<&SpendingRun>,
+        settings: Settings,
+        default: Option<f64>,
+        needs: &[Need],
+        out: &mut Drawn,
+    ) {
+        self.rule_output(ui, run, needs, out);
+        // A rule the last finished run set aside needs attention. The search's tile comes after the rule's (#503).
+        self.rule_tile(ui, settled_set_aside(run).as_ref(), search::tile(settings, default), out);
+    }
+
+    /// The Spending rule hub's output, from the Spending run `run`: in one panel, the headline, the sustainable spending
+    /// at the share chosen beside the plan's own spending (docs/07 §7.10), then the cuts chart, a line for the cut on the
+    /// single path and one for the share of simulated paths cut, with its slider and "Show as table" outside "About this
+    /// chart", and how to read a cut, how often the paths were cut, the table at each share of paths and the run's
+    /// warnings inside it, the warnings counted outside it. Over the panel, the run's state: how far it has gone, and a
+    /// cancelled or failed run with Run again. Before a run has given a result, the run's state takes the output's place
+    /// and no figure is shown; with no spending, or what the plan still needs to run, the panel says so.
+    fn rule_output(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, needs: &[Need], out: &mut Drawn) {
+        let results = run.and_then(SpendingRun::model);
+        let what_if = match &results {
+            Some(results) => results.what_if.is_some(),
+            None => self.model.reading().is_some_and(|r| r.what_if.is_some()),
         };
-        if let Some(why) = &results.rule_set_aside {
-            // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
-            // (rule 15).
-            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
-            crate::sentences::notice(&set_aside_text(why)).show(ui);
+        let heading = trf(
+            "Sustainable spending and spending cuts in {plan} ({source})",
+            &[("plan", &self.model.scenario_name()), ("source", source(what_if))],
+        );
+        if needs::blocks(needs) {
+            Panel::new(heading).show(ui, |ui| out.go = needs::show(ui, needs, View::SpendingRule));
             return;
         }
-        let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();
-        let series = vec![(tr("Cut on the single path").to_owned(), years.iter().map(|y| y.cut).collect())];
-        let heading = trf(
-            "Share of discretionary spending cut on the single path, by tax year ({source})",
-            &[("source", source(what_if))],
-        );
+        if needs::no_spending(needs) {
+            Panel::new(heading).show(ui, |ui| {
+                Text::new(tr(
+                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add or change an expense, on Expenses, to add some.",
+                ))
+                .show(ui);
+            });
+            return;
+        }
+        if !needs.is_empty() {
+            out.go = needs::show(ui, needs, View::SpendingRule);
+        }
+        let Some(run) = run else { return };
+        let Some(results) = results else {
+            // No run has given a result yet: its state takes the output's place, and no figure is made up (rule 15).
+            Panel::new(heading).show(ui, |ui| run_status(ui, run, out));
+            return;
+        };
+        run_status(ui, run, out);
+        // The result's own what-if notice, when it says other than the one over the screen: the result is of edits
+        // held before the last one, as a run going over it is. The same notice twice says nothing more, and would push
+        // the tiles out of view.
+        let over_screen = self.model.reading().and_then(|r| r.what_if.as_ref());
+        if let Some(replayed) = &results.what_if
+            && !run.shows_other_mode()
+            && over_screen != Some(replayed)
+        {
+            what_if_notice(ui, replayed);
+        }
+        let cuts = cuts_chart(&results);
+        let warnings = said_warnings(run.warnings(), &self.warning_context);
+        let said: Vec<String> = warnings.iter().map(Said::line).collect();
+        let [chosen, own] = headline(&results);
+        let count = about_count(&said, &[]);
+        // With no rule, or one set aside, nothing was cut: the headline says why there is no line.
+        let no_cuts = results.cuts.is_none() || results.rule_set_aside.is_some();
+        let head = |ui: &mut Ui| {
+            Text::new(chosen.clone()).show(ui);
+            Text::new(own.clone()).show(ui);
+            if let Some(why) = &results.rule_set_aside {
+                // The run went on without the rule: no line of cuts it never made, and no "nothing cut" read as its
+                // verdict (rule 15).
+                crate::sentences::notice(&set_aside_text(why)).show(ui);
+            } else if results.cuts.is_none() {
+                Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
+            }
+            if let Some(count) = &count {
+                Notice::new(Tone::Warn, count.clone()).show(ui);
+            }
+        };
         let chart = SeriesChart {
             heading: &heading,
-            labels: &labels,
-            series: &series,
+            labels: &cuts.labels,
+            series: &cuts.series,
             kind: ChartKind::Lines,
             currency: &results.currency,
             shares: true,
             point: tr("Tax year on the cuts chart"),
         };
-        let cut = results.years_cut();
+        let notes = ChartNotes::Headlined { warnings: &said, undated: &[], says_empty: no_cuts };
         let planned_path =
             matches!(self.model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
-        // How to read the chart and what it adds up to are the chart's own: in its panel.
-        series_chart_with(ui, CUTS, &chart, &mut self.buffers, ChartNotes::Shown, |ui, _| {
-            Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
-                .shade(Shade::Muted)
-                .show(ui);
-            if cut == 0 {
-                Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
-                if planned_path {
-                    Text::new(tr(
-                        "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
-                    ))
-                    .shade(Shade::Muted)
-                    .show(ui);
+        series_chart_headed(ui, CUTS, &chart, &mut self.buffers, notes, head, |ui, _| {
+            if !warnings.is_empty() {
+                let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
+                // A plain line: the fold's own heading is the outline's level here.
+                Text::new(trn(count, "{n} warning from the run", "{n} warnings from the run")).show(ui);
+                for warning in &warnings {
+                    crate::sentences::notice(warning).show(ui);
                 }
-            } else {
-                Text::new(trf(
-                    "On the single path the rule cuts spending in {n} of {total} tax years.",
-                    &[
-                        ("n", &integer(u64::try_from(cut).unwrap_or(u64::MAX))),
-                        ("total", &integer(u64::try_from(years.len()).unwrap_or(u64::MAX))),
-                    ],
-                ))
-                .show(ui);
             }
+            if !no_cuts {
+                cut_notes(ui, &results, planned_path);
+            }
+            if let Some(paths) = results.paths.as_ref().filter(|_| results.rule_set_aside.is_none()) {
+                paths_text(ui, paths);
+            }
+            sustainable(ui, &results);
+            figures_and_disclaimer(ui, &results.figures, &results.disclaimer);
         });
-        if let Some(paths) = &results.paths {
-            paths_text(ui, paths, what_if);
-            self.paths_cut_chart(ui, paths, &results.currency, what_if);
-        }
     }
+}
 
-    /// The share of all the simulated paths the rule cut spending in, by tax year.
-    fn paths_cut_chart(&mut self, ui: &mut Ui, paths: &PathsCut, currency: &str, what_if: bool) {
-        let heading =
-            trf("Share of simulated paths with spending cut, by tax year ({source})", &[("source", source(what_if))]);
-        let Some(years) = &paths.by_tax_year else {
-            outline::heading(ui, heading);
-            Text::new(tr("This result does not say which tax years the simulated paths were cut in, so there is no chart of them."))
-                .shade(Shade::Muted)
-                .show(ui);
-            return;
-        };
-        let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();
-        let series = vec![(tr("Paths cut").to_owned(), years.iter().map(|y| y.share).collect())];
-        let chart = SeriesChart {
-            heading: &heading,
-            labels: &labels,
-            series: &series,
-            kind: ChartKind::Lines,
-            currency,
-            shares: true,
-            point: tr("Tax year on the paths cut chart"),
-        };
-        series_chart_with(ui, PATHS_CUT, &chart, &mut self.buffers, ChartNotes::Shown, |ui, _| {
+/// How to read the cuts chart's lines, and what the single path's line adds up to, in "About this chart".
+fn cut_notes(ui: &mut Ui, results: &SpendingResults, planned_path: bool) {
+    let Some(years) = &results.cuts else { return };
+    Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
+        .shade(Shade::Muted)
+        .show(ui);
+    match results.paths.as_ref().map(|p| p.by_tax_year.is_some()) {
+        Some(true) => {
             Text::new(tr(
-                "Each tax year's share is of all the simulated paths, those that run short included, so it does not change with the share that last.",
+                "Each tax year's share of simulated paths cut is of all the paths, those that run short included, so it does not change with the share that last.",
             ))
             .shade(Shade::Muted)
             .show(ui);
-        });
+        }
+        Some(false) => {
+            Text::new(tr(
+                "This result does not say which tax years the simulated paths were cut in, so the chart has no line of them.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+        None => {}
     }
-
-    /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
-    fn sustainable(&mut self, ui: &mut Ui, results: &SpendingResults) {
-        let what_if = results.what_if.is_some();
-        outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
-        let chosen = results.chosen();
-        Text::new(tr(
-            "The share asked for and the spending scaled are settings, not recommendations: change them with Change the sustainable spending search. The table's other shares are fixed defaults and can't be changed here.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
-        Text::new(level_text(&chosen, &results.currency)).show(ui);
-        let rows = results
-            .levels
-            .iter()
-            .map(|level| {
-                let asked = if level.chosen {
-                    trf("{share} (the share chosen)", &[("share", &percent(level.target))])
-                } else {
-                    percent(level.target)
-                };
-                let amount = match (level.outcome, level.annual_spending) {
-                    (Outcome::Found, Some(amount)) => money(&results.currency, amount, Style::NoMinor),
-                    (Outcome::AboveSearchRange, _) => tr("Above the largest level tried").to_owned(),
-                    _ => tr("Not reached even with none").to_owned(),
-                };
-                vec![asked, amount, percent(level.success_rate)]
-            })
-            .collect();
-        let data = TableData {
-            label: trf("Spending at each share of paths, in today's money ({source})", &[("source", source(what_if))]),
-            headers: vec![
-                tr("Share of paths asked for").to_owned(),
-                tr("Yearly spending, in today's money").to_owned(),
-                tr("Share of paths that last at it").to_owned(),
-            ],
-            rows,
-        };
-        // The section's heading covers the table, so its panel has no title of its own.
-        Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
-        let counted = results.counted_in.clone().unwrap_or_else(|| tr("the plan's first month").to_owned());
+    let cut = results.years_cut();
+    if cut == 0 {
+        Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
+        if planned_path {
+            Text::new(tr(
+                "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+    } else {
         Text::new(trf(
-            "The plan's own spending, counted in {month}: {amount} a year in today's money. With it, {share} of simulated paths last to the end of the plan.",
+            "On the single path the rule cuts spending in {n} of {total} tax years.",
             &[
-                ("month", &counted),
-                ("amount", &money(&results.currency, results.current_spending, Style::NoMinor)),
-                ("share", &percent(results.current_success_rate)),
+                ("n", &integer(u64::try_from(cut).unwrap_or(u64::MAX))),
+                ("total", &integer(u64::try_from(years.len()).unwrap_or(u64::MAX))),
             ],
         ))
-        .show(ui);
-        let scaled = match results.scope {
-            Scope::All => tr("every expense stream"),
-            Scope::DiscretionaryOnly => tr("the discretionary expense streams"),
-        };
-        Text::new(trf(
-            "The search scaled {scaled} by one factor, in {runs} runs of {paths} simulated paths each, drawn the same way every time, so the same plan gives the same answer. Debt payments and one-time items are not scaled.",
-            &[
-                ("scaled", scaled),
-                ("runs", &integer(u64::from(results.search_runs))),
-                ("paths", &integer(u64::from(results.search_paths))),
-            ],
-        ))
-        .shade(Shade::Muted)
         .show(ui);
     }
 }
 
-/// How often the rule cut across the simulated paths, in words.
-fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
-    outline::heading(
-        ui,
-        trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]),
-    );
+/// How often the rule cut across the simulated paths, in words, in "About this chart".
+fn paths_text(ui: &mut Ui, paths: &PathsCut) {
     let lasted = trf(
         "Of {paths} simulated paths, {lasted} last to the end of the plan.",
         &[("paths", &integer(u64::from(paths.paths))), ("lasted", &integer(u64::from(paths.succeeded)))],
@@ -796,6 +763,58 @@ fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
         ))
         .show(ui);
     }
+}
+
+/// The sustainable spending at each share of paths, as a table, with the search's settings, in "About this chart".
+fn sustainable(ui: &mut Ui, results: &SpendingResults) {
+    let what_if = results.what_if.is_some();
+    Text::new(tr(
+        "The share asked for and the spending scaled are settings, not recommendations: change them with Change the sustainable spending search. The table's other shares are fixed defaults and can't be changed here.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+    let rows = results
+        .levels
+        .iter()
+        .map(|level| {
+            let asked = if level.chosen {
+                trf("{share} (the share chosen)", &[("share", &percent(level.target))])
+            } else {
+                percent(level.target)
+            };
+            let amount = match (level.outcome, level.annual_spending) {
+                (Outcome::Found, Some(amount)) => money(&results.currency, amount, Style::NoMinor),
+                (Outcome::AboveSearchRange, _) => tr("Above the largest level tried").to_owned(),
+                _ => tr("Not reached even with none").to_owned(),
+            };
+            vec![asked, amount, percent(level.success_rate)]
+        })
+        .collect();
+    let data = TableData {
+        label: trf("Spending at each share of paths, in today's money ({source})", &[("source", source(what_if))]),
+        headers: vec![
+            tr("Share of paths asked for").to_owned(),
+            tr("Yearly spending, in today's money").to_owned(),
+            tr("Share of paths that last at it").to_owned(),
+        ],
+        rows,
+    };
+    // The table's name says what it holds: its panel has no title of its own.
+    Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
+    let scaled = match results.scope {
+        Scope::All => tr("every expense stream"),
+        Scope::DiscretionaryOnly => tr("the discretionary expense streams"),
+    };
+    Text::new(trf(
+        "The search scaled {scaled} by one factor, in {runs} runs of {paths} simulated paths each, drawn the same way every time, so the same plan gives the same answer. Debt payments and one-time items are not scaled.",
+        &[
+            ("scaled", scaled),
+            ("runs", &integer(u64::from(results.search_runs))),
+            ("paths", &integer(u64::from(results.search_paths))),
+        ],
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
 }
 
 /// How far the run has gone, why the last one failed or that it was cancelled, with the way to run again.
@@ -961,11 +980,11 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
     false
 }
 
-/// The warnings of `run`, a line a code as the Overview says them: its first warning, with the tax year it first arose
+/// The `warnings` of a run, a line a code as the Overview says them: its first warning, with the tax year it first arose
 /// in and how many times.
-fn run_warnings(run: &CashFlowRun, context: &crate::sentences::Context) -> Vec<Said> {
+fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences::Context) -> Vec<Said> {
     let mut codes: Vec<(OpWarning, usize)> = Vec::new();
-    for warning in run.warnings() {
+    for warning in warnings {
         match codes.iter_mut().find(|(first, _)| first.code == warning.code) {
             Some((_, count)) => *count += 1,
             None => codes.push((warning, 1)),

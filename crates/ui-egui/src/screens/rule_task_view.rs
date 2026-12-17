@@ -41,9 +41,9 @@ pub(super) fn rule_alert_key(field: RuleField) -> Option<String> {
 }
 
 impl SpendingScreen {
-    /// The spending rule's part of the hub: its heading and the "Set the spending rule" tile (docs/ui-style-guide.md
-    /// §3), whose status says whether a rule is set, or that the last run, `set_aside`, set it aside and why; then
-    /// `search_tile`, "Change the sustainable spending search" (#503), as the Spending rule hub will hold them (#509).
+    /// The Spending rule hub's tiles (docs/ui-style-guide.md §3, #509): "Set the spending rule", whose status says
+    /// whether a rule is set, or that the last run, `set_aside`, set it aside and why; then `search_tile`, "Change the
+    /// sustainable spending search" (#503).
     pub(super) fn rule_tile(
         &mut self,
         ui: &mut Ui,
@@ -52,7 +52,6 @@ impl SpendingScreen {
         out: &mut Drawn,
     ) {
         let model = &self.model;
-        outline::heading(ui, trf("Spending rule in {scenario}", &[("scenario", &model.scenario_name())]));
         let tile = TaskTile {
             icon: RULE_ICON,
             title: tr("Set the spending rule").to_owned(),

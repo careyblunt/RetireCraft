@@ -27,7 +27,7 @@ use std::rc::Rc;
 
 /// Few simulated paths, so the runs are quick: a search runs Monte Carlo some forty times, so even 40 paths a run was
 /// slow enough on a loaded machine to miss [`RUN_TIMEOUT`] (#276). No test here depends on the count.
-const PATHS: u32 = 10;
+pub const PATHS: u32 = 10;
 
 /// Draws `window` until `done` holds of the shell, within the shared bound.
 pub fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
@@ -338,7 +338,11 @@ fn names_of(window: &Fixture, role: AccessRole) -> Vec<String> {
     tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
 }
 
-const PATHS_CUT: &str = "Share of simulated paths with spending cut, by tax year";
+/// The start of the Spending rule hub's output's title, which names its cuts chart (#509: the chart of paths cut by tax
+/// year is the second line of the one cuts chart).
+const CUTS_CHART: &str = "Sustainable spending and spending cuts in";
+/// The name of the cuts chart's line of the share of simulated paths cut in each tax year.
+const PATHS_CUT: &str = "Share of simulated paths with spending cut";
 
 #[test]
 fn the_share_of_paths_cut_in_each_tax_year_is_charted_with_a_name_a_readout_and_a_table() -> Got<()> {
@@ -346,7 +350,7 @@ fn the_share_of_paths_cut_in_each_tax_year_is_charted_with_a_name_a_readout_and_
     assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(2);
     let images = names_of(&window, AccessRole::Image);
-    assert!(!images.iter().any(|n| n.starts_with(PATHS_CUT)), "with no rule, no chart of paths cut: {images:?}");
+    assert!(!images.iter().any(|n| n.starts_with(CUTS_CHART)), "with no rule, no chart of paths cut: {images:?}");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     assert!(texts.iter().any(|t| t.starts_with("No spending rule is set")), "and the page says why: {texts:?}");
 
@@ -364,13 +368,13 @@ fn the_share_of_paths_cut_in_each_tax_year_is_charted_with_a_name_a_readout_and_
     window.idle(4);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let images = names_of(&window, AccessRole::Image);
-    let chart = images.iter().find(|n| n.starts_with(PATHS_CUT)).ok_or(format!("the chart is named: {images:?}"))?;
-    assert!(chart.contains("Paths cut from"), "its name sums up the series: {chart}");
+    let chart = images.iter().find(|n| n.starts_with(CUTS_CHART)).ok_or(format!("the chart is named: {images:?}"))?;
+    assert!(chart.contains(&format!("{PATHS_CUT} from")), "its name sums up the series: {chart}");
     let sliders = names_of(&window, AccessRole::Slider);
-    assert!(sliders.iter().any(|n| n.starts_with("Tax year on the paths cut chart")), "a readout: {sliders:?}");
+    assert!(sliders.iter().any(|n| n.starts_with("Tax year on the cuts chart")), "a readout: {sliders:?}");
     let buttons = names_of(&window, AccessRole::Button);
     assert!(
-        buttons.iter().any(|n| n.starts_with(&format!("Show as table: {PATHS_CUT}"))),
+        buttons.iter().any(|n| n.starts_with(&format!("Show as table: {CUTS_CHART}"))),
         "a table of the same data: {buttons:?}"
     );
     Ok(())
