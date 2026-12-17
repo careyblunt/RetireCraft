@@ -23,7 +23,7 @@ use super::data::{
     PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment, SpendingClass,
     StreamDirection, Who, args,
 };
-use super::event_task::{EventTask, EventTaskDraft};
+use super::event_task::{EventTask, EventTaskDraft, task_title};
 use super::fields::pack_defaults;
 use super::home_debts::RepaymentKind;
 use super::override_task::{OverrideIntent, OverrideTask};
@@ -827,11 +827,12 @@ impl EventsModel {
         if let Some(task) = self.task.as_mut()
             && task.changed()
         {
-            let why = tr(
-                "Add or change an event is still open with what was typed: save it or cancel it, then open the event.",
+            let why = trf(
+                "{task} is still open with what was typed: save it or cancel it, then open the event.",
+                &[("task", task_title(task.preset))],
             );
-            self.said.push(why.to_owned());
-            task.kept = Some(why.to_owned());
+            self.said.push(why.clone());
+            task.kept = Some(why);
             self.kept_task = true;
             return true;
         }

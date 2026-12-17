@@ -1,7 +1,7 @@
 //! The Events screen's view (docs/07 §5.9, §11.2 "Timeline", §11.7 C1, C5, C7, C9): the events of the current scenario,
-//! the tiles of the tasks "Add or change an event" and "Change a shared event in this plan", and the event picked, in a
-//! line. It reads the [`EventsModel`] and turns what the user does into [`EventsIntent`]s, which it hands to the model
-//! once the pass has drawn. It changes nothing itself.
+//! the tiles of the tasks: the life-event ones (#505), "Add or change an event" and "Change a shared event in this
+//! plan"; and the event picked, in a line. It reads the [`EventsModel`] and turns what the user does into
+//! [`EventsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
 //! **Interim, until the Events hub (#510).** The list with its picked event and its line stays as it was; the tasks'
 //! tiles stand where the two add buttons were. Adding an event and changing its fields and effects is the task's (#504),
@@ -11,7 +11,7 @@
 use super::common::boundary_words;
 use super::data::{Boundary, EventEndData, EventRow, EventScope};
 use super::event_fields::{Anchors, EditorState, TaskFieldsOut, effect_words, named};
-use super::events::{EventKey, EventsIntent, EventsModel};
+use super::events::{EventKey, EventsIntent, EventsModel, NewEffect};
 use super::fields::{reading_notices, removal_question};
 use super::needs::AddForm;
 use super::override_task_view::{OverrideDrawn, OverrideView};
@@ -52,6 +52,8 @@ pub struct EventsScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     pub(super) focus_choice: bool,
+    /// The preset of the task last seen open: once it closes, the focus goes back to the tile that opens it (#505).
+    tile_of_task: Option<NewEffect>,
     /// The view of the task "Change a shared event in this plan" (#507).
     pub(super) over: OverrideView,
 }
@@ -62,7 +64,8 @@ pub struct EventsScreen {
 pub(super) enum Back {
     /// The task's tile: the task has just closed (docs/ui-style-guide.md §4).
     Tile,
-    /// The task's Remove, or, when its event is gone, the tile.
+    /// The task's Remove: a removal answered with the task still open. One that removed the event closed the task, and
+    /// its tile takes the focus as [`Back::Tile`].
     TaskRemove,
     /// The task's "Add an effect": the effect whose remove button had the focus is gone.
     AddEffect,
@@ -76,8 +79,8 @@ pub(super) enum Back {
 #[derive(Default)]
 pub(super) struct Drawn {
     pub(super) intents: Vec<EventsIntent>,
-    /// The button of the task's tile.
-    pub(super) tile: Option<Id>,
+    /// The button of each tile, by the preset of the task it opens (#505).
+    pub(super) tiles: Vec<(Option<NewEffect>, Option<Id>)>,
     /// The first control of the screen: the first event of the list.
     first: Option<Id>,
     /// The task's Remove, for an event chosen.
@@ -100,6 +103,13 @@ fn status(row: &EventRow) -> &'static str {
     }
 }
 
+impl Drawn {
+    /// The button of the tile that opens the task with `preset`, as this pass drew it.
+    fn tile_of(&self, preset: Option<NewEffect>) -> Option<Id> {
+        self.tiles.iter().find(|(p, _)| *p == preset).and_then(|(_, id)| *id)
+    }
+}
+
 impl EventsScreen {
     /// The screen's first control, as the last pass drew it: where F6 puts the focus.
     pub fn first_control(&self) -> Option<Id> {
@@ -108,6 +118,7 @@ impl EventsScreen {
 
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        self.note_task_tile();
         let task_was = self.task_prefix();
         let over_was = self.override_prefix();
         self.model.refresh(shell);
@@ -135,8 +146,9 @@ impl EventsScreen {
         if pass::real(&ctx) && shell.take_form(AddForm::Event) {
             drawn.intents.push(EventsIntent::OpenTask(None));
         }
+        let first_tile = drawn.tiles.first().and_then(|(_, id)| *id);
         let over_first = drawn.over.frame.as_ref().and_then(|f| f.first);
-        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(over_first).or(drawn.first).or(drawn.tile);
+        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(over_first).or(drawn.first).or(first_tile);
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
@@ -154,8 +166,8 @@ impl EventsScreen {
             self.focus_back = None;
         }
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
-            Back::Tile => drawn.tile,
-            Back::TaskRemove => drawn.task_remove.or(drawn.tile),
+            Back::Tile => drawn.tile_of(self.tile_of_task),
+            Back::TaskRemove => drawn.task_remove,
             Back::AddEffect => fields.add_effect,
             Back::EffectFirst(key) => {
                 fields.effect_first.iter().find(|(k, _)| *k == key).map(|(_, id)| *id).or(fields.add_effect)
@@ -173,6 +185,15 @@ impl EventsScreen {
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// Notes the preset of the task open, if one is, so the focus goes back to its own tile once it closes. Called once,
+    /// as a pass starts: a task is opened at the end of one pass and closes in a later one, by its own buttons or as the
+    /// shell is read again, so the task open as the pass starts is the one that closes.
+    fn note_task_tile(&mut self) {
+        if let Some(task) = self.model.event_task() {
+            self.tile_of_task = task.preset;
         }
     }
 

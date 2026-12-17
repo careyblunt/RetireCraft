@@ -5,8 +5,8 @@
 
 use super::data::EventScope;
 use super::event_fields::{Anchors, effect_key, task_fields};
-use super::event_task::{EventField, EventTask};
-use super::events::{EffectField, EventsIntent, EventsModel};
+use super::event_task::{EventField, EventTask, TILE_PRESETS, task_add, task_description, task_heading, task_title};
+use super::events::{EffectField, EventsIntent, EventsModel, NewEffect};
 use super::events_view::{Back, Drawn, EventsScreen};
 use super::fields::{ask_remove_button, field_key, form, reading_notices};
 use super::task::{TaskEnd, TaskTile, TaskWords, tile_grid, which_item};
@@ -20,8 +20,18 @@ use craft::ui::contract::Show as _;
 use craft::ui::display::{Shade, Text};
 use craft::ui::notices::Notice;
 
-/// The icon of the "Add or change an event" tile: the rail's Events icon.
-const ICON: IconId = IconId::new("flag");
+/// The icon of the tile that opens the task with `preset`, each tile's its own (#505): the rail's Events icon for "Add
+/// or change an event"; an arrow up for a payment out, down for a payment in; a line over time for a period of
+/// spending, a clock for a period of income.
+fn tile_icon(preset: Option<NewEffect>) -> IconId {
+    IconId::new(match preset {
+        Some(NewEffect::PaymentOut) => "arrow_up",
+        Some(NewEffect::MoneyIn) => "arrow_down",
+        Some(NewEffect::Spending) => "chart_line",
+        Some(NewEffect::Income) => "clock",
+        _ => "flag",
+    })
+}
 
 /// The key of the Events screen's tile grid.
 const TILES: &str = "retirecraft.events.tiles";
@@ -66,22 +76,31 @@ impl EventsScreen {
         self.switching = None;
     }
 
-    /// The screen's task tiles (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub (#510):
-    /// "Add or change an event", then "Change a shared event in this plan" (#507).
+    /// The screen's task tiles (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub
+    /// (#510): the life-event tiles, each opening the task with its effect already chosen (#505), then "Add or change an
+    /// event", then "Change a shared event in this plan" (#507).
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
-        let tile = TaskTile {
-            icon: ICON,
-            title: tr("Add or change an event").to_owned(),
-            description: tr("Adds an event, or changes or removes one: when it happens and what it does.").to_owned(),
-            status: self.model.event_tile_status(None),
-        };
-        let shown = tile_grid(ui, TILES, &[tile, super::override_task_view::tile(&self.model)], None);
-        out.tile = shown.buttons.first().copied().flatten();
-        out.over.tile = shown.buttons.get(1).copied().flatten();
+        let mut tiles: Vec<TaskTile> = TILE_PRESETS
+            .iter()
+            .map(|preset| TaskTile {
+                icon: tile_icon(*preset),
+                title: task_title(*preset).to_owned(),
+                description: task_description(*preset).to_owned(),
+                status: self.model.event_tile_status(*preset),
+            })
+            .collect();
+        tiles.push(super::override_task_view::tile(&self.model));
+        let shown = tile_grid(ui, TILES, &tiles, None);
+        out.tiles = TILE_PRESETS.iter().copied().zip(shown.buttons.iter().copied()).collect();
+        out.over.tile = shown.buttons.get(TILE_PRESETS.len()).copied().flatten();
         match shown.pressed {
-            Some(0) => out.intents.push(EventsIntent::OpenTask(None)),
-            Some(1) => out.intents.push(super::override_task::OverrideIntent::Open.into()),
-            _ => {}
+            Some(at) if at == TILE_PRESETS.len() => out.intents.push(super::override_task::OverrideIntent::Open.into()),
+            Some(at) => {
+                if let Some(preset) = TILE_PRESETS.get(at) {
+                    out.intents.push(EventsIntent::OpenTask(*preset));
+                }
+            }
+            None => {}
         }
     }
 
@@ -90,9 +109,9 @@ impl EventsScreen {
     /// what it does, and Cancel.
     pub(super) fn task_page(&mut self, ui: &mut Ui, task: &EventTask, out: &mut Drawn) {
         let words = TaskWords {
-            heading: tr("Events: add or change an event").to_owned(),
+            heading: task_heading(task.preset).to_owned(),
             back: trf("Back to {hub}", &[("hub", tr("Events"))]),
-            confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the event") }.to_owned(),
+            confirm: if task.which.is_some() { tr("Save the changes") } else { task_add(task.preset) }.to_owned(),
         };
         let prefix = task_prefix(task);
         let EventsScreen { model, state, frame, focus_choice, .. } = self;

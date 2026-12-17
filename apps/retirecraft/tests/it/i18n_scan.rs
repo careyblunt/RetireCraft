@@ -33,6 +33,9 @@ const NOT_TEXT: &[&str] = &[
     "sun",
     // The icon of the Accounts hub's "Record a balance" tile (crates/ui-egui/src/screens/balance_task_view.rs).
     "chart_line",
+    // The icon of the Events hub's "Add a period of extra income" tile (crates/ui-egui/src/screens/event_task_view.rs,
+    // #505).
+    "clock",
     // The icon of Spending's "Set the spending rule" tile (crates/ui-egui/src/screens/rule_task_view.rs).
     "funnel",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
@@ -127,6 +130,10 @@ const NOT_TEXT: &[&str] = &[
     "new-move",
     "new-phase",
     "new-conversion",
+    "new-payment-out",
+    "new-payment-in",
+    "new-extra-spending",
+    "new-extra-income",
     "new-event",
     "new-effect",
     "change-shared-event",
