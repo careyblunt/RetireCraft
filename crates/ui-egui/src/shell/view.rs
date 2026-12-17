@@ -19,6 +19,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
+use crate::screens::events_view::EventsScreen;
 use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::household_view::HouseholdScreen;
@@ -214,8 +215,10 @@ pub struct Shell {
     spending: SpendingScreen,
     /// The Cash flow screen and the Tax year inspector.
     cash_flow: CashFlowScreen,
-    /// The Timeline and the event editor.
+    /// The Timeline.
     timeline: TimelineScreen,
+    /// The event editor, which the Timeline's events open.
+    events: EventsScreen,
     /// The Scenarios screen.
     scenarios: ScenariosScreen,
     /// The Withdrawals screen.
@@ -253,6 +256,7 @@ impl Shell {
             spending: SpendingScreen::default(),
             cash_flow: CashFlowScreen::default(),
             timeline: TimelineScreen::default(),
+            events: EventsScreen::default(),
             scenarios: ScenariosScreen::default(),
             withdrawals: WithdrawalsScreen::default(),
             figures: FiguresScreen::default(),
@@ -756,18 +760,20 @@ impl Shell {
                 home_debts.show(ui, model);
             }
             View::Timeline => {
-                let Shell { model, timeline, .. } = self;
+                let Shell { model, timeline, events, .. } = self;
                 // An event opened from the timeline shows in the event editor.
-                if timeline.show(ui, model) {
+                if let Some(id) = timeline.show(ui, model)
+                    && events.model.open(model, &id)
+                {
                     drawn.intents.push(Intent::Show(View::Events));
                 }
                 // With no tab above it, F6 puts the focus on the screen's own first control.
                 drawn.first = drawn.first.or(timeline.first_control());
             }
             View::Events => {
-                let Shell { model, timeline, .. } = self;
-                timeline.show_events(ui, model);
-                drawn.first = drawn.first.or(timeline.events.first_control());
+                let Shell { model, events, .. } = self;
+                events.show(ui, model);
+                drawn.first = drawn.first.or(events.first_control());
             }
             View::Income => {
                 let Shell { model, income, .. } = self;

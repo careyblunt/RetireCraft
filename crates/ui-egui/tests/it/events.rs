@@ -13,8 +13,9 @@ use retirecraft_ui::screens::data::{
     Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse,
     SpendingClass, StreamDirection, Who,
 };
+use retirecraft_ui::screens::event_fields::{Anchors, EditorState, event_fields};
 use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
-use retirecraft_ui::screens::events_view::{Anchors, EditorState, EventsScreen, event_fields};
+use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::home_debts::RepaymentKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};

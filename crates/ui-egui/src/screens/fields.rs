@@ -7,7 +7,7 @@
 
 use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
 use super::data::{Boundary, CmpOp, Condition, EventEdge, FieldSet, FieldSpec, FieldType, FieldValue, PersonRow, Who};
-use super::events_view::Anchors;
+use super::event_fields::Anchors;
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{date_text, money, money_typed, rate};
