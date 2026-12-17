@@ -351,9 +351,12 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     Ok(())
 }
 
+/// The data folder, the window, the shell, and the flag that lands the run, of [`unpolled_window`].
+type Unpolled = (tempfile::TempDir, Fixture, Rc<RefCell<ShellModel>>, Rc<Cell<bool>>);
+
 /// The Spending screen alone over the UK shell, with nothing polling the shell: its run lands only once the flag
 /// returned is set, so a test can open the task before a result says the default share.
-fn unpolled_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<ShellModel>>, Rc<Cell<bool>>)> {
+fn unpolled_window() -> Got<Unpolled> {
     let (dir, shell) = quick_shell()?;
     let shell = Rc::new(RefCell::new(shell));
     let land = Rc::new(Cell::new(false));
