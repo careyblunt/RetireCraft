@@ -117,13 +117,8 @@ impl EventsModel {
             } else {
                 row.event.effects.iter().map(|e| effect_words(e, &anchors, &currency)).collect::<Vec<_>>().join("; ")
             };
-            let cells = vec![
-                name,
-                start,
-                end_words(row.event.end.as_ref(), &anchors.names),
-                does,
-                kind_words(row).to_owned(),
-            ];
+            let cells =
+                vec![name, start, end_words(row.event.end.as_ref(), &anchors.names), does, kind_words(row).to_owned()];
             dated.push((span.flatten().map(|s| s.start), cells));
         }
         // In the order they start; one whose start is not known keeps its place after them.

@@ -19,10 +19,10 @@ use super::common::{
     warning_text,
 };
 use super::data::{
-    EffectData, EventCategory, EventData, EventEndData, EventRow, EventScope, EventSpan, EventsResult, FieldSet, Growth,
-    IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold, OfScenario, OverpaymentData,
-    PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment, SpendingClass,
-    StreamDirection, TimelineResult, Who, args,
+    EffectData, EventCategory, EventData, EventEndData, EventRow, EventScope, EventSpan, EventsResult, FieldSet,
+    Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold, OfScenario,
+    OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment,
+    SpendingClass, StreamDirection, TimelineResult, Who, args,
 };
 use super::event_task::{EventTask, EventTaskDraft, TILE_PRESETS, fits, task_title};
 use super::fields::pack_defaults;

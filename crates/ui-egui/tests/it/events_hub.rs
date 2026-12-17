@@ -33,7 +33,9 @@ fn titles() -> Vec<&'static str> {
 /// A shared event `id` named `name`, from January of `year` for two years, spending £1,000 a year.
 fn dated(id: &str, name: &str, year: i32) -> Value {
     let mut event = event_of(id, name, json!([flow("Expense", 1_000.0)]));
-    event["start"] = json!({ "Date": { "year": year, "month": 1 } });
+    if let Some(start) = event.get_mut("start") {
+        *start = json!({ "Date": { "year": year, "month": 1 } });
+    }
     event
 }
 
@@ -54,7 +56,8 @@ fn varied() -> Got<(tempfile::TempDir, ShellModel)> {
         let args = json!({ "household": UK, "scenario": scenario, "event": event, "override": over });
         shell.command(SET_EVENT_OVERRIDE, args)?;
     }
-    let own = json!({ "household": UK, "scope": "scenario", "scenario": scenario, "event": dated("mine", "My own", 2029) });
+    let own =
+        json!({ "household": UK, "scope": "scenario", "scenario": scenario, "event": dated("mine", "My own", 2029) });
     shell.command(ADD_EVENT, own)?;
     shell.take_toasts();
     Ok((dir, shell))
@@ -133,8 +136,10 @@ fn the_hub_holds_its_output_then_its_nine_tiles_in_order_and_nothing_else() -> G
     let label = Some(Role::Node(AccessRole::Label));
     // The screen's own heading, then its notices, which are text alone, then the output and the tiles: no list of
     // events, no event picked and no line of its details.
-    let mut rest = parts.iter().skip_while(|(role, name)| *role == Some(Role::Node(AccessRole::Heading)) && name == "Events");
-    let after: Vec<String> = rest.by_ref().skip_while(|(role, _)| *role == label).map(|(_, name)| name.clone()).collect();
+    let mut rest =
+        parts.iter().skip_while(|(role, name)| *role == Some(Role::Node(AccessRole::Heading)) && name == "Events");
+    let after: Vec<String> =
+        rest.by_ref().skip_while(|(role, _)| *role == label).map(|(_, name)| name.clone()).collect();
     let expected: Vec<String> =
         std::iter::once("Events in Retire at 60".to_owned()).chain(titles().into_iter().map(str::to_owned)).collect();
     assert_eq!(after, expected, "the output, then the tiles in #499's order, and nothing else");
@@ -145,7 +150,8 @@ fn the_hub_holds_its_output_then_its_nine_tiles_in_order_and_nothing_else() -> G
 fn about_this_chart_starts_closed_with_its_count_outside_and_holds_the_events_left_out_of_the_table() -> Got<()> {
     let (_dir, shell) = varied()?;
     let (mut window, _shell) = window_of(shell, [1920.0, 1080.0]);
-    let count = "1 event with no date within the plan and 1 shared event switched off in this plan: see About this chart.";
+    let count =
+        "1 event with no date within the plan and 1 shared event switched off in this plan: see About this chart.";
     let shown = labels(&window);
     assert!(shown.iter().any(|l| l == count), "the count is outside the fold: {shown:?}");
     assert!(!shown.iter().any(|l| l.starts_with("Far off") || l.starts_with("Switched off")), "closed: {shown:?}");
@@ -203,7 +209,8 @@ fn all_in_view(window: &Fixture, case: &str) -> Got<()> {
     assert_eq!(order, titles(), "{case}: the tiles in reading order");
     // The real app at 1920×1080 and 100% scaling draws its rail as wide as this window's, and its tiles four to a row
     // (#510, measured from its accessibility tree): this layout is that one.
-    let first_row = sorted.iter().filter(|(_, r)| (r.top() - sorted[0].1.top()).abs() < 1.0).count();
+    let top = sorted.first().map(|(_, r)| r.top()).ok_or(format!("{case}: no tiles"))?;
+    let first_row = sorted.iter().filter(|(_, r)| (r.top() - top).abs() < 1.0).count();
     assert_eq!(first_row, 4, "{case}: four tiles to a row, as in the real app: {order:?}");
     Ok(())
 }

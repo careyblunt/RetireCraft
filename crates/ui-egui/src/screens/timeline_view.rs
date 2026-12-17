@@ -201,7 +201,9 @@ impl TimelineScreen {
         if let Some(Placed { mark, .. }) = entries.get(index)
             && let MarkKind::Event(id) = &mark.kind
             && flat::icon_button(trf("Open {event} on Events", &[("event", &mark.label)]), flat::OPEN)
-                .description(tr("Opens the event's task on Events, with it chosen, where its dates and effects can be changed."))
+                .description(tr(
+                    "Opens the event's task on Events, with it chosen, where its dates and effects can be changed.",
+                ))
                 .show(ui)
                 .clicks
                 > 0

@@ -699,7 +699,12 @@ impl EventsModel {
     }
 
     /// The task on event `which`, or on a new one, with `preset`, belonging to `place`.
-    pub(super) fn task_on(&mut self, which: Option<EventKey>, preset: Option<NewEffect>, place: TaskPlace) -> Option<EventTask> {
+    pub(super) fn task_on(
+        &mut self,
+        which: Option<EventKey>,
+        preset: Option<NewEffect>,
+        place: TaskPlace,
+    ) -> Option<EventTask> {
         self.reading.as_ref()?;
         let stored = match &which {
             Some(key) => Some(self.editable_of(key)?.clone()),
