@@ -3,7 +3,7 @@
 //! event's own task with it chosen.
 
 use crate::accounts::{Got, UK, focused_name, tab_to};
-use crate::event_tiles::{GENERIC, all_tiles, event_of, flow, model_of, one_of_each, shell_with};
+use crate::event_tiles::{GENERIC, all_tiles, event_of, flow, model_of, one_of_each, shell_with, with_property_events};
 use crate::events::labels;
 use crate::hub::{hub_parts_of, screen_parts, tiles_at_least_the_grid_s_width};
 use crate::override_task::OVER_TILE;
@@ -12,7 +12,7 @@ use craft::egui::{Key, Modifiers, Rect, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::events::{ADD_EVENT, SET_EVENT_OVERRIDE};
+use retirecraft_ops::events::{ADD_EVENT, DETACH_EVENT, SET_EVENT_OVERRIDE};
 use retirecraft_ui::screens::events::NewEffect;
 use retirecraft_ui::screens::events_view::TABLE_ROWS;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -117,6 +117,7 @@ fn the_table_lists_each_dated_event_in_the_order_it_starts_and_about_this_chart_
     assert!(!names.iter().any(|n| *n == "Far off" || *n == "Switched off"), "{names:?}");
     assert!(table.undated.len() == 1 && table.undated[0].starts_with("Far off"), "{:?}", table.undated);
     assert!(table.off.len() == 1 && table.off[0].starts_with("Switched off"), "{:?}", table.off);
+    assert_eq!(table.notice, None, "the dates are known, so the table is in date order and nothing says otherwise");
     assert_eq!(
         table.count_line().as_deref(),
         Some(
@@ -270,12 +271,15 @@ fn opening_an_event_opens_its_tile_s_task_when_it_fits_one_else_the_generic_task
         ("legacy", Some(NewEffect::MoneyIn)),
         ("fees", Some(NewEffect::Spending)),
         ("work", Some(NewEffect::Income)),
+        ("buy", Some(NewEffect::BuyProperty)),
+        ("sell", Some(NewEffect::SellProperty)),
+        ("repay", Some(NewEffect::Overpay)),
         // Two things, or none: the generic task.
         ("move", None),
         ("date", None),
     ];
     for (id, preset) in expected {
-        let (_dir, mut shell) = shell_with(&one_of_each())?;
+        let (_dir, mut shell) = shell_with(&with_property_events())?;
         let mut model = model_of(&mut shell);
         assert!(model.open(&mut shell, id), "{id} opens");
         let task = model.event_task().ok_or(format!("{id}: a task opens"))?;
@@ -286,5 +290,89 @@ fn opening_an_event_opens_its_tile_s_task_when_it_fits_one_else_the_generic_task
     let mut model = model_of(&mut shell);
     assert!(!model.open(&mut shell, "nothing"), "an event the plan lacks opens nothing");
     assert!(model.event_task().is_none(), "and no task");
+    Ok(())
+}
+
+/// A shared event `id` named `name`, starting when the event `from` starts.
+fn dated_from(id: &str, name: &str, from: &str) -> Value {
+    let mut event = event_of(id, name, json!([flow("Expense", 1_000.0)]));
+    if let Some(start) = event.get_mut("start") {
+        *start = json!({ "Event": { "id": from, "edge": "Start", "offset_months": 0 } });
+    }
+    event
+}
+
+/// The England sample with "Zoo trip" in 2028 and "Art course" in 2033; "Long trip" in 2030, which the plan switches
+/// off; "Move abroad", dated from it; and the plan's own "Own plan", dated from "Move abroad".
+fn chained() -> Got<(tempfile::TempDir, ShellModel)> {
+    let events = [
+        dated("zoo", "Zoo trip", 2028),
+        dated("art", "Art course", 2033),
+        dated("trip", "Long trip", 2030),
+        dated_from("abroad", "Move abroad", "trip"),
+    ];
+    let (dir, mut shell) = shell_with(&events)?;
+    let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+    let off = json!({ "household": UK, "scenario": scenario, "event": "trip", "override": { "enabled": false } });
+    shell.command(SET_EVENT_OVERRIDE, off)?;
+    let own = dated_from("own", "Own plan", "abroad");
+    shell.command(ADD_EVENT, json!({ "household": UK, "scope": "scenario", "scenario": scenario, "event": own }))?;
+    shell.take_toasts();
+    Ok((dir, shell))
+}
+
+#[test]
+fn an_event_dated_through_another_from_one_switched_off_is_in_the_fold_and_a_notice_says_the_rest_are_by_name()
+-> Got<()> {
+    let (_dir, mut shell) = chained()?;
+    let table = model_of(&mut shell).events_table();
+    let names: Vec<&str> = table.rows.iter().filter_map(|r| r.first().map(String::as_str)).collect();
+    // The dates can't be worked out for the plan, so the events with dates of their own come by name, not by date.
+    assert_eq!(names, ["Art course", "Zoo trip"], "only those with a date, by name: {:?}", table.undated);
+    let line = |start: &str| table.undated.iter().any(|l| l.starts_with(start));
+    assert!(line("Move abroad is dated from Long trip, switched off in"), "directly: {:?}", table.undated);
+    assert!(line("Own plan is dated from Move abroad, which has no date in"), "through it: {:?}", table.undated);
+    assert!(table.off.iter().any(|l| l.starts_with("Long trip")), "{:?}", table.off);
+    let notice = table.notice.clone().ok_or("a notice says why the table is not in date order")?;
+    assert!(notice.starts_with("Some events are dated from an event this plan switches off"), "{notice}");
+    assert!(!notice.contains("There is no event") && !notice.contains("events["), "in the app's words: {notice}");
+    let (window, _shell) = window_of(shell, [1920.0, 1080.0]);
+    assert!(labels(&window).contains(&notice), "the hub shows it: {:?}", labels(&window));
+    Ok(())
+}
+
+#[test]
+fn a_shared_event_switched_off_says_when_the_plan_has_its_own_copy_of_it() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&[dated("fees", "Course fees", 2030), dated("trip", "Trip", 2031)])?;
+    let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+    shell.command(DETACH_EVENT, json!({ "household": UK, "scenario": scenario, "event": "fees" }))?;
+    let off = json!({ "household": UK, "scenario": scenario, "event": "trip", "override": { "enabled": false } });
+    shell.command(SET_EVENT_OVERRIDE, off)?;
+    shell.take_toasts();
+    let table = model_of(&mut shell).events_table();
+    let copied = table.off.iter().find(|l| l.contains("Course fees")).ok_or(format!("{:?}", table.off))?;
+    assert!(copied.ends_with("switched off in this plan, which has its own copy of it."), "{copied}");
+    let off = table.off.iter().find(|l| l.starts_with("Trip")).ok_or(format!("{:?}", table.off))?;
+    assert!(!off.contains("own copy"), "no copy of the trip: {off}");
+    Ok(())
+}
+
+#[test]
+fn the_count_line_warns_of_an_event_with_no_date_and_only_informs_of_one_switched_off() -> Got<()> {
+    let off_only = |shell: &mut ShellModel| -> Got<()> {
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+        let off = json!({ "household": UK, "scenario": scenario, "event": "a", "override": { "enabled": false } });
+        shell.command(SET_EVENT_OVERRIDE, off)?;
+        Ok(())
+    };
+    let (_dir, mut shell) = shell_with(&[dated("a", "A", 2030), dated("b", "B", 2031)])?;
+    off_only(&mut shell)?;
+    let table = model_of(&mut shell).events_table();
+    assert!(table.count_line().is_some() && !table.count_warns(), "switched off is the plan's choice: informs");
+    let (_dir, mut shell) = shell_with(&[dated("a", "A", 2030), dated("never", "Far off", 2190)])?;
+    let table = model_of(&mut shell).events_table();
+    assert!(table.count_line().is_some() && table.count_warns(), "no date within the plan: warns");
+    let (_dir, mut shell) = varied()?;
+    assert!(model_of(&mut shell).events_table().count_warns(), "both: warns");
     Ok(())
 }

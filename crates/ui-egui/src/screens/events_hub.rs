@@ -8,11 +8,12 @@
 //! has no date within it (AGENTS.md rule 15).
 
 use super::common::boundary_words;
-use super::data::{EventRow, EventScope};
+use super::data::{Boundary, EventEndData, EventRow, EventScope};
 use super::event_fields::{Anchors, effect_words};
 use super::event_task::kind_words;
 use super::events::{EventKey, EventsModel, end_words};
 use crate::i18n::{tr, trf, trn};
+use std::collections::BTreeMap;
 
 /// The table of the plan's events and the lines "About this chart" holds.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -24,6 +25,18 @@ pub struct EventsTable {
     pub undated: Vec<String>,
     /// Each shared event the plan switches off, as a line.
     pub off: Vec<String>,
+    /// Why the table is not in date order, when when each event falls in the plan could not be worked out.
+    pub notice: Option<String>,
+}
+
+/// How an event on in the plan comes to have no date there: dated from a shared event the plan switches off, or from
+/// an event on in it that has no date for either reason.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum NoDate<'a> {
+    /// From the switched-off event with this id.
+    Off(&'a str),
+    /// Through the event on in the plan with this id.
+    Through(&'a str),
 }
 
 impl EventsTable {
@@ -32,6 +45,12 @@ impl EventsTable {
         [tr("Event"), tr("Starts"), tr("Ends"), tr("What it does"), tr("Shared or this plan's own")]
             .map(str::to_owned)
             .to_vec()
+    }
+
+    /// Whether the count line warns: it does when an event on in the plan has no date in it, and only informs when it
+    /// counts shared events the plan switches off, a choice made in the plan.
+    pub fn count_warns(&self) -> bool {
+        !self.undated.is_empty()
     }
 
     /// The line outside "About this chart" that counts what it holds, or `None` when it holds neither kind.
@@ -83,7 +102,7 @@ impl EventsModel {
         let currency = self.currency().to_owned();
         let spans = self.spans().ok();
         let plan = self.scenario_name();
-        let from_off = self.dated_from_off_rows();
+        let no_date = self.no_date();
         let mut table = EventsTable::default();
         let mut dated = Vec::new();
         for row in self.rows() {
@@ -93,15 +112,25 @@ impl EventsModel {
                 table.off.push(self.off_line(row, &name));
                 continue;
             }
-            // Dated from an event the plan switches off, it can't be dated there, whatever the timeline says: the line
-            // says so (#357).
-            if let Some((_, off)) = from_off.iter().find(|(r, _)| EventKey::of(r) == key) {
-                let off = anchors.names.events.get(*off).cloned().unwrap_or_else(|| (*off).to_owned());
-                table.undated.push(trf(
-                    "{name} is dated from {off}, switched off in {plan}, so it has no date there.",
-                    &[("name", &name), ("off", &off), ("plan", &plan)],
-                ));
-                continue;
+            // Dated, directly or through other events, from an event the plan switches off, it can't be dated there,
+            // whatever the timeline says: the line says so (#357).
+            let named = |id: &str| anchors.names.events.get(id).cloned().unwrap_or_else(|| id.to_owned());
+            match no_date.get(row.event.id.as_str()) {
+                Some(NoDate::Off(off)) => {
+                    table.undated.push(trf(
+                        "{name} is dated from {off}, switched off in {plan}, so it has no date there.",
+                        &[("name", &name), ("off", &named(off)), ("plan", &plan)],
+                    ));
+                    continue;
+                }
+                Some(NoDate::Through(via)) => {
+                    table.undated.push(trf(
+                        "{name} is dated from {via}, which has no date in {plan}, so it has none there either.",
+                        &[("name", &name), ("via", &named(via)), ("plan", &plan)],
+                    ));
+                    continue;
+                }
+                None => {}
             }
             let start = boundary_words(&row.event.start, &anchors.names);
             let span = spans.map(|spans| spans.get(&row.event.id));
@@ -121,14 +150,56 @@ impl EventsModel {
                 vec![name, start, end_words(row.event.end.as_ref(), &anchors.names), does, kind_words(row).to_owned()];
             dated.push((span.flatten().map(|s| s.start), cells));
         }
-        // In the order they start; one whose start is not known keeps its place after them.
-        dated.sort_by_key(|(start, _)| start.map_or((i32::MAX, u32::MAX), |m| (m.year, m.month)));
+        // In the order they start; those whose start is not known after them, by name.
+        dated.sort_by_cached_key(|(start, cells)| match start {
+            Some(m) => (m.year, m.month, String::new()),
+            None => (i32::MAX, u32::MAX, cells.first().cloned().unwrap_or_default()),
+        });
         table.rows = dated.into_iter().map(|(_, cells)| cells).collect();
+        if spans.is_none() {
+            table.notice = Some(if no_date.is_empty() {
+                tr("When each event falls in the plan could not be worked out, so the events are listed by name.")
+                    .to_owned()
+            } else {
+                tr("Some events are dated from an event this plan switches off, so the plan's other events can't be put in date order: they are listed by name, and those with no date are in About this chart.").to_owned()
+            });
+        }
         table
     }
 
     /// The line "About this chart" says of the shared event `row`, named `name`, which the plan switches off: off, or
     /// off because the plan holds its own copy.
+    /// The events on in the plan that have no date there, by id, each with how: dated from a shared event the plan
+    /// switches off, or from an event on in it that has none, through any number of events. An event dated in a cycle
+    /// of events with dates of their own is not here: the core says what is wrong with a cycle.
+    fn no_date(&self) -> BTreeMap<&str, NoDate<'_>> {
+        let on: Vec<&EventRow> = self.rows().iter().filter(|r| r.enabled).collect();
+        let is_on = |id: &str| on.iter().any(|r| r.event.id == id);
+        let mut found: BTreeMap<&str, NoDate<'_>> = BTreeMap::new();
+        // Each pass adds the events dated from one found so far; it ends when a pass adds none, so a cycle ends too.
+        loop {
+            let before = found.len();
+            for row in &on {
+                let id = row.event.id.as_str();
+                if found.contains_key(id) {
+                    continue;
+                }
+                let ids = anchors_of(row);
+                let how = ids
+                    .iter()
+                    .find(|a| !is_on(a))
+                    .map(|a| NoDate::Off(a))
+                    .or_else(|| ids.iter().find(|a| found.contains_key(**a)).map(|a| NoDate::Through(a)));
+                if let Some(how) = how {
+                    found.insert(id, how);
+                }
+            }
+            if found.len() == before {
+                return found;
+            }
+        }
+    }
+
     fn off_line(&self, row: &EventRow, name: &str) -> String {
         let copied = self.rows().iter().any(|r| r.scope == EventScope::Scenario && r.event.id == row.event.id);
         if copied {
@@ -139,5 +210,62 @@ impl EventsModel {
         } else {
             trf("{name}, shared by every plan: switched off in this plan.", &[("name", name)])
         }
+    }
+}
+
+/// The ids of the events `row` is dated from: its start's, and its end's when it ends at a point.
+fn anchors_of(row: &EventRow) -> Vec<&str> {
+    let until = match &row.event.end {
+        Some(EventEndData::Until(point)) => Some(point),
+        _ => None,
+    };
+    [Some(&row.event.start), until]
+        .into_iter()
+        .flatten()
+        .filter_map(|point| match point {
+            Boundary::Event { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::events::EventsIntent;
+    use crate::shell::{Intent, ShellModel, Source};
+    use retirecraft_ops::events::ADD_EVENT;
+    use retirecraft_ops::{Session, sample};
+    use retirecraft_store::Store;
+    use serde_json::json;
+
+    type Got<T> = Result<T, Box<dyn std::error::Error>>;
+
+    /// Review fix (#528): a problem the hub said, such as a refused removal, is about what was there before; an event
+    /// opened from the Timeline clears it, so the hub doesn't show it again once the task is closed. Set by hand: the
+    /// refusals that leave one with no task holding typed input come from the core in states a test can't easily make.
+    #[test]
+    fn opening_an_event_clears_the_problem_the_hub_said_before() -> Got<()> {
+        crate::i18n::set_lang(craft::i18n::Lang::EN);
+        let dir = tempfile::tempdir()?;
+        let id = sample::UK_ENGLAND_COUPLE;
+        let found = sample::SAMPLES.iter().find(|s| s.id == id).ok_or("the sample is built in")?;
+        Store::new(dir.path()).save(&found.household()?, None)?;
+        let root = dir.path().to_path_buf();
+        let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+        shell.apply(Intent::Open(Source::Stored(id.to_owned())));
+        let event = json!({
+            "id": "fees", "name": "Fees", "category": "Other", "about": null, "start": "PlanStart",
+            "end": { "For": { "months": 24 } }, "effects": [], "note": "",
+        });
+        shell.command(ADD_EVENT, json!({ "household": id, "scope": "household", "event": event }))?;
+        let mut model = EventsModel::default();
+        model.refresh(&mut shell);
+        model.problem = Some("An earlier refusal.".to_owned());
+        assert!(model.open(&mut shell, "fees"), "the event opens");
+        assert_eq!(model.problem(), None, "what was said before no longer stands");
+        model.apply(&mut shell, EventsIntent::CloseTask);
+        assert_eq!(model.problem(), None, "and the hub has no problem line");
+        Ok(())
     }
 }

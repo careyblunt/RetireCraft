@@ -554,7 +554,7 @@ pub struct EventsModel {
     /// When each event on in the plan falls within it, by id, as `list_timeline` works it out: an event on in the plan
     /// with no span has no date within it.
     spans: BTreeMap<String, EventSpan>,
-    /// Why when each event falls within the plan could not be worked out, if it could not.
+    /// The code of the error that kept when each event falls within the plan from being worked out, if one did.
     spans_error: Option<String>,
     property_fields: FieldSet,
     error: Option<String>,
@@ -662,12 +662,8 @@ impl EventsModel {
             )
             .and_then(read::<TimelineResult>)
             .map(|timeline| timeline.events)
-            .map_err(|error| {
-                trf(
-                    "When each event falls in the plan could not be worked out, so the table lists every event on in it: {message} ({code})",
-                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
-                )
-            }),
+            // The hub says why in its own words, which depend on the plan's events (#510 review).
+            .map_err(|error| error.code().to_owned()),
             None => Ok(BTreeMap::new()),
         };
         (self.spans, self.spans_error) = match spans {
@@ -761,7 +757,7 @@ impl EventsModel {
     }
 
     /// When each event on in the plan falls within it, by id: an event on in the plan with none has no date within it.
-    /// Or why it could not be worked out.
+    /// Or the code of the error that kept it from being worked out.
     pub fn spans(&self) -> Result<&BTreeMap<String, EventSpan>, &str> {
         match &self.spans_error {
             Some(why) => Err(why),

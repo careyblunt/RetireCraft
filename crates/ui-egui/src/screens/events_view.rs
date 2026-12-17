@@ -299,11 +299,11 @@ impl EventsScreen {
             };
             first = table(ui, &data, &options);
             // Without when each event falls in the plan, every event on in it is in the table: the line says why.
-            if let Err(why) = model.spans() {
-                Notice::new(Tone::Warn, why.to_owned()).show(ui);
+            if let Some(why) = &shown.notice {
+                Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             if let Some(line) = shown.count_line() {
-                let tone = if shown.undated.is_empty() { Tone::Info } else { Tone::Warn };
+                let tone = if shown.count_warns() { Tone::Warn } else { Tone::Info };
                 Notice::new(tone, line).show(ui);
             }
             about_output(ui, ABOUT, &said, buffers, |ui| about(ui, &shown));

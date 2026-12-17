@@ -129,7 +129,7 @@ fn repayment(debt: &str) -> Value {
 }
 
 /// [`one_of_each`] with a purchase of a flat with a loan, a sale of the family home and a repayment of the flat's loan.
-fn with_property_events() -> Vec<Value> {
+pub fn with_property_events() -> Vec<Value> {
     let mut events = one_of_each();
     events.push(event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)])));
     events.push(event_of("sell", "Sell the home", json!([sale("home")])));
