@@ -238,8 +238,6 @@ impl SpendingScreen {
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
         let search_before = search::open_prefix(&self.model);
-        let task_open_before = self.open_task().is_some();
-        let opens_search = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Search(SearchIntent::Open)));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -248,13 +246,12 @@ impl SpendingScreen {
         if search::after(&mut self.search, &self.model, &mut self.buffers, search_before.clone()) {
             self.focus_back = Some(Back::SearchTile);
         }
-        // A request for one task kept the other, with something typed: the kept task's heading takes the focus.
+        // A request for the expense or rule task kept the search task, with something typed: its heading takes the
+        // focus. A request for the search task over a kept expense or rule task needs no such step: that task's page is
+        // the one showing, and nothing on it asks for the search task (`after_task` refocuses a task kept over a
+        // request for the other of the two).
         if opens_task && search_before.is_some() && search::open_prefix(&self.model).is_some() {
             search::kept(&mut self.search);
-        }
-        if opens_search && task_open_before && self.open_task().is_some() && search::open_prefix(&self.model).is_none()
-        {
-            self.frame.open();
         }
         // A removal answered goes back to its remove button. One that closed the task, the expense gone, leaves the
         // focus to the tile, as `after_task` set it.
