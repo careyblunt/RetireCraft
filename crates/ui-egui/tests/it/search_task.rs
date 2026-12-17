@@ -84,7 +84,9 @@ fn the_tile_says_the_settings_in_a_few_words_and_never_nothing_yet() {
         assert!(matches!(status, TileStatus::Count(_)), "the settings are said, not Nothing yet: {status:?}");
     }
     assert!(all.text().contains("80%"), "the share the last result was searched at: {}", all.text());
+    assert!(all.text().contains("default"), "said to be the default (docs/07 §7.10): {}", all.text());
     assert!(other.text().contains("90%"), "the share set: {}", other.text());
+    assert!(!other.text().contains("default"), "a share set is not the default: {}", other.text());
     assert_ne!(all.text(), other.text(), "the spending scaled is said too");
     // Unknown until a result says it, the default share is not made up.
     let unknown = search_tile_status(Settings::default(), None).text();
@@ -349,11 +351,11 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     Ok(())
 }
 
-#[test]
-fn the_share_shows_the_default_once_a_result_says_it_with_the_task_open() -> Got<()> {
-    let (_dir, shell) = quick_shell()?;
+/// The Spending screen alone over the UK shell, with nothing polling the shell: its run lands only once the flag
+/// returned is set, so a test can open the task before a result says the default share.
+fn unpolled_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<ShellModel>>, Rc<Cell<bool>>)> {
+    let (dir, shell) = quick_shell()?;
     let shell = Rc::new(RefCell::new(shell));
-    // Nothing polls the shell here: the run lands only when the test says so.
     let land = Rc::new(Cell::new(false));
     let (shown, landing) = (shell.clone(), land.clone());
     let mut screen = SpendingScreen::default();
@@ -367,6 +369,12 @@ fn the_share_shows_the_default_once_a_result_says_it_with_the_task_open() -> Got
         screen.show(ui, &mut shell);
     });
     window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, window, shell, land))
+}
+
+#[test]
+fn the_share_shows_the_default_once_a_result_says_it_with_the_task_open() -> Got<()> {
+    let (_dir, mut window, _shell, land) = unpolled_window()?;
     open_task(&mut window);
     let before = field_value(&window, SHARE);
     assert!(!before.chars().any(|c| c.is_ascii_digit()), "no share is made up before a result says it: {before}");
@@ -375,5 +383,122 @@ fn the_share_shows_the_default_once_a_result_says_it_with_the_task_open() -> Got
     assert!(task_open(&window), "the task stays open as the run lands");
     let after = field_value(&window, SHARE);
     assert!(after.contains("80"), "the share shows the one the result was searched at: {after}");
+    let shown = texts(&window);
+    assert!(shown.iter().any(|t| t.contains("80%") && t.contains("default")), "said to be the default: {shown:?}");
+    Ok(())
+}
+
+#[test]
+fn a_share_typed_before_a_result_lands_is_kept_and_confirmed() -> Got<()> {
+    let (_dir, mut window, shell, land) = unpolled_window()?;
+    open_task(&mut window);
+    let reached = tab_to(&mut window, SHARE);
+    assert!(focused_name(&window).starts_with(SHARE), "Tab reaches the share: {reached:?}");
+    // Typed, not yet committed, when the run lands.
+    window.key(Key::A, Modifiers::COMMAND).type_text("93").idle(1);
+    land.set(true);
+    window.idle(4);
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    assert!(field_value(&window, SHARE).contains("93"), "what was typed stays: {}", field_value(&window, SHARE));
+    let reached = tab_to(&mut window, CONFIRM);
+    assert!(focused_name(&window).starts_with(CONFIRM), "Tab reaches the confirm: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let rate = shell.borrow().spending_settings().rate;
+    assert!(rate.is_some_and(|r| (r - 0.93).abs() < 1e-9), "the share typed is the one searched at: {rate:?}");
+    Ok(())
+}
+
+#[test]
+fn the_default_shown_is_not_taken_as_typed() -> Got<()> {
+    let (_dir, mut window, shell, land) = unpolled_window()?;
+    open_task(&mut window);
+    land.set(true);
+    window.idle(4);
+    assert!(field_value(&window, SHARE).contains("80"), "the default shows: {}", field_value(&window, SHARE));
+    // Through the share and on, as a keyboard user passes it, then the confirm.
+    let reached = tab_to(&mut window, SHARE);
+    assert!(focused_name(&window).starts_with(SHARE), "Tab reaches the share: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, CONFIRM);
+    assert!(focused_name(&window).starts_with(CONFIRM), "Tab reaches the confirm: {reached:?}");
+    let said = said_after(&mut window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE);
+    });
+    assert!(said.iter().any(|s| s == "Nothing was changed."), "nothing was typed: {said:?}");
+    assert_eq!(shell.borrow().spending_settings().rate, None, "the share stays the default, not a set 80%");
+    Ok(())
+}
+
+#[test]
+fn a_confirm_of_the_scope_alone_leaves_the_share_the_default() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    assert!(polled_until(&mut shell, landed), "a result says the default share");
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
+    let mut draft = model.search_task().map(|t| t.draft).ok_or("the task opens")?;
+    draft.scope = Scope::DiscretionaryOnly;
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Edit(draft)));
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Confirm));
+    let now = shell.spending_settings();
+    assert_eq!(now.scope, Scope::DiscretionaryOnly, "the scope is set");
+    assert_eq!(now.rate, None, "and the share stays the operation's default, none being written in");
+    Ok(())
+}
+
+#[test]
+fn an_unchanged_confirm_says_nothing_was_changed_and_runs_nothing() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    assert!(polled_until(&mut shell, landed), "the first run lands");
+    let before = shell.spending_settings();
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Confirm));
+    assert!(model.search_task().is_none(), "the task closes");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s == "Nothing was changed."), "and says nothing was changed: {said:?}");
+    assert!(!said.iter().any(|s| s.starts_with("Changed the settings")), "not that it changed: {said:?}");
+    assert_eq!(shell.spending_settings(), before, "the settings are as they were");
+    assert!(shell.spending().is_some_and(|r| !r.running()), "and no run starts");
+    Ok(())
+}
+
+#[test]
+fn settings_changed_elsewhere_close_a_task_with_nothing_typed() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
+    model.take_said();
+    let next = Settings { rate: Some(0.7), ..shell.spending_settings() };
+    shell.set_spending_settings(next);
+    model.refresh(&shell);
+    assert!(model.search_task().is_none(), "the task closes, though nothing was typed");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("changed elsewhere") && !s.contains("not saved")), "{said:?}");
+    Ok(())
+}
+
+#[test]
+fn one_task_at_a_time_the_search_task_and_the_expense_task_give_way_or_are_kept() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    // The expense task with nothing typed gives way to the search task.
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
+    assert!(model.expense_task().is_none() && model.search_task().is_some(), "the expense task gives way");
+    // The search task with nothing typed gives way to the expense task.
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    assert!(model.search_task().is_none() && model.expense_task().is_some(), "the search task gives way");
+    // The expense task with something typed is kept, and says why.
+    let mut draft = model.expense_task().map(|t| t.draft.clone()).ok_or("the expense task")?;
+    draft.name = "Travel".to_owned();
+    model.apply(&mut shell, SpendingIntent::EditExpense(draft));
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
+    assert!(model.search_task().is_none(), "the search task does not open over it");
+    let kept = model.expense_task().ok_or("the expense task is kept")?;
+    assert_eq!(kept.draft.name, "Travel", "with what was typed");
+    assert!(kept.kept.is_some(), "and says why at its top");
+    assert!(model.take_said().iter().any(|s| s.contains("still open")), "and in the live region");
     Ok(())
 }

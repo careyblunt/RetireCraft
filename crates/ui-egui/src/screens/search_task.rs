@@ -119,15 +119,24 @@ pub enum SearchIntent {
 }
 
 /// The settings `rate` and `scope` in a few words, such as "80% of paths, all spending". `default` is the share the
-/// operation used when none is set, as its last result said; unknown, the words say it is the default.
+/// operation used when none is set, as its last result said: with none set, the words say it is the default
+/// (docs/07 §7.10), and name it once a result has.
 pub fn search_words(rate: Option<f64>, scope: Scope, default: Option<f64>) -> String {
-    match (rate.or(default), scope) {
-        (Some(share), Scope::All) => trf("{share} of paths, all spending", &[("share", &percent(share))]),
-        (Some(share), Scope::DiscretionaryOnly) => {
+    match (rate, default, scope) {
+        (Some(share), _, Scope::All) => trf("{share} of paths, all spending", &[("share", &percent(share))]),
+        (Some(share), _, Scope::DiscretionaryOnly) => {
             trf("{share} of paths, discretionary spending only", &[("share", &percent(share))])
         }
-        (None, Scope::All) => tr("The default share of paths, all spending").to_owned(),
-        (None, Scope::DiscretionaryOnly) => tr("The default share of paths, discretionary spending only").to_owned(),
+        (None, Some(share), Scope::All) => {
+            trf("{share} of paths (the default), all spending", &[("share", &percent(share))])
+        }
+        (None, Some(share), Scope::DiscretionaryOnly) => {
+            trf("{share} of paths (the default), discretionary spending only", &[("share", &percent(share))])
+        }
+        (None, None, Scope::All) => tr("The default share of paths, all spending").to_owned(),
+        (None, None, Scope::DiscretionaryOnly) => {
+            tr("The default share of paths, discretionary spending only").to_owned()
+        }
     }
 }
 
@@ -196,10 +205,22 @@ impl SpendingModel {
         }
     }
 
-    /// Opens the task on the run's settings as they are. One already open stays as it is.
+    /// Opens the task on the run's settings as they are. One already open stays as it is. One task is open at a time:
+    /// the expense task, open with something typed, is kept and says why; with nothing typed it gives way.
     fn open_search_task(&mut self, shell: &ShellModel) {
         if self.search.is_some() || self.reading.is_none() || self.scenario().is_none() {
             return;
+        }
+        if let Some(expense) = self.task.as_mut() {
+            if expense.changed() {
+                let why = tr(
+                    "Add or change an expense is still open with what was typed: save it or cancel it, then change the search.",
+                );
+                self.said.push(why.to_owned());
+                expense.kept = Some(why.to_owned());
+                return;
+            }
+            self.task = None;
         }
         self.search_serial += 1;
         let start = SearchDraft::of(shell.spending_settings());

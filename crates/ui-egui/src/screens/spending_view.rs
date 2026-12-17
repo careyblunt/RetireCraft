@@ -86,6 +86,15 @@ enum Back {
     SearchTile,
 }
 
+/// What a tile of the Spending screen opens: each tile is known by it, not by its place in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    /// "Add or change an expense".
+    Expense,
+    /// "Change the sustainable spending search" (#503).
+    Search,
+}
+
 /// What one pass drew: what the user asked, and the controls the focus goes to.
 #[derive(Default)]
 pub(super) struct Drawn {
@@ -195,6 +204,8 @@ impl SpendingScreen {
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
         let search_before = search::open_prefix(&self.model);
+        let expense_before = self.open_task().is_some();
+        let opens_search = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Search(SearchIntent::Open)));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -203,9 +214,12 @@ impl SpendingScreen {
         if search::after(&mut self.search, &self.model, &mut self.buffers, search_before.clone()) {
             self.focus_back = Some(Back::SearchTile);
         }
-        // A link to the expense task kept the search task, with something typed: its heading takes the focus.
+        // A request for one task kept the other, with something typed: the kept task's heading takes the focus.
         if opens_task && search_before.is_some() && search::open_prefix(&self.model).is_some() {
             search::kept(&mut self.search);
+        }
+        if opens_search && expense_before && self.open_task().is_some() && search::open_prefix(&self.model).is_none() {
+            self.frame.open();
         }
         // A removal answered goes back to its remove button. One that closed the task, the expense gone, leaves the
         // focus to the tile, as `after_task` set it.
@@ -416,16 +430,24 @@ impl SpendingScreen {
             description: tr("Adds an expense to the plan, or changes or removes one.").to_owned(),
             status: model.expense_tile_status(),
         };
-        // The search's tile comes after the expense tile (#503).
-        let shown = tile_grid(ui, TILES, &[tile, search_tile], None);
-        out.tile = shown.buttons.first().copied().flatten();
-        out.search_tile = shown.buttons.get(1).copied().flatten();
-        out.first = out.first.or(out.tile);
-        match shown.pressed {
-            Some(0) => out.intents.push(SpendingIntent::OpenExpenseTask),
-            Some(_) => out.intents.push(SpendingIntent::Search(SearchIntent::Open)),
-            None => {}
+        // The search's tile comes after the expense tile (#503). Each tile is known by what it opens, not its place.
+        let tiles = [(tile, Opens::Expense), (search_tile, Opens::Search)];
+        let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
+        let shown = tile_grid(ui, TILES, &shown_tiles, None);
+        for (at, (_, opens)) in tiles.iter().enumerate() {
+            let button = shown.buttons.get(at).copied().flatten();
+            match opens {
+                Opens::Expense => out.tile = button,
+                Opens::Search => out.search_tile = button,
+            }
+            if shown.pressed == Some(at) {
+                out.intents.push(match opens {
+                    Opens::Expense => SpendingIntent::OpenExpenseTask,
+                    Opens::Search => SpendingIntent::Search(SearchIntent::Open),
+                });
+            }
         }
+        out.first = out.first.or(out.tile);
         for class in [SpendingClass::Essential, SpendingClass::Discretionary] {
             Text::new(model.class_summary(class)).show(ui);
         }
@@ -633,7 +655,7 @@ impl SpendingScreen {
         outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
         let chosen = results.chosen();
         Text::new(tr(
-            "The shares and the spending scaled are settings, not recommendations: change them with Change the sustainable spending search. The band's shares are the defaults.",
+            "The share asked for and the spending scaled are settings, not recommendations: change them with Change the sustainable spending search. The table's other shares are fixed defaults and can't be changed here.",
         ))
         .shade(Shade::Muted)
         .show(ui);

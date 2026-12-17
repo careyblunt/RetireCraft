@@ -6,18 +6,19 @@
 //! Both settings are plain fields here, not an "Advanced" fold as they were on the screen (docs/ui-style-guide.md §5):
 //! the hub asks neither, and the task exists only to ask them, so a fold inside it would hide all it holds.
 
-use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field, reading_notices};
+use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field_at, reading_notices};
 use super::search_task::{
     LEAST_SHARE, MOST_SHARE, SearchDraft, SearchField, SearchIntent, SearchTask, search_tile_status,
 };
 use super::spending::{SpendingIntent, SpendingModel};
 use super::spending_run::{Scope, Settings};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords};
+use crate::format::percent;
 use crate::i18n::{tr, trf};
 use crate::outline::SUBSECTION_LEVEL;
 use crate::shell::ShellModel;
 use craft::behavior::IconId;
-use craft::egui::{Context, Ui};
+use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Entry, Show as _};
 use craft::ui::notices::Notice;
@@ -34,11 +35,13 @@ pub(super) fn title() -> &'static str {
     tr("Change the sustainable spending search")
 }
 
-/// What the view keeps of the task between passes: its frame.
+/// What the view keeps of the task between passes: its frame, and the share's field as it was last drawn.
 #[derive(Debug, Default)]
 pub(super) struct SearchView {
     /// The frame of the task screen: its heading's focus and its question before a discard.
     frame: TaskFrame,
+    /// The share's field, as the last pass drew it: while it has the focus, what is typed in it is the user's.
+    share: Option<Id>,
 }
 
 /// The key prefix the task's fields keep what is typed under: one per opening, so a task opened again never shows what
@@ -91,7 +94,8 @@ pub(super) fn page(
         confirm: tr("Search again with these settings").to_owned(),
     };
     let mut asked = None;
-    let drawn = view.frame.show(ui, &words, |ui| {
+    let SearchView { frame, share } = view;
+    let drawn = frame.show(ui, &words, |ui| {
         if let Some(reading) = model.reading() {
             reading_notices(ui, reading);
         }
@@ -104,16 +108,29 @@ pub(super) fn page(
         if let Some(why) = task.problem(SearchField::Whole) {
             Notice::new(Tone::Warn, why.to_owned()).show(ui);
         }
-        // Kept under another key until a result says the default share, so the field shows it once it is known; what
-        // was typed is the draft's, so it shows under either.
-        let key = field_key(&prefix(task), if default.is_some() { 1 } else { 2 });
+        let key = field_key(&prefix(task), 1);
+        let draft = task.draft;
+        // A share no result had said when the field was first drawn shows once one lands, while nothing is typed and
+        // the field is not being typed in: what is typed is never replaced.
+        let editing = share.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+        if draft.rate.is_none() && default.is_some() && !editing {
+            buffers.refill_empty_number(&key);
+        }
         // A refused confirm is said beside the share, until it is answered.
         if let Some(why) = task.problem(SearchField::Rate)
             && buffers.alert_of(&key).is_none()
         {
             buffers.alert(&key, why.to_owned());
         }
-        let draft = task.draft;
+        // The share shown when none is set is the operation's default, and said to be (docs/07 §7.10).
+        let help = match (draft.rate, default) {
+            (None, Some(shown)) => trf(
+                "{share} is the default: a setting, not a recommendation. The table's other shares are fixed defaults.",
+                &[("share", &percent(shown))],
+            ),
+            _ => tr("A setting you choose, not a recommendation. The table's other shares are fixed defaults.")
+                .to_owned(),
+        };
         let next = form(ui, SUBSECTION_LEVEL, tr("Settings of the search"), |ui| {
             let mut next = draft;
             let input = NumberInput::new(
@@ -123,9 +140,14 @@ pub(super) fn page(
                 Number::Percent,
             )
             .range(Some(LEAST_SHARE), Some(MOST_SHARE))
-            .help(tr("A setting you choose, not a recommendation. The table's other shares stay at their defaults."))
+            .help(&help)
             .required();
-            if let Some(Some(rate)) = number_field(ui, buffers, input) {
+            let (committed, id) = number_field_at(ui, buffers, input);
+            *share = id;
+            // The share shown, committed as it is, is not typed: the default stays a default, not a set share.
+            if let Some(Some(rate)) = committed
+                && Some(rate) != draft.rate.or(default)
+            {
                 next.rate = Some(rate);
             }
             if let Some(scope) = choice(ui, tr("Spending the search scales"), draft.scope, &scope_entries()) {
