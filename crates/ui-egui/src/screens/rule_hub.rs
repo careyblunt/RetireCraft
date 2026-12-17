@@ -18,8 +18,9 @@ pub struct CutsChart {
     /// Each tax year's label, the single path's first, in its order, then any only the simulated paths give.
     pub labels: Vec<String>,
     /// Each line, by its name in words: the cut on the single path, then the share of simulated paths cut, each a
-    /// share from 0 to 1 a tax year. A tax year a line has no figure for is not a number, which the chart leaves as a
-    /// gap and the readout and the table say as nothing recorded.
+    /// share from 0 to 1 a tax year. A tax year a line has no figure for is not a number: the chart leaves it as a gap,
+    /// and its readout and its table say "nothing recorded" for it, never a share or "none" (which would read as no
+    /// cut).
     pub series: Vec<(String, Vec<f64>)>,
 }
 
@@ -73,7 +74,8 @@ pub fn headline(results: &SpendingResults) -> [String; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::spending_run::{CutYear, PathsCut, PathsCutYear, RuleSetAside, Scope};
+    use crate::format::percent;
+    use crate::screens::spending_run::{CutYear, LevelRow, Outcome, PathsCut, PathsCutYear, RuleSetAside, Scope};
     use retirecraft_ops::project::{FiguresOut, TextOut};
 
     fn results(cuts: &[(&str, f64)], paths: Option<&[(&str, f64)]>) -> SpendingResults {
@@ -124,5 +126,27 @@ mod tests {
         set_aside.rule_set_aside =
             Some(RuleSetAside { code: "spending_rule_invalid".to_owned(), reason: String::new() });
         assert_eq!(cuts_chart(&set_aside), CutsChart::default());
+    }
+
+    #[test]
+    fn each_headline_line_says_its_own_figures() {
+        let mut figures = results(&[("a", 0.0)], None);
+        figures.levels = vec![LevelRow {
+            target: 0.8,
+            outcome: Outcome::Found,
+            annual_spending: Some(41_000.0),
+            success_rate: 0.83,
+            chosen: true,
+        }];
+        figures.current_spending = 57_000.0;
+        figures.current_success_rate = 0.27;
+        let [chosen, own] = headline(&figures);
+        let (chosen_share, own_share) = (percent(0.83), percent(0.27));
+        assert!(chosen.contains(&chosen_share) && !chosen.contains(&own_share), "{chosen}");
+        assert!(own.contains(&own_share) && !own.contains(&chosen_share), "{own}");
+        let (chosen_amount, own_amount) =
+            (money("GBP", 41_000.0, Style::NoMinor), money("GBP", 57_000.0, Style::NoMinor));
+        assert!(chosen.contains(&chosen_amount) && !chosen.contains(&own_amount), "{chosen}");
+        assert!(own.contains(&own_amount) && !own.contains(&chosen_amount), "{own}");
     }
 }

@@ -361,3 +361,67 @@ fn the_hub_s_headings_sit_inside_its_screen_and_its_output() -> Got<()> {
     assert_eq!(deeper_inside(&headings, &output, &[ABOUT]), Vec::<String>::new(), "{headings:?}");
     Ok(())
 }
+
+#[test]
+fn a_result_of_fewer_held_edits_than_the_screen_s_says_so_over_it() -> Got<()> {
+    let (_dir, mut window, shell) = settled_with(|model| {
+        model.apply(Intent::SetWhatIf(true));
+        let mut screen = screen(model);
+        add_discretionary(&mut screen, model, "Boat", 20_000.0);
+    })?;
+    let copy = "What-if: the results below are of the household with";
+    let texts = shown(&window);
+    assert!(
+        !texts.iter().any(|t| t.starts_with(copy)),
+        "with the result of every edit, the screen's notice says it: {texts:?}"
+    );
+    // A slow run, then a second held edit while it goes: the result shown is of the first edit alone.
+    {
+        let model = &mut shell.borrow_mut().model;
+        model.set_spending_settings(Settings { paths: None, ..Settings::default() });
+        let mut screen = screen(model);
+        add_discretionary(&mut screen, model, "Car", 3_000.0);
+    }
+    window.idle(2);
+    let going = shell.borrow_mut().model.spending().is_some_and(|r| r.running() && r.landed().is_some());
+    assert!(going, "a run is going over the result of the first edit");
+    let texts = shown(&window);
+    let said = texts.iter().find(|t| t.starts_with(copy)).ok_or(format!("the result's notice: {texts:?}"))?;
+    assert!(said.contains(" 1 held edit "), "it counts the edits the result has: {said}");
+    assert!(
+        texts.iter().any(|t| t.starts_with("What-if: this screen shows") && t.contains(" 2 held edits ")),
+        "{texts:?}"
+    );
+    shell.borrow_mut().model.apply(Intent::CancelRun);
+    assert!(drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| !r.running())), "it stops");
+    Ok(())
+}
+
+#[test]
+fn a_tax_year_a_line_has_no_figure_for_reads_as_nothing_recorded_in_the_table_not_as_none() -> Got<()> {
+    use retirecraft_ui::screens::fields::{Buffers, ChartKind, SeriesChart, series_chart};
+    let buffers = Rc::new(RefCell::new(Buffers::default()));
+    let held = buffers.clone();
+    let mut window = Fixture::new(move |ui| {
+        let labels = vec!["2026/27".to_owned(), "2027/28".to_owned()];
+        let series = vec![("Cut".to_owned(), vec![0.1, f64::NAN])];
+        let chart = SeriesChart {
+            heading: "Cuts",
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Lines,
+            currency: "GBP",
+            shares: true,
+            point: "Tax year",
+        };
+        series_chart(ui, "cuts", &chart, &mut held.borrow_mut());
+    });
+    window.window(vec2(1280.0, 1200.0)).idle(3);
+    let toggle = window.by_label("Show as table: Cuts").ok_or("the toggle")?;
+    window.click(&toggle).idle(3);
+    let texts = shown(&window);
+    assert!(texts.iter().any(|t| t == "2027/28"), "the table shows: {texts:?}");
+    assert!(texts.iter().any(|t| t == "nothing recorded"), "the gap says nothing is recorded: {texts:?}");
+    assert!(!texts.iter().any(|t| t == "none"), "not none, which reads as no cut: {texts:?}");
+    Ok(())
+}

@@ -15,7 +15,7 @@
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::cash_flow::CashFlowRun;
-use super::common::warning_context;
+use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{chart_heading, series_names};
@@ -636,7 +636,7 @@ impl SpendingScreen {
             && !run.shows_other_mode()
             && over_screen != Some(replayed)
         {
-            what_if_notice(ui, replayed);
+            results_what_if_notice(ui, replayed);
         }
         let cuts = cuts_chart(&results);
         let warnings = said_warnings(run.warnings(), &self.warning_context);
@@ -815,6 +815,23 @@ fn sustainable(ui: &mut Ui, results: &SpendingResults) {
     ))
     .shade(Shade::Muted)
     .show(ui);
+}
+
+/// The what-if notice of the results shown, when they are of other held edits than the screen's notice says: how many
+/// edits the copy they were worked out on had applied, and the first it refused.
+fn results_what_if_notice(ui: &mut Ui, replayed: &Replayed) {
+    let mut notice = Notice::new(
+        Tone::Info,
+        trn(
+            u64::try_from(replayed.applied).unwrap_or(u64::MAX),
+            "What-if: the results below are of the household with {n} held edit applied, not of every edit held now.",
+            "What-if: the results below are of the household with {n} held edits applied, not of every edit held now.",
+        ),
+    );
+    if let Some(refused) = &replayed.refused {
+        notice = notice.lines([refused.clone()]);
+    }
+    notice.show(ui);
 }
 
 /// How far the run has gone, why the last one failed or that it was cancelled, with the way to run again.
