@@ -586,6 +586,9 @@ impl SpendingScreen {
             ))
             .shade(Shade::Muted)
             .show(ui);
+            for line in &yearly.unsorted {
+                Notice::new(Tone::Warn, line.clone()).show(ui);
+            }
             if !yearly.left_out.is_empty() {
                 Text::new(trf(
                     "Not on this chart, as they are no expense of either kind: {items}. Cash flow shows them with the rest of the plan's spending.",

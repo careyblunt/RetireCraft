@@ -13,7 +13,7 @@ use craft::egui::{Key, Modifiers, Rect, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::events;
+use retirecraft_ops::{events, scenarios};
 use retirecraft_ui::screens::cash_flow::ExplainOut;
 use retirecraft_ui::screens::expenses_hub::SpendingByYear;
 use retirecraft_ui::screens::spending::SpendingModel;
@@ -273,6 +273,145 @@ fn an_event_s_spending_is_charted_in_its_effect_s_kind_and_its_one_time_cost_is_
     let texts = shown(&window);
     let named = |t: &String| t.starts_with("Not on this chart") && t.contains("Sabbatical (one-time costs)");
     assert!(texts.iter().any(named), "the fold names it: {texts:?}");
+    Ok(())
+}
+
+/// A spending `Flow` effect of `amount` a year, of `class`.
+fn spending_flow(amount: f64, class: &str) -> serde_json::Value {
+    json!({ "Flow": {
+        "direction": "Expense", "annual_amount": amount,
+        "growth": { "Inflation": { "floor": null, "cap": null } },
+        "class": class, "character": "Earnings", "counterparty": null,
+    } })
+}
+
+/// A one-time cost of `amount`.
+fn one_time_cost(amount: f64) -> serde_json::Value {
+    json!({ "LumpSum": {
+        "direction": "Expense", "amount": amount, "real": true, "character": "Earnings", "account": null,
+        "counterparty": null,
+    } })
+}
+
+/// Adds the shared event `id`, named `name`, from the plan's start for two years, with `effects`.
+fn add_event(shell: &mut ShellModel, id: &str, name: &str, effects: serde_json::Value) -> Got<()> {
+    let event = json!({
+        "id": id, "name": name, "category": "Other", "about": null, "start": "PlanStart",
+        "end": { "For": { "months": 24 } }, "effects": effects, "note": "",
+    });
+    shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    Ok(())
+}
+
+#[test]
+fn an_expense_whose_own_id_starts_as_a_survivor_s_does_is_charted_as_itself() -> Got<()> {
+    // Its name gives it the id `survivor-support`: matched as it is, not as a survivor's share of `support`.
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Survivor support", 1_500.0);
+    let (yearly, years, model) = by_year(&mut shell)?;
+    let id = model.expenses().iter().find(|s| s.name == "Survivor support").map(|s| s.id.clone()).ok_or("added")?;
+    assert_eq!(id, "survivor-support", "the id this test is about");
+    for (at, year) in years.iter().enumerate() {
+        assert!(agree(yearly.discretionary[at], line(year, &id), 1), "tax year {at}: {yearly:?}");
+    }
+    assert!(yearly.discretionary.iter().all(|v| *v > 0.0), "charted every tax year: {yearly:?}");
+    assert!(yearly.left_out.is_empty() && yearly.unsorted.is_empty(), "nothing left off: {yearly:?}");
+    Ok(())
+}
+
+#[test]
+fn a_survivor_s_share_of_an_expense_is_charted_in_its_expense_s_kind_after_the_first_death() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    let stream = json!({
+        "id": "care", "name": "Care", "owner": "ellis", "direction": "Expense", "annual_amount": 6000.0,
+        "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+        "survivor_percentage": 0.5, "kind": "General", "character": "Earnings", "class": "Discretionary",
+    });
+    shell.command(scenarios::ADD_STREAM, json!({ "household": UK, "scenario": scenario, "stream": stream }))?;
+    let (yearly, years, _) = by_year(&mut shell)?;
+    let mut survived = 0;
+    for (at, year) in years.iter().enumerate() {
+        let (own, share) = (line(year, "care"), line(year, "survivor-care"));
+        survived += usize::from(share > 0.0);
+        assert!(agree(yearly.discretionary[at], own + share, 2), "tax year {at}: {own} and {share}: {yearly:?}");
+    }
+    assert!(survived > 0, "Ellis dies first, and Morgan's share runs after");
+    assert!(yearly.left_out.is_empty(), "the share is not left off: {yearly:?}");
+    Ok(())
+}
+
+#[test]
+fn an_event_s_flow_after_its_one_time_cost_is_charted_by_its_own_place_in_the_event() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (before, _, _) = by_year(&mut shell)?;
+    add_event(
+        &mut shell,
+        "gap-year",
+        "Gap year",
+        json!([one_time_cost(1_000.0), spending_flow(4_000.0, "Discretionary")]),
+    )?;
+    let (after, years, _) = by_year(&mut shell)?;
+    for (at, year) in years.iter().enumerate() {
+        let more = after.discretionary[at] - before.discretionary[at];
+        assert!(agree(more, line(year, "gap-year.1"), 2), "tax year {at}: {more} more");
+        assert!(agree(after.essential[at], before.essential[at], 2), "tax year {at}: essential unchanged");
+    }
+    assert!(after.discretionary.first().is_some_and(|v| *v > 0.0), "the flow is charted: {after:?}");
+    Ok(())
+}
+
+#[test]
+fn a_line_of_nothing_is_not_named_as_left_off() -> Got<()> {
+    // A one-time cost of a tenth of a penny is spent, and the projection gives its line as nothing once rounded.
+    let (_dir, mut shell) = uk_shell()?;
+    add_event(&mut shell, "token", "Token", json!([one_time_cost(0.001)]))?;
+    let (yearly, years, _) = by_year(&mut shell)?;
+    let listed = years.iter().any(|y| y.spending.by_stream.iter().any(|l| l.id == "token" && l.amount == 0.0));
+    assert!(listed, "the projection lists the line, at nothing");
+    assert!(yearly.left_out.is_empty(), "and it is not named as left off: {yearly:?}");
+    Ok(())
+}
+
+#[test]
+fn an_id_an_expense_shares_with_an_event_s_one_time_cost_is_left_off_and_says_why() -> Got<()> {
+    // The expense "Sabbatical" has the id `sabbatical`, as the event does: the projection adds their lines up as one.
+    let (_dir, mut shell) = uk_shell()?;
+    let (before, _, _) = by_year(&mut shell)?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Sabbatical", 2_000.0);
+    add_event(&mut shell, "sabbatical", "Sabbatical leave", json!([one_time_cost(3_000.0)]))?;
+    let (after, _, _) = by_year(&mut shell)?;
+    assert_eq!(after.discretionary, before.discretionary, "neither is charted as the expense: {after:?}");
+    assert!(after.left_out.is_empty(), "nor named as the event's cost: {after:?}");
+    let said = after.unsorted.first().ok_or(format!("it is named as unsorted: {after:?}"))?;
+    assert!(said.starts_with("Sabbatical:") && said.contains("can't be sorted by kind"), "with why: {said}");
+    let (mut window, _shell) = window_over(shell, View::Expenses);
+    let reached = tab_to(&mut window, "About this chart");
+    assert!(focused_name(&window).starts_with("About this chart"), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let tree = window.tree();
+    let names: Vec<&str> = tree.keys().into_iter().filter_map(|k| tree.name_of(k)).collect();
+    assert!(names.contains(&said.as_str()), "the fold says it: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn an_event_s_loan_is_named_off_the_chart_by_its_own_name() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let purchase = json!({ "BuyProperty": {
+        "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [["ellis", 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 200000.0, "costs": 5000.0, "from": null,
+        "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 100000.0, "annual_rate": 0.05,
+            "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } },
+    } });
+    add_event(&mut shell, "move", "Move", json!([purchase]))?;
+    let (yearly, years, _) = by_year(&mut shell)?;
+    assert!(years.iter().any(|y| line(y, "flat-loan") > 0.0), "the loan is repaid");
+    assert!(yearly.left_out.iter().any(|n| n == "Flat loan (debt payments)"), "named by its name: {yearly:?}");
+    assert!(!yearly.left_out.iter().any(|n| n.contains("flat-loan")), "not by its id: {yearly:?}");
     Ok(())
 }
 

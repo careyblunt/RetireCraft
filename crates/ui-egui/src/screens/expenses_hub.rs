@@ -28,6 +28,22 @@ pub struct EventSpending {
     pub classes: BTreeMap<String, SpendingClass>,
     /// Each event's name, by its id: the id a line of its one-time costs has.
     pub names: BTreeMap<String, String>,
+    /// The name of each loan an event takes out, by its id: the id a line of its payments has. It is in no list of the
+    /// household's debts.
+    pub loans: BTreeMap<String, String>,
+}
+
+/// What a line of a tax year's spending is, by its id among the household's items.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LineKind {
+    /// An expense's, or a survivor's continuation of one, or an event's spending: of its class.
+    Expense(SpendingClass),
+    /// No expense of either kind: a debt's payments, an event's one-time costs, or a line no item of the household
+    /// names. In words.
+    NotExpense(String),
+    /// An id that more than one kind of item has, an expense, a debt and an event's one-time costs, whose lines the
+    /// projection adds up as one: it can't be sorted by kind. In words, with why.
+    Unsorted(String),
 }
 
 /// The prefix of the id of a survivor's continuation of a stream, before the stream's own id.
@@ -40,8 +56,14 @@ pub fn event_spending(rows: &[EventRow]) -> EventSpending {
     for row in rows.iter().filter(|row| row.enabled) {
         out.names.entry(row.event.id.clone()).or_insert_with(|| row.event.name.clone());
         for (at, effect) in row.event.effects.iter().enumerate() {
-            if let EffectData::Flow { direction: StreamDirection::Expense, class, .. } = effect {
-                out.classes.entry(format!("{}.{at}", row.event.id)).or_insert(*class);
+            match effect {
+                EffectData::Flow { direction: StreamDirection::Expense, class, .. } => {
+                    out.classes.entry(format!("{}.{at}", row.event.id)).or_insert(*class);
+                }
+                EffectData::BuyProperty { loan: Some(loan), .. } => {
+                    out.loans.entry(loan.id.clone()).or_insert_with(|| loan.name.clone());
+                }
+                _ => {}
             }
         }
     }
@@ -60,32 +82,47 @@ pub struct SpendingByYear {
     /// The year's spending that is no expense of either kind, by its name, each once: a debt's payments and an event's
     /// one-time costs. Left off the chart, and named in its notes.
     pub left_out: Vec<String>,
+    /// The lines that can't be sorted by kind, each once, in words with why: left off the chart, and named in its notes.
+    pub unsorted: Vec<String>,
     /// Whether the amounts are in today's money, rather than in the money of each year.
     pub real: bool,
 }
 
 impl SpendingModel {
-    /// The class of the spending line `id` of a tax year: its expense's, its expense's for a survivor's continuation,
-    /// its effect's for an event's spending; `None` for a line that is no expense of either kind.
-    pub fn class_of(&self, id: &str) -> Option<SpendingClass> {
-        let mut id = id;
-        while let Some(of) = id.strip_prefix(SURVIVOR) {
-            id = of;
-        }
-        let own = self.expenses().into_iter().find(|s| s.id == id).map(|s| s.class);
-        own.or_else(|| self.event_spending.classes.get(id).copied())
-    }
-
-    /// A line of a tax year's spending that is no expense, in words: a debt's payments, an event's one-time costs, by
-    /// the name the household gives them; any other by the name the projection gives it.
-    fn left_out_name(&self, id: &str, name: &str) -> String {
-        let debts = self.reading().map(|r| r.household.liabilities.as_slice()).unwrap_or_default();
-        if let Some(debt) = debts.iter().find(|d| d.id == id) {
-            trf("{debt} (debt payments)", &[("debt", &debt.name)])
-        } else if let Some(event) = self.event_spending.names.get(id) {
-            trf("{event} (one-time costs)", &[("event", event)])
-        } else {
-            name.to_owned()
+    /// What the spending line `id` of a tax year, named `name` by the projection, is. The id is matched as it is first:
+    /// only one that matches no item is taken as a survivor's continuation (`survivor-<id>`) of the item it names, so an
+    /// expense whose own id starts so is charted as itself.
+    pub fn line_kind(&self, id: &str, name: &str) -> LineKind {
+        let mut at = id;
+        loop {
+            let expense = self.expenses().into_iter().find(|s| s.id == at).map(|s| (s.name.clone(), s.class));
+            let expense =
+                expense.or_else(|| self.event_spending.classes.get(at).map(|class| (name.to_owned(), *class)));
+            let debts = self.reading().map(|r| r.household.liabilities.as_slice()).unwrap_or_default();
+            let debt = debts.iter().find(|d| d.id == at).map(|d| d.name.clone());
+            let debt = debt.or_else(|| self.event_spending.loans.get(at).cloned());
+            let event = self.event_spending.names.get(at).cloned();
+            let kinds = usize::from(expense.is_some()) + usize::from(debt.is_some()) + usize::from(event.is_some());
+            if kinds > 1 {
+                let item = expense.as_ref().map(|(n, _)| n.clone()).or(debt).or(event).unwrap_or_default();
+                return LineKind::Unsorted(trf(
+                    "{item}: an expense, a debt or an event has the same id as another of them, and the projection adds their spending up as one, so it can't be sorted by kind",
+                    &[("item", &item)],
+                ));
+            }
+            if let Some((_, class)) = expense {
+                return LineKind::Expense(class);
+            }
+            if let Some(debt) = debt {
+                return LineKind::NotExpense(trf("{debt} (debt payments)", &[("debt", &debt)]));
+            }
+            if let Some(event) = event {
+                return LineKind::NotExpense(trf("{event} (one-time costs)", &[("event", &event)]));
+            }
+            match at.strip_prefix(SURVIVOR) {
+                Some(of) => at = of,
+                None => return LineKind::NotExpense(name.to_owned()),
+            }
         }
     }
 
@@ -100,16 +137,16 @@ impl SpendingModel {
         for year in &landed.years {
             let (mut essential, mut discretionary) = (0.0, 0.0);
             for line in &year.spending.by_stream {
-                match self.class_of(&line.id) {
-                    Some(SpendingClass::Essential) => essential += line.amount,
-                    Some(SpendingClass::Discretionary) => discretionary += line.amount,
-                    None if line.amount != 0.0 => {
-                        let name = self.left_out_name(&line.id, &line.name);
-                        if !out.left_out.contains(&name) {
-                            out.left_out.push(name);
-                        }
+                let named = |list: &mut Vec<String>, said: String| {
+                    if line.amount != 0.0 && !list.contains(&said) {
+                        list.push(said);
                     }
-                    None => {}
+                };
+                match self.line_kind(&line.id, &line.name) {
+                    LineKind::Expense(SpendingClass::Essential) => essential += line.amount,
+                    LineKind::Expense(SpendingClass::Discretionary) => discretionary += line.amount,
+                    LineKind::NotExpense(said) => named(&mut out.left_out, said),
+                    LineKind::Unsorted(said) => named(&mut out.unsorted, said),
                 }
             }
             out.labels.push(year.tax_year.label.clone());
