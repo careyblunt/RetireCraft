@@ -13,6 +13,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
 use retirecraft_ops::scenarios::SET_SPENDING_RULE;
 use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
+use retirecraft_ui::screens::expense_task::{ExpenseDraft, ExpenseField};
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
@@ -29,7 +30,7 @@ use std::rc::Rc;
 const PATHS: u32 = 10;
 
 /// Draws `window` until `done` holds of the shell, within the shared bound.
-fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
+pub fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
     wait_until(RUN_TIMEOUT, || {
         window.idle(1);
         done(&mut shell.borrow_mut().model)
@@ -37,14 +38,14 @@ fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&
 }
 
 /// Polls the shell, drawing nothing, until `done` holds, within the shared bound.
-fn polled_until(shell: &mut ShellModel, done: impl Fn(&mut ShellModel) -> bool) -> bool {
+pub fn polled_until(shell: &mut ShellModel, done: impl Fn(&mut ShellModel) -> bool) -> bool {
     wait_until(RUN_TIMEOUT, || {
         shell.poll();
         done(shell)
     })
 }
 
-fn screen(shell: &mut ShellModel) -> SpendingModel {
+pub fn screen(shell: &mut ShellModel) -> SpendingModel {
     let mut model = SpendingModel::default();
     model.refresh(shell);
     assert!(model.error().is_none(), "{:?}", model.error());
@@ -52,7 +53,7 @@ fn screen(shell: &mut ShellModel) -> SpendingModel {
 }
 
 /// The UK shell, its Spending run asking for few paths.
-fn quick_shell() -> Got<(tempfile::TempDir, ShellModel)> {
+pub fn quick_shell() -> Got<(tempfile::TempDir, ShellModel)> {
     let (dir, mut shell) = uk_shell()?;
     shell.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
     Ok((dir, shell))
@@ -60,7 +61,7 @@ fn quick_shell() -> Got<(tempfile::TempDir, ShellModel)> {
 
 /// The UK shell showing Spending in a 1280×720 window, its run asking for few paths from the first: no run at the
 /// default settings starts and competes with the tests' runs for the machine.
-fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
     model.apply(Intent::Show(View::Spending));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -71,7 +72,7 @@ fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
 }
 
 /// Whether the shell's Spending run has landed and none is going.
-fn landed(model: &mut ShellModel) -> bool {
+pub fn landed(model: &mut ShellModel) -> bool {
     model.spending().is_some_and(|r| r.landed().is_some() && !r.running())
 }
 
@@ -120,17 +121,26 @@ fn turn_on_guardrail(model: &mut SpendingModel, shell: &mut ShellModel) {
     model.apply(shell, SpendingIntent::EditRule(draft));
 }
 
-/// Adds a discretionary expense of `amount` a year, for the plan's whole span.
-fn add_discretionary(model: &mut SpendingModel, shell: &mut ShellModel, name: &str, amount: f64) {
-    model.apply(shell, SpendingIntent::OpenAdd);
-    let opened = model.new_item().cloned();
-    assert!(opened.is_some(), "the form opens");
+/// The "Add or change an expense" task's draft, while it is open.
+pub fn task_draft(model: &SpendingModel) -> Option<ExpenseDraft> {
+    model.expense_task().map(|task| task.draft.clone())
+}
+
+/// Adds a discretionary expense of `amount` a year, for the plan's whole span, as a user does: in the "Add or change
+/// an expense" task, on a new one, its fields typed and the expense confirmed (#501: the inline form is gone).
+#[track_caller]
+pub fn add_discretionary(model: &mut SpendingModel, shell: &mut ShellModel, name: &str, amount: f64) {
+    model.apply(shell, SpendingIntent::OpenExpenseTask);
+    let opened = task_draft(model);
+    assert!(opened.is_some(), "the task opens");
     let Some(mut draft) = opened else { return };
     draft.name = name.to_owned();
     draft.amount = Some(amount);
-    model.apply(shell, SpendingIntent::EditNew(draft));
-    model.apply(shell, SpendingIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.apply(shell, SpendingIntent::EditExpense(draft));
+    model.apply(shell, SpendingIntent::ConfirmExpense);
+    let refused = model.expense_task().and_then(|task| task.problem.clone());
+    assert!(refused.is_none() && model.problem().is_none(), "{refused:?} {:?}", model.problem());
+    assert!(model.expense_task().is_none(), "the task closes once {name} is added");
 }
 
 #[test]
@@ -148,15 +158,26 @@ fn sustainable_spending_and_monte_carlo_read_as_the_screens_typed_results() -> G
 
 #[test]
 fn expenses_are_grouped_by_class_and_a_change_of_class_moves_one() {
+    // Moved from the inline details to the task (#501): the class is changed there, and saved with its confirm.
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let essential = model.expenses_of(SpendingClass::Essential).len();
     let discretionary = model.expenses_of(SpendingClass::Discretionary).len();
     assert_eq!(essential + discretionary, model.expenses().len(), "every expense is in one group");
-    let mut moved = model.expenses_of(SpendingClass::Essential).first().map(|s| (*s).clone()).expect("an expense");
-    moved.class = SpendingClass::Discretionary;
-    model.apply(&mut shell, SpendingIntent::UpdateStream(moved.clone()));
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let moved = model.expenses_of(SpendingClass::Essential).first().map(|s| (*s).clone()).expect("an expense");
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    model.apply(&mut shell, SpendingIntent::ChooseExpense(Some(moved.id.clone())));
+    let mut draft = task_draft(&model).expect("the task is open");
+    assert_eq!(draft.class, SpendingClass::Essential, "choosing it fills the fields with its values");
+    draft.class = SpendingClass::Discretionary;
+    model.apply(&mut shell, SpendingIntent::EditExpense(draft));
+    model.refresh(&shell);
+    assert!(
+        model.expenses_of(SpendingClass::Essential).iter().any(|s| s.id == moved.id),
+        "nothing moves before the confirm"
+    );
+    model.apply(&mut shell, SpendingIntent::ConfirmExpense);
+    assert!(model.problem().is_none() && model.expense_task().is_none(), "{:?}", model.problem());
     model.refresh(&shell);
     assert!(model.expenses_of(SpendingClass::Discretionary).iter().any(|s| s.id == moved.id), "it moved");
     assert!(model.expenses_of(SpendingClass::Essential).len() < essential.max(1));
@@ -164,30 +185,34 @@ fn expenses_are_grouped_by_class_and_a_change_of_class_moves_one() {
 
 #[test]
 fn an_expense_without_its_yearly_amount_is_not_added_and_the_screen_says_and_announces_why() {
+    // Moved from the inline "New expense" form to the task (#501): the task says why, beside the amount.
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let before = model.expenses().len();
     let generation = shell.generation();
-    model.apply(&mut shell, SpendingIntent::OpenAdd);
-    let mut draft = model.new_item().cloned().expect("the form opens");
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    let mut draft = task_draft(&model).expect("the task opens");
+    assert_eq!(draft.amount, None, "no amount is made up");
     draft.name = "Travel".to_owned();
-    model.apply(&mut shell, SpendingIntent::EditNew(draft.clone()));
+    model.apply(&mut shell, SpendingIntent::EditExpense(draft.clone()));
     model.take_said();
-    model.apply(&mut shell, SpendingIntent::Add);
-    let problem = model.problem().map(str::to_owned);
-    assert!(problem.is_some(), "the screen says why");
+    model.apply(&mut shell, SpendingIntent::ConfirmExpense);
+    let problem = model.expense_task().and_then(|t| t.problem.clone());
+    assert!(matches!(problem, Some((ExpenseField::Amount, _))), "the task says why, beside the amount: {problem:?}");
     let said = model.take_said();
-    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
+    assert!(problem.is_some_and(|(_, p)| said.contains(&p)), "and announces it: {said:?}");
     assert_eq!(shell.generation(), generation, "nothing was committed");
-    assert!(model.new_item().is_some(), "the form stays open");
+    assert!(task_draft(&model).is_some_and(|d| d.name == "Travel"), "the task stays open with what was typed");
 
     draft.amount = Some(6_000.0);
-    model.apply(&mut shell, SpendingIntent::EditNew(draft));
-    model.apply(&mut shell, SpendingIntent::Add);
+    model.apply(&mut shell, SpendingIntent::EditExpense(draft));
+    model.apply(&mut shell, SpendingIntent::ConfirmExpense);
     assert!(model.problem().is_none(), "{:?}", model.problem());
+    assert!(model.expense_task().is_none(), "the task closes once the expense is added");
     model.refresh(&shell);
-    assert!(model.expenses().len() > before && model.selected().is_some_and(|s| s.name == "Travel"));
-    assert!(model.selected().is_some_and(|s| s.class == SpendingClass::Discretionary), "a new expense may be cut");
+    let added = model.expenses().into_iter().find(|s| s.name == "Travel").cloned();
+    assert!(model.expenses().len() > before && added.is_some(), "it is added");
+    assert!(added.is_some_and(|s| s.class == SpendingClass::Discretionary), "a new expense may be cut");
 }
 
 #[test]
@@ -351,6 +376,9 @@ fn removing_an_expense_previews_first_and_only_the_confirm_removes_it() {
     let mut model = screen(&mut shell);
     let expense = model.expenses().first().map(|s| (*s).clone()).expect("an expense");
     let generation = shell.generation();
+    // Remove sits in the task, once the expense is chosen (#501).
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    model.apply(&mut shell, SpendingIntent::ChooseExpense(Some(expense.id.clone())));
     model.apply(&mut shell, SpendingIntent::AskRemove(expense.id.clone()));
     let first = model.removal().map(|r| r.serial);
     assert!(model.removal().is_some_and(|r| r.name == expense.name), "the preview is shown");
@@ -360,7 +388,10 @@ fn removing_an_expense_previews_first_and_only_the_confirm_removes_it() {
     model.apply(&mut shell, SpendingIntent::AskRemove(expense.id.clone()));
     assert!(model.removal().map(|r| r.serial) != first, "asked again, it is a new question");
     model.apply(&mut shell, SpendingIntent::ConfirmRemove);
+    assert!(model.expense_task().is_none(), "and closes the task: there is nothing left to change");
     model.refresh(&shell);
+    let said = model.take_said();
+    assert!(!said.iter().any(|s| s.contains("changed elsewhere")), "its own removal is no change elsewhere: {said:?}");
     assert!(model.expenses().iter().all(|s| s.id != expense.id), "the confirm removes it");
 }
 
@@ -596,6 +627,11 @@ fn shared_names(mut names: Vec<String>) -> Vec<String> {
     twice
 }
 
+/// The "Add or change an expense" tile's title, which its button is named by (#501).
+pub const TILE: &str = "Add or change an expense";
+/// The heading of the task the tile opens.
+pub const HEADING: &str = "Spending: add or change an expense";
+
 #[test]
 fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() -> Got<()> {
     let (_dir, mut window, shell) = spending_window()?;
@@ -605,9 +641,11 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
     let search = "Advanced: settings of the search";
-    for label in ["Add an expense", "Living costs", "Spending rule", search] {
+    for label in [TILE, "Spending rule", search] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
+    // The hub keeps no list of expenses to pick, and no inline form (#501): an expense is chosen in its task.
+    assert!(!names.iter().any(|n| n.starts_with("Living costs")), "no expense is a control on the hub: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
     // The search's settings are advanced (#432): Tab reaches their fold, and Enter opens it on its named fields.
     let reached = tab_to(&mut window, search);
@@ -618,16 +656,21 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert!(names.iter().any(|n| n.starts_with(share)), "{share} is named by its label: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name with the fold open");
 
-    let reached = tab_to(&mut window, "Add an expense");
-    assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");
+    // Moved from the inline form to the task (#501): the tile opens it, its heading taking the focus.
+    let reached = tab_to(&mut window, TILE);
+    assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Name"), "the form puts the focus on Name: {}", focused_name(&window));
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
-    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two share a name with the form open");
+    assert_eq!(focused_name(&window), HEADING, "the task puts the focus on its heading");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");
+    let names = control_names(&window);
+    assert_eq!(shared_names(names.clone()), Vec::<String>::new(), "no two share a name with the task open");
+    for label in ["Back to Spending", "Name", "Paid by", "Yearly amount", "Kind of spending", "Add the expense"] {
+        assert!(names.iter().any(|n| n.starts_with(label)), "the task asks {label}: {names:?}");
+    }
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Add an expense"), "back to Add: {}", focused_name(&window));
+    assert!(focused_name(&window).starts_with(TILE), "back to the tile: {}", focused_name(&window));
     Ok(())
 }
 
@@ -637,12 +680,34 @@ fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn()
     let (_dir, shell) = quick_shell()?;
     let mut screen = SpendingScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add an expense", "Name");
+    // The task's heading takes the focus as its tile opens it, as the add form's first field did (#501).
+    add_form_takes_the_focus(&mut window, TILE, HEADING);
     Ok(())
 }
 
+/// Opens the task by keyboard and chooses the expense named `name` in its first question, by keyboard: Tab arrives at
+/// the choice made, a new one, and the arrows move to the expense.
+pub fn choose_expense(window: &mut Fixture, name: &str) {
+    let reached = tab_to(window, TILE);
+    assert!(focused_name(window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let reached = tab_to(window, "A new one");
+    assert!(focused_name(window).starts_with("A new one"), "Tab reaches the choice: {reached:?}");
+    for _ in 0..20 {
+        if focused_name(window).starts_with(name) {
+            break;
+        }
+        window.key(Key::ArrowUp, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(window).starts_with(name), "the arrows reach {name}: {}", focused_name(window));
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Save the changes").is_some(), "choosing {name} offers to save its changes");
+}
+
 #[test]
-fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
+fn a_confirmed_removal_gives_the_focus_to_the_tile() -> Got<()> {
+    // Moved from the inline details' Remove to the task's (#501): the task closes with the expense, and the focus goes
+    // to the tile that opened it.
     let (_dir, mut window, shell) = spending_window()?;
     // A second expense, so one is left after the removal.
     {
@@ -653,9 +718,7 @@ fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
     // The run the expense started lands first, so the page no longer changes under the keyboard.
     assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(4);
-    let reached = tab_to(&mut window, "Living costs");
-    assert!(focused_name(&window).starts_with("Living costs"), "Tab reaches the expense: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    choose_expense(&mut window, "Living costs");
     let reached = tab_to(&mut window, "Remove the expense");
     assert!(focused_name(&window).starts_with("Remove the expense"), "Tab reaches Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(1);
@@ -668,16 +731,19 @@ fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
     // The removal is taken, the page drawn without it and the run it started landed, before the focus is read.
     let gone = wait_until(RUN_TIMEOUT, || {
         window.idle(1);
-        landed(&mut shell.borrow_mut().model) && window.by_label("Living costs").is_none()
+        landed(&mut shell.borrow_mut().model) && window.by_label("Save the changes").is_none()
     });
-    assert!(gone, "the expense is removed");
+    assert!(gone, "the expense is removed, and its task closed");
     window.idle(4);
-    assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
+    let left = screen(&mut shell.borrow_mut().model).expenses().iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(left, ["Hobbies"], "only the expense chosen is removed");
+    assert!(focused_name(&window).starts_with(TILE), "after Remove: {}", focused_name(&window));
     Ok(())
 }
 
 #[test]
-fn with_no_expense_and_the_add_form_open_f6_still_reaches_the_content() -> Got<()> {
+fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
+    // Moved from the inline form to the task (#501).
     let (_dir, mut window, shell) = spending_window()?;
     {
         let mut shell = shell.borrow_mut();
@@ -692,17 +758,42 @@ fn with_no_expense_and_the_add_form_open_f6_still_reaches_the_content() -> Got<(
     }
     assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(4);
-    let reached = tab_to(&mut window, "Add an expense");
-    assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");
+    let reached = tab_to(&mut window, TILE);
+    assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add an expense").is_none(), "the form takes the add button's place");
-    // From the form, F6 goes round the regions (status bar, rail, top bar) and back to the content, not past it.
+    assert!(window.by_label(TILE).is_none(), "the task takes the hub's place");
+    // From the task, F6 goes round the regions (status bar, rail, top bar) and back to the content, not past it.
     let mut reached = Vec::new();
     for _ in 0..4 {
         window.key(Key::F6, Modifiers::NONE).idle(2);
         reached.push(focused_name(&window));
     }
     assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
-    assert!(reached[3].starts_with("Name"), "F6 lands on the form's first field: {reached:?}");
+    assert!(reached[3].starts_with("Back to Spending"), "F6 lands on the task's first control: {reached:?}");
+    Ok(())
+}
+
+#[test]
+fn removing_one_of_two_expenses_of_one_name_names_it_as_the_task_tells_them_apart() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Holidays", 1_000.0);
+    model.refresh(&shell);
+    add_discretionary(&mut model, &mut shell, "Holidays", 2_000.0);
+    model.refresh(&shell);
+    let items = model.expense_items();
+    let second = items.iter().find(|i| i.name == "Holidays (2)").map(|i| i.key.clone());
+    let second = second.ok_or_else(|| format!("the first question tells the two apart: {items:?}"))?;
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    model.apply(&mut shell, SpendingIntent::ChooseExpense(Some(second.clone())));
+    model.apply(&mut shell, SpendingIntent::AskRemove(second.clone()));
+    let asked = model.removal().map(|r| r.name.clone());
+    assert_eq!(asked.as_deref(), Some("Holidays (2)"), "the question names the expense as the task does");
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::ConfirmRemove);
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("Holidays (2)")), "and so does the live region: {said:?}");
+    model.refresh(&shell);
+    assert!(model.expenses().iter().all(|s| s.id != second), "the one chosen is removed");
     Ok(())
 }
