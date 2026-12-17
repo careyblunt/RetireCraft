@@ -26,6 +26,7 @@ mod packs;
 mod projection;
 mod property_task;
 mod scenarios;
+mod search_task;
 mod sentences;
 mod settings;
 mod shell;

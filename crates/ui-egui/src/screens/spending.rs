@@ -3,7 +3,8 @@
 //! into a [`SpendingIntent`], and [`SpendingModel::apply`] carries it out through the shell's one command path (C4,
 //! C5). The run that shows the rule's cuts and the sustainable spending is the shell's ([`super::spending_run`]). An
 //! expense is added, changed or removed in the "Add or change an expense" task ([`super::expense_task`], #501): the
-//! screen keeps no selection of its own.
+//! screen keeps no selection of its own. The run's settings are changed in the "Change the sustainable spending search"
+//! task ([`super::search_task`], #503).
 //!
 //! **The rule's editor.** A guardrail needs its trigger, release and cut, and a stepped restore its step. A change that
 //! leaves one of them without a value, such as turning the rule on or switching what it measures (whose values mean
@@ -17,6 +18,7 @@ use super::data::{
     SetSpendingRule, SpendingClass, SpendingRuleItem, StreamDirection, StreamItem, args,
 };
 use super::expense_task::{ExpenseDraft, ExpenseTask};
+use super::search_task::{SearchIntent, SearchTask};
 use super::task::TaskPlace;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -235,6 +237,8 @@ pub enum SpendingIntent {
     CancelRemove,
     /// The rule's editor changed: committed once complete, held until then.
     EditRule(RuleDraft),
+    /// Something asked of the "Change the sustainable spending search" task (#503).
+    Search(SearchIntent),
 }
 
 /// The Spending screen's state.
@@ -247,6 +251,10 @@ pub struct SpendingModel {
     error: Option<String>,
     /// The "Add or change an expense" task, while it is open ([`super::expense_task`]).
     pub(super) task: Option<ExpenseTask>,
+    /// The "Change the sustainable spending search" task, while it is open ([`super::search_task`]).
+    pub(super) search: Option<SearchTask>,
+    /// How many times the search task has opened.
+    pub(super) search_serial: u64,
     removal: Option<PendingRemoval>,
     /// The rule's editor, while a change waits for a value.
     rule: Option<RuleDraft>,
@@ -261,6 +269,7 @@ pub struct SpendingModel {
 impl SpendingModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
+        self.close_search_if_moved(shell);
         let now = stamp(shell);
         let here = TaskPlace::of(shell);
         if now.is_none() || (now == self.stamp && here == self.place) {
@@ -407,7 +416,11 @@ impl SpendingModel {
     pub fn apply(&mut self, shell: &mut ShellModel, intent: SpendingIntent) {
         self.refresh(shell);
         match intent {
-            SpendingIntent::OpenExpenseTask => self.open_expense_task(),
+            SpendingIntent::OpenExpenseTask => {
+                if self.search_gives_way() {
+                    self.open_expense_task();
+                }
+            }
             SpendingIntent::ChooseExpense(which) => self.choose_expense(which),
             SpendingIntent::EditExpense(draft) => self.edit_expense(draft),
             SpendingIntent::ConfirmExpense => self.confirm_expense(shell),
@@ -423,6 +436,7 @@ impl SpendingModel {
                 }
             }
             SpendingIntent::EditRule(draft) => self.edit_rule(shell, draft),
+            SpendingIntent::Search(intent) => self.apply_search(shell, intent),
         }
     }
 
