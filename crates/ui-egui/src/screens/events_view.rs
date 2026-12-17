@@ -1,20 +1,20 @@
 //! The Events screen's view (docs/07 §5.9, §11.2 "Timeline", §11.7 C1, C5, C7, C9): the events of the current scenario,
-//! the tile of the task "Add or change an event", the event picked, in a line, and for a shared one the scenario's
-//! override, "Reset" and "Make this scenario's own". It reads the [`EventsModel`] and turns what the user does into
-//! [`EventsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
+//! the tiles of the tasks "Add or change an event" and "Change a shared event in this plan", and the event picked, in a
+//! line. It reads the [`EventsModel`] and turns what the user does into [`EventsIntent`]s, which it hands to the model
+//! once the pass has drawn. It changes nothing itself.
 //!
-//! **Interim, until the Events hub (#510).** The list with its picked event, its line and its override section stays as
-//! it was; the task's tile stands where the two add buttons were. Adding an event and changing its fields and effects
-//! is the task's (#504), in [`super::event_task_view`]; the form's pieces are in [`super::event_fields`].
+//! **Interim, until the Events hub (#510).** The list with its picked event and its line stays as it was; the tasks'
+//! tiles stand where the two add buttons were. Adding an event and changing its fields and effects is the task's (#504),
+//! in [`super::event_task_view`]; changing a shared event in this plan is the task's (#507), in
+//! [`super::override_task_view`]; the form's pieces are in [`super::event_fields`].
 
 use super::common::boundary_words;
-use super::data::{Boundary, EventData, EventEndData, EventRow, EventScope};
-use super::event_fields::{
-    Anchors, EditorState, InScenario, TaskFieldsOut, detached, effect_words, named, override_fields,
-};
+use super::data::{Boundary, EventEndData, EventRow, EventScope};
+use super::event_fields::{Anchors, EditorState, TaskFieldsOut, effect_words, named};
 use super::events::{EventKey, EventsIntent, EventsModel};
-use super::fields::{field_key, form, reading_notices, removal_question};
+use super::fields::{reading_notices, removal_question};
 use super::needs::AddForm;
+use super::override_task_view::{OverrideDrawn, OverrideView};
 use super::task::{FrameDrawn, TaskFrame};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf};
@@ -26,7 +26,7 @@ use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::Politeness;
 use craft::ui::runtime::env::Env;
@@ -52,6 +52,8 @@ pub struct EventsScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     pub(super) focus_choice: bool,
+    /// The view of the task "Change a shared event in this plan" (#507).
+    pub(super) over: OverrideView,
 }
 
 /// The control the focus goes back to when a question or the task closes, or goes to when a control it was on is gone
@@ -84,14 +86,8 @@ pub(super) struct Drawn {
     pub(super) frame: Option<FrameDrawn>,
     /// What the task's fields drew.
     pub(super) fields: TaskFieldsOut,
-}
-
-/// The key prefix of the override fields of the event `key` names.
-fn event_prefix(key: &EventKey) -> String {
-    match key.scope {
-        EventScope::Household => format!("#{}", key.id),
-        EventScope::Scenario => format!("&{}", key.id),
-    }
+    /// What the tile and the task screen "Change a shared event in this plan" drew.
+    pub(super) over: OverrideDrawn,
 }
 
 /// What a row of the list says of an event: shared or the scenario's own, and changed or switched off there.
@@ -113,7 +109,9 @@ impl EventsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         let task_was = self.task_prefix();
+        let over_was = self.override_prefix();
         self.model.refresh(shell);
+        self.override_closed_by_refresh(over_was.as_deref());
         // The plan, the household or the event changed under the open task, which closed it: its tile takes the focus.
         if let Some(was) = &task_was
             && self.task_prefix().is_none()
@@ -123,7 +121,7 @@ impl EventsScreen {
         }
         // The Timeline's Open found the task with something typed and kept it: its heading takes the focus and is said.
         if pass::real(ui.ctx()) && self.model.take_kept_task() {
-            self.frame.open();
+            if self.model.override_task().is_some() { self.over.frame.open() } else { self.frame.open() }
         }
         self.state.sync(self.model.revision());
         let ctx = ui.ctx().clone();
@@ -137,13 +135,15 @@ impl EventsScreen {
         if pass::real(&ctx) && shell.take_form(AddForm::Event) {
             drawn.intents.push(EventsIntent::OpenTask(None));
         }
-        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(drawn.first).or(drawn.tile);
+        let over_first = drawn.over.frame.as_ref().and_then(|f| f.first);
+        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(over_first).or(drawn.first).or(drawn.tile);
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
         }
         let rtl = Env::of(ui).view().direction().is_rtl();
         self.settle_task(&ctx, rtl, shell, &mut drawn);
+        self.settle_override(&ctx, rtl, shell, &mut drawn);
         // A question or the task closed last pass, or an effect was added, moved or taken off: the focus goes to the
         // control that stands for it, as this pass drew it (C9). A measuring run leaves it for the real run, which makes
         // the request (#212).
@@ -168,6 +168,7 @@ impl EventsScreen {
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
+        self.override_focus(&ctx, &drawn);
         self.apply_drawn(shell, drawn);
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
@@ -191,10 +192,12 @@ impl EventsScreen {
             }
         }
         let task_before = self.task_prefix();
+        let over_before = self.override_prefix();
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         self.after_task(task_before.as_deref(), opens_task, confirms_task);
+        self.after_override(over_before.as_deref());
         if let Some(task) = self.model.event_task() {
             if adds_effect && let Some(last) = task.draft.effects.last() {
                 effect_back = Some(Back::EffectFirst(last.key));
@@ -213,6 +216,7 @@ impl EventsScreen {
     fn page(&mut self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(reading) = self.model.reading()
             && self.model.event_task().is_none()
+            && self.model.override_task().is_none()
         {
             reading_notices(ui, reading);
         }
@@ -223,7 +227,11 @@ impl EventsScreen {
         if self.model.reading().is_none() {
             return;
         }
-        // The task screen, while it is open, takes the screen's place (docs/ui-style-guide.md §4).
+        // A task screen, while it is open, takes the screen's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.override_task().cloned() {
+            self.override_page(ui, &task, out);
+            return;
+        }
         if let Some(task) = self.model.event_task().cloned() {
             self.task_page(ui, &task, out);
             self.removal_question(ui, out);
@@ -238,7 +246,7 @@ impl EventsScreen {
         let anchors = Anchors::of(&self.model);
         self.list(ui, &anchors, out);
         self.tiles(ui, out);
-        self.detail(ui, &anchors, out);
+        self.detail(ui, &anchors);
     }
 
     /// The question before the event chosen in the task is removed, while one is asked (C5).
@@ -289,9 +297,9 @@ impl EventsScreen {
         }
     }
 
-    /// The event picked: a line of what it does, read only, since the task changes it; whether it can be dated in this
-    /// scenario; and for a shared one, this scenario's override.
-    fn detail(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
+    /// The event picked: a line of what it does, read only, since the tasks change it, and whether it can be dated in
+    /// this scenario.
+    fn detail(&mut self, ui: &mut Ui, anchors: &Anchors) {
         let (Some(row), Some(event)) = (self.model.selected_row().cloned(), self.model.editable().cloned()) else {
             return;
         };
@@ -328,68 +336,6 @@ impl EventsScreen {
                 );
                 Notice::new(Tone::Warn, says).announce(Politeness::Polite).show(ui);
             }
-        }
-        if shared {
-            let prefix = event_prefix(&EventKey::of(&row));
-            self.override_section(ui, &row, &event, anchors, &prefix, out);
-        }
-    }
-
-    fn override_section(
-        &mut self,
-        ui: &mut Ui,
-        row: &EventRow,
-        shared: &EventData,
-        anchors: &Anchors,
-        prefix: &str,
-        out: &mut Drawn,
-    ) {
-        if self.model.scenario().is_none() {
-            Text::new(tr("The household has no scenario, so the event can't be changed in one.")).show(ui);
-            return;
-        }
-        let over = row.over.clone().unwrap_or_default();
-        let scenario = self.model.scenario_name();
-        let heading = trf("{name} in {scenario} only", &[("name", &shared.name), ("scenario", &scenario)]);
-        let state = &mut self.state;
-        let key = field_key(prefix, 90);
-        let there = InScenario { enabled: row.enabled, detached: detached(self.model.rows(), &shared.id) };
-        let changed = form(ui, 3, &heading, |ui| override_fields(ui, shared, &over, there, &key, anchors, state));
-        if let Some(next) = changed {
-            out.intents.push(EventsIntent::SetOverride(next));
-        }
-        let state_text = match (row.enabled, row.overridden) {
-            (false, _) => tr("It is switched off in this scenario."),
-            (true, true) => tr("This scenario changes it."),
-            (true, false) => tr("This scenario has it as shared."),
-        };
-        Text::new(state_text).show(ui);
-        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            let reset = flat::icon_button(tr("Reset"), flat::RESET)
-                .description(if there.detached {
-                    tr("This scenario has its own copy of the event: remove that copy to have the shared event again.")
-                } else {
-                    tr("Drops this scenario's changes, so it has the shared event again.")
-                })
-                .enabled(row.overridden && !there.detached)
-                .show(ui);
-            if reset.clicks > 0 {
-                out.intents.push(EventsIntent::ClearOverride);
-            }
-            let detach = flat::icon_button(tr("Make this scenario's own"), flat::COPY)
-                .description(tr(
-                    "Copies the event, with this scenario's changes, into this scenario alone. Later changes to the shared event don't reach the copy.",
-                ))
-                .enabled(row.enabled)
-                .show(ui);
-            if detach.clicks > 0 {
-                out.intents.push(EventsIntent::Detach);
-            }
-        });
-        if !row.enabled {
-            Text::new(tr("A shared event switched off here can't be made this scenario's own: switch it on first."))
-                .shade(Shade::Muted)
-                .show(ui);
         }
     }
 }

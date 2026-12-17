@@ -5,9 +5,10 @@
 //! is then checked, and one that did not happen ends the run with the reason instead of a picture of something else
 //! (AGENTS.md rule 15).
 //!
-//! The new effect form needs an event to add the effect to. When the event task offers none, the script first adds a
-//! shared event as a user would: in the task, on a new event, it types a name and presses its add button. The household
-//! is a sample held in memory, so nothing is saved.
+//! The new effect form needs an event to add the effect to, and the task that changes a shared event in a plan needs a
+//! shared event. When the task offers none, the script first adds a shared event as a user would: in the event task, on
+//! a new event, it types a name and presses its add button. The household is a sample held in memory, so nothing is
+//! saved.
 
 use crate::i18n::{tr, trf};
 use crate::launch::View;
@@ -85,11 +86,13 @@ pub enum Form {
     Event,
     /// Events: the "Add or change an event" task, with the first event chosen and "Add an effect" pressed (#504).
     Effect,
+    /// Events: the "Change a shared event in this plan" task, with the first shared event chosen (#507).
+    Override,
 }
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 24] = [
+    pub const ALL: [Form; 25] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -114,6 +117,7 @@ impl Form {
         Form::Conversion,
         Form::Event,
         Form::Effect,
+        Form::Override,
     ];
 
     /// The form's key, which `RETIRECRAFT_FORM` takes.
@@ -143,6 +147,7 @@ impl Form {
             Form::Conversion => "new-conversion",
             Form::Event => "new-event",
             Form::Effect => "new-effect",
+            Form::Override => "change-shared-event",
         }
     }
 
@@ -164,7 +169,7 @@ impl Form {
             Form::Rule | Form::Guardrail | Form::Search => View::SpendingRule,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
-            Form::Event | Form::Effect => View::Events,
+            Form::Event | Form::Effect | Form::Override => View::Events,
         }
     }
 
@@ -189,6 +194,7 @@ impl Form {
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
             Form::Event | Form::Effect => tr("Add or change an event"),
+            Form::Override => tr("Change a shared event in this plan"),
         }
     }
 
@@ -210,7 +216,8 @@ impl Form {
             | Form::Balance
             | Form::PropertyChange
             | Form::Value
-            | Form::Effect => Some(Pick::First),
+            | Form::Effect
+            | Form::Override => Some(Pick::First),
             Form::PensionIncomeChange => Some(Pick::Last),
             Form::Person => Some(Pick::New),
             _ => None,
@@ -244,7 +251,7 @@ impl Form {
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
             Form::Event => tr("Add the event"),
-            Form::Effect => tr("Save the changes"),
+            Form::Effect | Form::Override => tr("Save the changes"),
         }
     }
 }
@@ -397,9 +404,9 @@ impl Script {
         let result = match (&step, tree.as_deref()) {
             (Step::Check, _) => self.check(shell),
             (_, None) => Err(tr("The window gave no accessibility tree.").to_owned()),
-            (Step::Pick(Form::Effect), Some(tree)) if !self.seeded && !has_item(tree) => {
+            (Step::Pick(form @ (Form::Effect | Form::Override)), Some(tree)) if !self.seeded && !has_item(tree) => {
                 self.seeded = true;
-                self.seed();
+                self.seed(*form);
                 Ok(())
             }
             // A form whose button sits in a folded section, such as a conversion's under "Advanced" (#432): the
@@ -448,15 +455,20 @@ impl Script {
         }
     }
 
-    /// Puts first the steps that add a shared event in the task opened on a new one, as a user adds one, and then open
-    /// the task again and choose it.
-    fn seed(&mut self) {
-        let steps = [
+    /// Puts first the steps that add a shared event in the event task opened on a new one, as a user adds one, and then
+    /// open `form`'s task again and choose it. The task "Change a shared event in this plan" with no shared event links to
+    /// the event task, which its first step presses (#507).
+    fn seed(&mut self, form: Form) {
+        let mut steps = Vec::new();
+        if form == Form::Override {
+            steps.push(Step::Press(Form::Event.opener().to_owned()));
+        }
+        steps.extend([
             Step::Type { field: tr("Name").to_owned(), text: tr("Example event").to_owned() },
             Step::Press(Form::Event.submit().to_owned()),
-            Step::Open(Form::Effect),
-            Step::Pick(Form::Effect),
-        ];
+            Step::Open(form),
+            Step::Pick(form),
+        ]);
         for step in steps.into_iter().rev() {
             self.steps.push_front(step);
         }

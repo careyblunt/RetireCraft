@@ -66,7 +66,8 @@ impl EventsScreen {
         self.switching = None;
     }
 
-    /// The screen's task tile (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub (#510).
+    /// The screen's task tiles (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub (#510):
+    /// "Add or change an event", then "Change a shared event in this plan" (#507).
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
         let tile = TaskTile {
             icon: ICON,
@@ -74,10 +75,13 @@ impl EventsScreen {
             description: tr("Adds an event, or changes or removes one: when it happens and what it does.").to_owned(),
             status: self.model.event_tile_status(None),
         };
-        let shown = tile_grid(ui, TILES, &[tile], None);
+        let shown = tile_grid(ui, TILES, &[tile, super::override_task_view::tile(&self.model)], None);
         out.tile = shown.buttons.first().copied().flatten();
-        if shown.pressed == Some(0) {
-            out.intents.push(EventsIntent::OpenTask(None));
+        out.over.tile = shown.buttons.get(1).copied().flatten();
+        match shown.pressed {
+            Some(0) => out.intents.push(EventsIntent::OpenTask(None)),
+            Some(1) => out.intents.push(super::override_task::OverrideIntent::Open.into()),
+            _ => {}
         }
     }
 
