@@ -1346,11 +1346,12 @@ fn offered(yearly: bool) -> &'static [IncomeCharacter] {
 
 /// The fields of the effect `effect` of an event, labelled after `effect_name` when the event has more than one: the
 /// effect as it is to be when a field commits a change. An effect of a kind this screen can't change yet is shown in
-/// words only, and says so.
+/// words only, and says so. With `fixed`, what it does is not asked, so a life-event tile's task never turns its effect
+/// into another kind (#505 review): no "Money in or out".
 fn effect_fields(
     ui: &mut Ui,
     effect: &EffectData,
-    effect_name: Option<&str>,
+    (effect_name, fixed): (Option<&str>, bool),
     key: &str,
     anchors: &Anchors,
     currency: &str,
@@ -1364,7 +1365,7 @@ fn effect_fields(
                 Entry::new(StreamDirection::Expense, tr("Spending each year")),
                 Entry::new(StreamDirection::Income, tr("Income each year")),
             ];
-            if let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), *direction, &ways) {
+            if !fixed && let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), *direction, &ways) {
                 *direction = way;
             }
             let amount_key = field_key(key, 1);
@@ -1404,7 +1405,8 @@ fn effect_fields(
             // until one is chosen, and the money-in character starts at its default, not what the payment carried.
             let held = *direction == StreamDirection::Expense && state.incoming.contains(key);
             let shown = if held { StreamDirection::Income } else { *direction };
-            if let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), shown, &ways)
+            if !fixed
+                && let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), shown, &ways)
                 && way != shown
             {
                 state.incoming.remove(key);
@@ -1964,7 +1966,8 @@ pub fn task_fields(
         outline::subheading_at(ui, heading, level + 2);
         let changed = match &item.effect {
             EffectSlot::Set(effect) => {
-                effect_fields(ui, effect, named, &key, anchors, currency, state).map(EffectSlot::Set)
+                effect_fields(ui, effect, (named, preset.is_some()), &key, anchors, currency, state)
+                    .map(EffectSlot::Set)
             }
             EffectSlot::New(effect) => {
                 let (changed, first) = effect_draft_fields(ui, effect, &kinds, (named, &key), anchors, currency, state);

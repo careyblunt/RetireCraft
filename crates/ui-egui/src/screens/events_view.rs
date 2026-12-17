@@ -187,7 +187,9 @@ impl EventsScreen {
         }
     }
 
-    /// Notes the preset of the task open, if one is, so the focus goes back to its own tile once it closes.
+    /// Notes the preset of the task open, if one is, so the focus goes back to its own tile once it closes. Called once,
+    /// as a pass starts: a task is opened at the end of one pass and closes in a later one, by its own buttons or as the
+    /// shell is read again, so the task open as the pass starts is the one that closes.
     fn note_task_tile(&mut self) {
         if let Some(task) = self.model.event_task() {
             self.tile_of_task = task.preset;
@@ -213,7 +215,6 @@ impl EventsScreen {
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
-        self.note_task_tile();
         self.after_task(task_before.as_deref(), opens_task, confirms_task);
         if let Some(task) = self.model.event_task() {
             if adds_effect && let Some(last) = task.draft.effects.last() {

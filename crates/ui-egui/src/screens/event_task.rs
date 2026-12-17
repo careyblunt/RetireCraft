@@ -270,15 +270,69 @@ pub fn task_add(preset: Option<NewEffect>) -> &'static str {
     }
 }
 
-/// What the task opened with `preset` adds or changes, as the live region names it: "the event", "the one-off payment
-/// out".
-fn task_thing(preset: Option<NewEffect>) -> &'static str {
-    match preset {
-        Some(NewEffect::PaymentOut) => tr("the one-off payment out"),
-        Some(NewEffect::MoneyIn) => tr("the one-off payment in"),
-        Some(NewEffect::Spending) => tr("the period of extra spending"),
-        Some(NewEffect::Income) => tr("the period of extra income"),
-        _ => tr("the event"),
+/// What the live region says once the task opened with `preset` has added an event named `name`, living in `scope`, in
+/// the plan named `plan`: a whole sentence for each task, so no phrase is put into another sentence (rule 16).
+fn said_added(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: &str) -> String {
+    match (preset, scope) {
+        (Some(NewEffect::PaymentOut), EventScope::Household) => {
+            trf("Added the one-off payment out {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::PaymentOut), EventScope::Scenario) => {
+            trf("Added the one-off payment out {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Household) => {
+            trf("Added the one-off payment in {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Scenario) => {
+            trf("Added the one-off payment in {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Spending), EventScope::Household) => {
+            trf("Added the period of extra spending {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Spending), EventScope::Scenario) => {
+            trf("Added the period of extra spending {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Income), EventScope::Household) => {
+            trf("Added the period of extra income {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Income), EventScope::Scenario) => {
+            trf("Added the period of extra income {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (_, EventScope::Household) => trf("Added the event {name}, shared by every plan.", &[("name", name)]),
+        (_, EventScope::Scenario) => trf("Added the event {name}, in {plan} only.", &[("name", name), ("plan", plan)]),
+    }
+}
+
+/// What the live region says once the task opened with `preset` has changed the event named `name`, as
+/// [`said_added`] says an event added.
+fn said_changed(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: &str) -> String {
+    match (preset, scope) {
+        (Some(NewEffect::PaymentOut), EventScope::Household) => {
+            trf("Changed the one-off payment out {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::PaymentOut), EventScope::Scenario) => {
+            trf("Changed the one-off payment out {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Household) => {
+            trf("Changed the one-off payment in {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::MoneyIn), EventScope::Scenario) => {
+            trf("Changed the one-off payment in {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Spending), EventScope::Household) => {
+            trf("Changed the period of extra spending {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Spending), EventScope::Scenario) => {
+            trf("Changed the period of extra spending {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Income), EventScope::Household) => {
+            trf("Changed the period of extra income {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Income), EventScope::Scenario) => {
+            trf("Changed the period of extra income {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (_, EventScope::Household) => trf("Changed the event {name}, in every plan.", &[("name", name)]),
+        (_, EventScope::Scenario) => trf("Changed the event {name}, in {plan}.", &[("name", name), ("plan", plan)]),
     }
 }
 
@@ -693,35 +747,14 @@ impl EventsModel {
         let key = EventKey { scope, id: event.id.clone() };
         let name = self.name_once(&key, &event.name);
         let request = PutEvent { household: &household, scope, scenario: scenario.as_deref(), event: &event };
-        let what = task_thing(task.preset);
         let (op, done) = match now.flatten() {
-            None => (
-                ADD_EVENT,
-                match scope {
-                    EventScope::Household => {
-                        trf("Added {what} {name}, shared by every plan.", &[("what", what), ("name", &name)])
-                    }
-                    EventScope::Scenario => {
-                        trf("Added {what} {name}, in {plan} only.", &[("what", what), ("name", &name), ("plan", &plan)])
-                    }
-                },
-            ),
+            None => (ADD_EVENT, said_added(task.preset, scope, &name, &plan)),
             Some(now) if now == event => {
                 self.task = None;
                 self.said.push(tr("Nothing was changed.").to_owned());
                 return;
             }
-            Some(_) => (
-                UPDATE_EVENT,
-                match scope {
-                    EventScope::Household => {
-                        trf("Changed {what} {name}, in every plan.", &[("what", what), ("name", &name)])
-                    }
-                    EventScope::Scenario => {
-                        trf("Changed {what} {name}, in {plan}.", &[("what", what), ("name", &name), ("plan", &plan)])
-                    }
-                },
-            ),
+            Some(_) => (UPDATE_EVENT, said_changed(task.preset, scope, &name, &plan)),
         };
         let outcome = commit(shell, Some(&fresh), op, args(&request), &done);
         if self.took(outcome) {
@@ -784,6 +817,16 @@ impl EventsModel {
                 planning.debts.extend(loan.iter().map(|l| l.id.clone()));
             }
             effects.extend(made);
+        }
+        // A life-event tile's task saves only an event its tile offers: one that does just its one thing (#505 review).
+        if let Some(kind) = task.preset
+            && !matches!(effects.as_slice(), [one] if NewEffect::of(one) == kind)
+        {
+            let why = trf(
+                "{task} saves only an event that does just this one thing: change this one through Add or change an event.",
+                &[("task", task_title(Some(kind)))],
+            );
+            return Err((EventField::Whole, why));
         }
         if task.held {
             return Err((

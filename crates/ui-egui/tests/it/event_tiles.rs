@@ -392,3 +392,143 @@ fn the_tiles_are_in_view_at_1920_by_1080_and_none_is_cut_on_the_right() -> Got<(
     }
     Ok(())
 }
+
+/// The names of the window's headings.
+fn headings(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Heading))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect()
+}
+
+/// Review fix (#520): a tile's task on an event it offers never turns that event into another kind. It asks nothing that
+/// changes what the effect does, its heading says what that is, and a period shows the end the event has.
+#[test]
+fn a_tile_s_task_on_its_event_asks_nothing_that_changes_its_kind_and_shows_its_end() -> Got<()> {
+    let (_dir, shell) = shell_with(&one_of_each())?;
+    let (mut window, _shell) = window_of(shell, [1280.0, 2400.0]);
+    for (preset, title, _, _) in TILES {
+        open_tile(&mut window, title);
+        let shown = headings(&window);
+        let what = retirecraft_ui::screens::events::new_effect_name(preset);
+        assert!(shown.iter().any(|h| h == what), "a new one's effect is headed with what it does: {shown:?}");
+        let name = match preset {
+            NewEffect::PaymentOut => "Wedding",
+            NewEffect::MoneyIn => "Legacy",
+            NewEffect::Spending => "School fees",
+            _ => "Part-time work",
+        };
+        let found = window.by_label(name).ok_or(format!("{name} is offered"))?;
+        window.click(&found).idle(4);
+        assert!(window.by_label("Save the changes").is_some(), "{title}'s task is on {name}");
+        let names = control_names(&window);
+        assert!(!names.iter().any(|n| n.starts_with("Money in or out")), "{title} can't change the kind: {names:?}");
+        if preset.yearly() {
+            let ends = field_value(&window, "Ends").unwrap_or_default();
+            assert!(ends.starts_with("After a number of months"), "{title} shows {name}'s end: {ends}");
+            let months = field_value(&window, "Ends: months").unwrap_or_default();
+            assert!(months.starts_with("24"), "{title}: its months, {months}");
+        }
+        tab_to(&mut window, "Cancel");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    }
+    Ok(())
+}
+
+/// Review fix (#520): the confirm of a tile's task refuses an event that would no longer be one its tile offers, and
+/// saves nothing.
+#[test]
+fn a_tile_s_confirm_refuses_an_event_turned_into_another_kind() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&one_of_each())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::Spending)));
+    model.apply(&mut shell, EventsIntent::ChooseEvent(Some(crate::events::shared("fees"))));
+    edit(&mut model, &mut shell, |d| {
+        if let Some(EffectSlot::Set(EffectData::Flow { direction, .. })) = d.effects.first_mut().map(|e| &mut e.effect)
+        {
+            *direction = StreamDirection::Income;
+        }
+    })?;
+    let generation = shell.generation();
+    let refused = confirm(&mut model, &mut shell);
+    assert!(refused.as_ref().is_err_and(|why| why.contains("just this one thing")), "{refused:?}");
+    assert_eq!(shell.generation(), generation, "nothing was saved");
+    Ok(())
+}
+
+/// Review fix (#520): a one-off payment's task asks no end, and keeps the end its event has.
+#[test]
+fn a_one_off_task_keeps_the_end_its_event_has() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&one_of_each())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::PaymentOut)));
+    model.apply(&mut shell, EventsIntent::ChooseEvent(Some(crate::events::shared("wedding"))));
+    edit(&mut model, &mut shell, |d| "Big wedding".clone_into(&mut d.name))?;
+    confirm(&mut model, &mut shell)?;
+    let stored = model.shared().iter().find(|e| e.id == "wedding").ok_or("the wedding is stored")?;
+    assert_eq!(stored.name, "Big wedding", "renamed");
+    assert_eq!(stored.end, Some(EventEndData::For { months: 24 }), "with its end kept");
+    Ok(())
+}
+
+/// Review fix (#520): "A new one" chosen after an event starts afresh with the tile's own effect.
+#[test]
+fn a_new_one_chosen_after_an_event_starts_with_the_tile_s_effect() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&one_of_each())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::Spending)));
+    model.apply(&mut shell, EventsIntent::ChooseEvent(Some(crate::events::shared("fees"))));
+    model.apply(&mut shell, EventsIntent::ChooseEvent(None));
+    let kinds: Vec<NewEffect> = draft(&model)?.effects.iter().map(|e| e.effect.kind()).collect();
+    assert_eq!(kinds, [NewEffect::Spending], "a new one starts with spending each year");
+    Ok(())
+}
+
+/// Review fix (#520): the Timeline's Open finds a tile's task typed and says which task is open.
+#[test]
+fn the_timeline_s_open_names_the_tile_s_task_it_keeps() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&one_of_each())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::MoneyIn)));
+    edit(&mut model, &mut shell, |d| "Windfall".clone_into(&mut d.name))?;
+    model.take_said();
+    assert!(model.open(&mut shell, "wedding"), "the open is taken");
+    let said = model.take_said();
+    let why = "Add a one-off payment in is still open with what was typed: save it or cancel it, then open the event.";
+    assert!(said.iter().any(|s| s == why), "{said:?}");
+    Ok(())
+}
+
+/// Review fix (#520): an event removed in a tile's task gives the focus back to that tile.
+#[test]
+fn removing_the_event_in_a_tile_s_task_gives_the_focus_back_to_that_tile() -> Got<()> {
+    let (_dir, shell) = shell_with(&one_of_each())?;
+    let (mut window, _shell) = window_of(shell, [1280.0, 2400.0]);
+    let (_, title, heading, _) = TILES[2];
+    open_tile(&mut window, title);
+    for label in ["School fees", "Remove the event…", "Remove"] {
+        let found = window.by_label(label).ok_or(format!("{label} is on the screen"))?;
+        window.click(&found).idle(4);
+    }
+    assert!(window.by_label(heading).is_none(), "the removal closes the task");
+    assert!(focused_name(&window).starts_with(title), "the focus goes to {title}: {}", focused_name(&window));
+    Ok(())
+}
+
+/// Review fix (#520): a tile needs attention only for an event it offers.
+#[test]
+fn a_tile_needs_attention_only_for_its_own_events() -> Got<()> {
+    let mut household = crate::events::anchored(false)?;
+    // "Move abroad", dated from the trip the plan switches off, is a payment out; "Fees" is spending, dated on its own.
+    *household.pointer_mut("/events/1/effects").ok_or("the move")? = json!([lump("Expense", 5_000.0)]);
+    let fees = event_of("fees", "Fees", json!([flow("Expense", 2_000.0)]));
+    household.pointer_mut("/events").and_then(Value::as_array_mut).ok_or("the events")?.push(fees);
+    let (_dir, mut shell) = crate::events::opened(household)?;
+    let model = model_of(&mut shell);
+    let out = model.event_tile_status(Some(NewEffect::PaymentOut));
+    assert!(matches!(&out, TileStatus::Attention(why) if why.contains("Move abroad")), "{out:?}");
+    let spending = model.event_tile_status(Some(NewEffect::Spending));
+    assert_eq!(spending, TileStatus::Count("1 period of extra spending".to_owned()), "not the move's attention");
+    Ok(())
+}
