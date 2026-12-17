@@ -215,8 +215,16 @@ impl EventTask {
 /// The presets of the Events hub's tiles, in the order they are offered (#499): the life-event tiles, each opening the
 /// task with its one effect already chosen, then the generic task, `None`. A life-event tile is added by giving its
 /// preset a place here and its words in [`task_title`] and the functions after it.
-pub const TILE_PRESETS: [Option<NewEffect>; 5] =
-    [Some(NewEffect::PaymentOut), Some(NewEffect::MoneyIn), Some(NewEffect::Spending), Some(NewEffect::Income), None];
+pub const TILE_PRESETS: [Option<NewEffect>; 8] = [
+    Some(NewEffect::PaymentOut),
+    Some(NewEffect::MoneyIn),
+    Some(NewEffect::Spending),
+    Some(NewEffect::Income),
+    Some(NewEffect::BuyProperty),
+    Some(NewEffect::SellProperty),
+    Some(NewEffect::Overpay),
+    None,
+];
 
 /// The title of the tile that opens the task with `preset`, verb first; also its button's name.
 pub fn task_title(preset: Option<NewEffect>) -> &'static str {
@@ -225,6 +233,9 @@ pub fn task_title(preset: Option<NewEffect>) -> &'static str {
         Some(NewEffect::MoneyIn) => tr("Add a one-off payment in"),
         Some(NewEffect::Spending) => tr("Add a period of extra spending"),
         Some(NewEffect::Income) => tr("Add a period of extra income"),
+        Some(NewEffect::BuyProperty) => tr("Buy a property"),
+        Some(NewEffect::SellProperty) => tr("Sell a property"),
+        Some(NewEffect::Overpay) => tr("Pay off a debt early"),
         _ => tr("Add or change an event"),
     }
 }
@@ -244,6 +255,15 @@ pub fn task_description(preset: Option<NewEffect>) -> &'static str {
         Some(NewEffect::Income) => {
             tr("Adds or changes income each year from a start to an end, such as part-time work or a rental.")
         }
+        Some(NewEffect::BuyProperty) => tr(
+            "Adds or changes the purchase of a property on one date, with a loan or without, such as a smaller home.",
+        ),
+        Some(NewEffect::SellProperty) => {
+            tr("Adds or changes the sale of all or part of a property on one date, the proceeds going to an account.")
+        }
+        Some(NewEffect::Overpay) => {
+            tr("Adds or changes a payment on one date that clears a debt, or pays part of it off, ahead of its plan.")
+        }
         _ => tr("Adds an event, or changes or removes one: when it happens and what it does."),
     }
 }
@@ -255,6 +275,9 @@ pub fn task_heading(preset: Option<NewEffect>) -> &'static str {
         Some(NewEffect::MoneyIn) => tr("Events: add a one-off payment in"),
         Some(NewEffect::Spending) => tr("Events: add a period of extra spending"),
         Some(NewEffect::Income) => tr("Events: add a period of extra income"),
+        Some(NewEffect::BuyProperty) => tr("Events: buy a property"),
+        Some(NewEffect::SellProperty) => tr("Events: sell a property"),
+        Some(NewEffect::Overpay) => tr("Events: pay off a debt early"),
         _ => tr("Events: add or change an event"),
     }
 }
@@ -266,6 +289,9 @@ pub fn task_add(preset: Option<NewEffect>) -> &'static str {
         Some(NewEffect::MoneyIn) => tr("Add the one-off payment in"),
         Some(NewEffect::Spending) => tr("Add the period of extra spending"),
         Some(NewEffect::Income) => tr("Add the period of extra income"),
+        Some(NewEffect::BuyProperty) => tr("Add the property purchase"),
+        Some(NewEffect::SellProperty) => tr("Add the property sale"),
+        Some(NewEffect::Overpay) => tr("Add the early repayment"),
         _ => tr("Add the event"),
     }
 }
@@ -297,6 +323,24 @@ fn said_added(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: &s
         }
         (Some(NewEffect::Income), EventScope::Scenario) => {
             trf("Added the period of extra income {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::BuyProperty), EventScope::Household) => {
+            trf("Added the property purchase {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::BuyProperty), EventScope::Scenario) => {
+            trf("Added the property purchase {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::SellProperty), EventScope::Household) => {
+            trf("Added the property sale {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::SellProperty), EventScope::Scenario) => {
+            trf("Added the property sale {name}, in {plan} only.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Overpay), EventScope::Household) => {
+            trf("Added the early repayment {name}, shared by every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Overpay), EventScope::Scenario) => {
+            trf("Added the early repayment {name}, in {plan} only.", &[("name", name), ("plan", plan)])
         }
         (_, EventScope::Household) => trf("Added the event {name}, shared by every plan.", &[("name", name)]),
         (_, EventScope::Scenario) => trf("Added the event {name}, in {plan} only.", &[("name", name), ("plan", plan)]),
@@ -331,6 +375,24 @@ fn said_changed(preset: Option<NewEffect>, scope: EventScope, name: &str, plan: 
         (Some(NewEffect::Income), EventScope::Scenario) => {
             trf("Changed the period of extra income {name}, in {plan}.", &[("name", name), ("plan", plan)])
         }
+        (Some(NewEffect::BuyProperty), EventScope::Household) => {
+            trf("Changed the property purchase {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::BuyProperty), EventScope::Scenario) => {
+            trf("Changed the property purchase {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::SellProperty), EventScope::Household) => {
+            trf("Changed the property sale {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::SellProperty), EventScope::Scenario) => {
+            trf("Changed the property sale {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
+        (Some(NewEffect::Overpay), EventScope::Household) => {
+            trf("Changed the early repayment {name}, in every plan.", &[("name", name)])
+        }
+        (Some(NewEffect::Overpay), EventScope::Scenario) => {
+            trf("Changed the early repayment {name}, in {plan}.", &[("name", name), ("plan", plan)])
+        }
         (_, EventScope::Household) => trf("Changed the event {name}, in every plan.", &[("name", name)]),
         (_, EventScope::Scenario) => trf("Changed the event {name}, in {plan}.", &[("name", name), ("plan", plan)]),
     }
@@ -343,6 +405,9 @@ fn tile_count(preset: Option<NewEffect>, n: u64) -> String {
         Some(NewEffect::MoneyIn) => trn(n, "{n} one-off payment in", "{n} one-off payments in"),
         Some(NewEffect::Spending) => trn(n, "{n} period of extra spending", "{n} periods of extra spending"),
         Some(NewEffect::Income) => trn(n, "{n} period of extra income", "{n} periods of extra income"),
+        Some(NewEffect::BuyProperty) => trn(n, "{n} property purchase", "{n} property purchases"),
+        Some(NewEffect::SellProperty) => trn(n, "{n} property sale", "{n} property sales"),
+        Some(NewEffect::Overpay) => trn(n, "{n} early repayment", "{n} early repayments"),
         _ => trn(n, "{n} event", "{n} events"),
     }
 }
@@ -374,6 +439,12 @@ fn kind_words(row: &EventRow) -> &'static str {
         (EventScope::Household, true, true) => tr("shared by every plan, changed in this plan"),
         (EventScope::Household, true, false) => tr("shared by every plan"),
     }
+}
+
+/// `items`, each an id and a name, with two of one name told apart by their place among them: "(2)" and so on.
+fn told_apart_all(items: &[(String, String)]) -> Vec<(String, String)> {
+    let named: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
+    items.iter().map(|(id, _)| (id.clone(), told_apart(&named, id))).collect()
 }
 
 /// A count as the plural rules take it.
@@ -550,6 +621,14 @@ impl EventsModel {
     /// first question names it, and matched to those offered by its key, so two of one name are never taken for each
     /// other.
     pub fn event_tile_status(&self, preset: Option<NewEffect>) -> TileStatus {
+        // A sale needs a property to sell, and an early repayment a debt to pay: the tile is still offered, and its task
+        // says where to add one (#506).
+        if preset == Some(NewEffect::SellProperty) && self.properties_offered().is_empty() {
+            return TileStatus::Needs(tr("Needs a property first").to_owned());
+        }
+        if preset == Some(NewEffect::Overpay) && self.debts_offered().is_empty() {
+            return TileStatus::Needs(tr("Needs a debt first").to_owned());
+        }
         let offered: Vec<EventKey> = self.offered_rows(preset).map(EventKey::of).collect();
         let names = self.names();
         let stray: Vec<(String, String)> = self
@@ -574,6 +653,49 @@ impl EventsModel {
                 "{n} events are dated from events switched off in this plan",
             )),
         }
+    }
+
+    /// The properties a sale can sell: the household's own, then those the events this plan runs buy, each by its id and
+    /// its name. Two
+    /// of one name are told apart by their place among them, "(2)" and so on, as the Home and debts hub tells them.
+    pub fn properties_offered(&self) -> Vec<(String, String)> {
+        let mut properties: Vec<(String, String)> = self
+            .reading
+            .as_ref()
+            .map(|r| r.household.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
+            .unwrap_or_default();
+        for effect in self.planned_effects() {
+            if let EffectData::BuyProperty { property, .. } = effect
+                && !properties.iter().any(|(id, _)| *id == property.id)
+            {
+                properties.push((property.id.clone(), property.name.clone()));
+            }
+        }
+        told_apart_all(&properties)
+    }
+
+    /// The debts an early repayment can pay: the household's own, then the loans the purchases this plan runs take out,
+    /// each by its id and its name, two of one name told apart as [`Self::properties_offered`] tells them.
+    pub fn debts_offered(&self) -> Vec<(String, String)> {
+        let mut debts: Vec<(String, String)> = self
+            .reading
+            .as_ref()
+            .map(|r| r.household.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect())
+            .unwrap_or_default();
+        for effect in self.planned_effects() {
+            if let EffectData::BuyProperty { loan: Some(loan), .. } = effect
+                && !debts.iter().any(|(id, _)| *id == loan.id)
+            {
+                debts.push((loan.id.clone(), loan.name.clone()));
+            }
+        }
+        told_apart_all(&debts)
+    }
+
+    /// The effects of the events this plan runs, as it has them: a shared event it switches off plans nothing here, so
+    /// what it buys is neither sold nor paid off in it (#523 review).
+    fn planned_effects(&self) -> impl Iterator<Item = &EffectData> {
+        self.rows.iter().filter(|r| r.enabled).flat_map(|r| &r.event.effects)
     }
 
     /// The task on event `which`, or on a new one, with `preset`, belonging to `place`.
