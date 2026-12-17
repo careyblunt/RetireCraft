@@ -12,11 +12,11 @@
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, people_names, read_household, stamp};
 use super::common::{scenario_names, warning_text};
 use super::data::{
-    EventsResult, ListEvents, OfScenario, PersonRow, RemovalPreview, RemoveStream, ScenarioItem, SpendingClass,
-    SpendingRuleItem, StreamDirection, StreamItem, TimelineResult, args,
+    EventsResult, ListEvents, PersonRow, RemovalPreview, RemoveStream, ScenarioItem, SpendingClass, SpendingRuleItem,
+    StreamDirection, StreamItem, args,
 };
 use super::expense_task::{ExpenseDraft, ExpenseTask};
-use super::income::{EventDates, event_dates};
+use super::expenses_hub::{EventSpending, event_spending};
 use super::rule_task::{RuleDraft, RuleTask};
 use super::search_task::{SearchIntent, SearchTask};
 use super::task::TaskPlace;
@@ -25,7 +25,6 @@ use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::events::LIST_EVENTS;
-use retirecraft_ops::queries::LIST_TIMELINE;
 use retirecraft_ops::scenarios::REMOVE_STREAM;
 use std::collections::BTreeMap;
 
@@ -79,10 +78,11 @@ pub struct SpendingModel {
     pub(super) place: TaskPlace,
     pub(super) reading: Option<Reading>,
     error: Option<String>,
-    /// The current plan's timeline, or why it could not be worked out: when each expense runs (#508).
-    pub(super) timeline: Option<Result<TimelineResult, String>>,
-    /// The dates of the events on in the current plan, as stored: what an expense's date can follow.
-    pub(super) event_dates: EventDates,
+    /// The class of the spending each event on in the current plan adds, and each event's name: what the Expenses hub's
+    /// chart sorts and names an event's spending by (#508).
+    pub(super) event_spending: EventSpending,
+    /// Why the events could not be listed, if they could not.
+    pub(super) events_error: Option<String>,
     /// The "Add or change an expense" task, while it is open ([`super::expense_task`]).
     pub(super) task: Option<ExpenseTask>,
     /// The "Change the sustainable spending search" task, while it is open ([`super::search_task`]).
@@ -130,7 +130,7 @@ impl SpendingModel {
         self.revision += 1;
         match read_household(shell) {
             Ok(reading) => {
-                self.read_timeline(&reading, shell.scenario());
+                self.read_events(&reading, shell.scenario());
                 self.reading = Some(reading);
                 // The expense chosen in the task, changed or removed elsewhere, as by Undo: the task closes rather than
                 // undo that change. A change to another expense leaves it open.
@@ -155,27 +155,22 @@ impl SpendingModel {
         }
     }
 
-    /// Reads the plan's timeline and its events' dates, which date the expenses on the Expenses hub's chart, as Income
-    /// reads them for its timeline (#508). The events' dates only name what the timeline leaves out, so a failure to
-    /// list them leaves those dates unknown rather than the chart unread.
-    fn read_timeline(&mut self, reading: &Reading, scenario: Option<&str>) {
+    /// Lists the events on in the current plan, for the class of the spending each adds, which the Expenses hub's chart
+    /// sorts it by (#508).
+    fn read_events(&mut self, reading: &Reading, scenario: Option<&str>) {
         let household = reading.household.id.as_str();
-        self.timeline = scenario.map(|scenario| {
-            let request = OfScenario { household, scenario };
-            retirecraft_ops::call(&reading.session, LIST_TIMELINE, args(&request))
-                .and_then(read::<TimelineResult>)
-                .map_err(|error| {
-                    trf(
-                        "The timeline could not be worked out: {message} ({code})",
-                        &[("message", &tr_text(&error.to_string())), ("code", error.code())],
-                    )
-                })
-        });
         let listed = retirecraft_ops::call(&reading.session, LIST_EVENTS, args(&ListEvents { household, scenario }))
-            .and_then(read::<EventsResult>)
-            .map(|listed| listed.events)
-            .unwrap_or_default();
-        self.event_dates = event_dates(&listed);
+            .and_then(read::<EventsResult>);
+        (self.event_spending, self.events_error) = match listed {
+            Ok(listed) => (event_spending(&listed.events), None),
+            Err(error) => (
+                EventSpending::default(),
+                Some(trf(
+                    "The plan's events could not be listed, so the spending they add is not sorted by kind: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                )),
+            ),
+        };
     }
 
     /// What was read, if it was.

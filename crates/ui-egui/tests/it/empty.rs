@@ -211,11 +211,9 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
         View::Overview | View::Uncertainty | View::CashFlow | View::TaxYear => (&[NEEDS], means),
         View::Withdrawals => (&[NEEDS, "No conversions: no money is moved between accounts."], means),
         // Spending's own need is added on Expenses, in the expense task its tile opens, which says there is nothing yet;
-        // the hub's chart, which replaced the lines that there is no spending of either kind, that there is nothing to
-        // chart (#501, #508).
-        View::Expenses => {
-            (&["Nothing is recorded yet, so there is nothing to chart.", "Nothing yet"], &["Add or change an expense"])
-        }
+        // the hub's chart, the projection's spending, says in its place what the plan still needs, linking to the rest
+        // (#501, #508).
+        View::Expenses => (&[NEEDS, "Nothing yet"], &["Add or change an expense", "Add an account", "Add income"]),
         // The Spending rule tab says what the plan still needs, with a link to add spending on Expenses (#508).
         View::SpendingRule => (
             &[NEEDS, "No rule set"],
@@ -302,6 +300,19 @@ fn every_view_of_a_new_household_says_what_is_missing_and_offers_to_add_it_and_d
 /// Whether the window shows a name that starts with `text`.
 fn says(window: &Fixture, text: &'static str) -> bool {
     names(window).iter().any(|name| name.starts_with(tr(text)))
+}
+
+#[test]
+fn expenses_says_what_the_plan_needs_in_place_of_its_chart_on_a_new_household() {
+    // Nothing can be projected, so the chart is replaced, not drawn empty under a notice that it is worked out without
+    // what is missing (#508).
+    let (_dir, window, _shell) = shown(View::Expenses).expect("the empty household in a data folder");
+    let said = names(&window);
+    let replaced = |name: &String| name.contains(tr("so none are shown until it has these"));
+    assert!(said.iter().any(replaced), "the needs replace the chart: {said:?}");
+    let without = |name: &String| name.contains(tr("The results below are worked out without it."));
+    assert!(!said.iter().any(without), "no chart is drawn under them: {said:?}");
+    assert!(!says(&window, "Nothing is recorded yet"), "nor an empty chart: {said:?}");
 }
 
 #[test]
@@ -437,7 +448,9 @@ fn compared(edit: impl FnOnce(&mut ShellModel)) -> std::io::Result<(tempfile::Te
 fn a_new_household_with_inflation_not_entered_says_what_the_plan_needs_not_that_it_cannot_run() {
     // What the plan needs comes first: with nothing to project, no run is started, so none is refused.
     let refused = ["can't run until", "can't be run until"];
-    for view in [View::Overview, View::Uncertainty, View::CashFlow, View::Withdrawals, View::SpendingRule] {
+    for view in
+        [View::Overview, View::Uncertainty, View::CashFlow, View::Withdrawals, View::Expenses, View::SpendingRule]
+    {
         let (_dir, mut model) = empty_household_with(Value::Null).expect("the empty household in a data folder");
         model.apply(Intent::Show(view));
         let shell = Rc::new(RefCell::new(Shell::new(model)));

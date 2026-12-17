@@ -346,7 +346,7 @@ pub struct IncomeModel {
     /// The shared events the current scenario switches off, by id and name: a date already set to one is still named.
     off_events: Vec<(String, String)>,
     /// Each event's start and end as stored, by id, to undo the timeline's cut of its span to the plan.
-    event_dates: EventDates,
+    event_dates: BTreeMap<String, (Boundary, Option<EventEndData>)>,
     timeline: Option<Result<TimelineResult, String>>,
     error: Option<String>,
     /// The "Add or change an income" task, while it is open.
@@ -371,96 +371,13 @@ fn time(month: Month) -> f64 {
 const MONTH: f64 = 1.0 / 12.0;
 
 /// `month` as a whole number of months, to compare months as the projection does: exactly, not on the drawn axis.
-pub(super) fn month_index(month: Month) -> i32 {
+fn month_index(month: Month) -> i32 {
     month.year.saturating_mul(12).saturating_add(i32::try_from(month.month).unwrap_or(1)).saturating_sub(1)
 }
 
 /// The position on the timeline's axis, in years, of a month given by [`month_index`].
 fn index_time(index: i32) -> f64 {
     f64::from(index.div_euclid(12)) + f64::from(index.rem_euclid(12)) / 12.0
-}
-
-/// Each event's start and end as stored, by id: what undoes the timeline's cut of an event's span to the plan.
-pub(super) type EventDates = BTreeMap<String, (Boundary, Option<EventEndData>)>;
-
-/// Where `boundary` falls in `timeline`, as the projection takes it: its month, as [`month_index`] gives it, and the
-/// month to name it by when the timeline gives one (a death's own month, for what ends the month after it). `None` when
-/// the timeline doesn't place it. `people` give the births an age is counted from, and `events` each event's dates as
-/// stored. Income's timeline and the Expenses chart (#508) date their items with it.
-pub(super) fn boundary_month(
-    timeline: &TimelineResult,
-    people: &[PersonRow],
-    events: &EventDates,
-    boundary: &Boundary,
-) -> Option<(i32, Option<Month>)> {
-    let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
-    let at = |month: Month| (month_index(month), Some(month));
-    match boundary {
-        Boundary::PlanStart => Some(at(timeline.start)),
-        Boundary::PlanEnd => Some(at(timeline.end)),
-        Boundary::Date(month) => Some((month_index(*month), None)),
-        Boundary::AtRetirement(who) => entry(&TimelineItem::Retirement(who.clone())).map(at),
-        // The death is in the month the timeline gives; what ends at it ends the month after.
-        Boundary::AtDeath(who) => {
-            entry(&TimelineItem::Death(who.clone())).map(|m| (month_index(m).saturating_add(1), Some(m)))
-        }
-        Boundary::AtAge(Who::Person(who), age) => {
-            let birth = people.iter().find(|p| &p.id == who)?.birth;
-            Some(at(Month { year: birth.year + i32::from(*age), month: birth.month }))
-        }
-        Boundary::AtAge(Who::Dependant(_), _) => None,
-        Boundary::BeforeDeath { who, months } => entry(&TimelineItem::Death(who.clone())).map(|m| {
-            let index = month_index(m).saturating_add(1).saturating_sub(i32::try_from(*months).unwrap_or(i32::MAX));
-            (index, None)
-        }),
-        Boundary::Milestone { who, code } => {
-            entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
-        }
-        Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
-        // An event with no end gives no month for its end, as in the projection.
-        Boundary::Event { id, edge, offset_months } => {
-            event_month(timeline, events, id, *edge).map(|month| (month.saturating_add(*offset_months), None))
-        }
-    }
-}
-
-/// The month event `id`'s `edge` falls in, as the projection takes it, as [`month_index`] gives it. The timeline cuts an
-/// event's span to the plan, and leaves out one wholly before or after it, so a start at the plan's start, an end at its
-/// end, or an event left out may be cut: the month is then taken from the event's stored dates, and is unknown when they
-/// are not fixed dates.
-fn event_month(timeline: &TimelineResult, events: &EventDates, id: &str, edge: EventEdge) -> Option<i32> {
-    let span = timeline.events.get(id);
-    let (start, end) = events.get(id).map_or((None, None), |(start, end)| (Some(start), end.as_ref()));
-    let stored_start = match start {
-        Some(Boundary::Date(month)) => Some(month_index(*month)),
-        _ => None,
-    };
-    let stored_end = || match end? {
-        EventEndData::Until(Boundary::Date(month)) => Some(month_index(*month)),
-        EventEndData::For { months } => stored_start?.checked_add(i32::try_from(*months).ok()?),
-        EventEndData::Until(_) => None,
-    };
-    match edge {
-        EventEdge::Start => match span.map(|s| month_index(s.start)) {
-            Some(index) if index != month_index(timeline.start) => Some(index),
-            _ => stored_start,
-        },
-        EventEdge::End => match span.and_then(|s| s.end).map(month_index) {
-            Some(index) if index != month_index(timeline.end) => Some(index),
-            _ => stored_end(),
-        },
-    }
-}
-
-/// The dates of the events on in a scenario, from `list_events`' rows: a shared event the scenario switches off is left
-/// out of its plan, so nothing can be dated from it there (#313); were an id twice among those on, the first is kept,
-/// as the core keeps it.
-pub(super) fn event_dates(rows: &[super::data::EventRow]) -> EventDates {
-    let mut dates = EventDates::new();
-    for row in rows.iter().filter(|row| row.enabled) {
-        dates.entry(row.event.id.clone()).or_insert_with(|| (row.event.start.clone(), row.event.end.clone()));
-    }
-    dates
 }
 
 /// Where a boundary falls: its month, its place on the axis, and its month in words when the timeline gives one.
@@ -646,6 +563,34 @@ impl IncomeModel {
     /// The events of the current scenario that have no end, by id: nothing can be dated from their end.
     pub fn open_events(&self) -> Vec<String> {
         self.event_dates.iter().filter(|(_, (_, end))| end.is_none()).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The month event `id`'s `edge` falls in, as the projection takes it, as [`month_index`] gives it. The timeline
+    /// cuts an event's span to the plan, and leaves out one wholly before or after it, so a start at the plan's start,
+    /// an end at its end, or an event left out may be cut: the month is then taken from the event's stored dates, and
+    /// is unknown when they are not fixed dates.
+    fn event_month(&self, timeline: &TimelineResult, id: &str, edge: EventEdge) -> Option<i32> {
+        let span = timeline.events.get(id);
+        let (start, end) = self.event_dates.get(id).map_or((None, None), |(start, end)| (Some(start), end.as_ref()));
+        let stored_start = match start {
+            Some(Boundary::Date(month)) => Some(month_index(*month)),
+            _ => None,
+        };
+        let stored_end = || match end? {
+            EventEndData::Until(Boundary::Date(month)) => Some(month_index(*month)),
+            EventEndData::For { months } => stored_start?.checked_add(i32::try_from(*months).ok()?),
+            EventEndData::Until(_) => None,
+        };
+        match edge {
+            EventEdge::Start => match span.map(|s| month_index(s.start)) {
+                Some(index) if index != month_index(timeline.start) => Some(index),
+                _ => stored_start,
+            },
+            EventEdge::End => match span.and_then(|s| s.end).map(month_index) {
+                Some(index) if index != month_index(timeline.end) => Some(index),
+                _ => stored_end(),
+            },
+        }
     }
 
     /// The names a date in the plan is written with: people and dependants, debts, events and the pack's milestones.
@@ -917,14 +862,42 @@ impl IncomeModel {
     /// timeline gives one.
     fn anchor(&self, boundary: &Boundary) -> Option<Anchor> {
         let Some(Ok(timeline)) = &self.timeline else { return None };
-        let (index, month) = boundary_month(timeline, self.people(), &self.event_dates, boundary)?;
         let words = boundary_words(boundary, &self.point_names());
-        Some(match month {
-            Some(month) => {
-                Anchor::new(index, trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]))
+        let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
+        let at = |month: Month| {
+            Anchor::new(month_index(month), trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]))
+        };
+        let near = |index: i32| Anchor::new(index, words.clone());
+        match boundary {
+            Boundary::PlanStart => Some(at(timeline.start)),
+            Boundary::PlanEnd => Some(at(timeline.end)),
+            Boundary::Date(month) => Some(Anchor::new(month_index(*month), words)),
+            Boundary::AtRetirement(who) => entry(&TimelineItem::Retirement(who.clone())).map(at),
+            // The death is in the month the timeline gives; what ends at it ends the month after.
+            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                Anchor::new(
+                    month_index(m).saturating_add(1),
+                    trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+                )
+            }),
+            Boundary::AtAge(Who::Person(who), age) => {
+                let birth = self.people().iter().find(|p| &p.id == who)?.birth;
+                let month = Month { year: birth.year + i32::from(*age), month: birth.month };
+                Some(at(month))
             }
-            None => Anchor::new(index, words),
-        })
+            Boundary::AtAge(Who::Dependant(_), _) => None,
+            Boundary::BeforeDeath { who, months } => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                near(month_index(m).saturating_add(1).saturating_sub(i32::try_from(*months).unwrap_or(i32::MAX)))
+            }),
+            Boundary::Milestone { who, code } => {
+                entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
+            }
+            Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
+            // An event with no end gives no month for its end, as in the projection.
+            Boundary::Event { id, edge, offset_months } => {
+                self.event_month(timeline, id, *edge).map(|month| near(month.saturating_add(*offset_months)))
+            }
+        }
     }
 
     /// When each person retires and dies, each entitlement starts and stops paying, each income stream starts and

@@ -1,99 +1,129 @@
-//! What the Expenses hub's chart shows (docs/07 §11.2 "Spending", docs/ui-style-guide.md §2, #508): the plan's yearly
-//! spending, essential and discretionary, piled a bar a calendar year. Plain Rust: no egui.
+//! What the Expenses hub's chart shows (docs/07 §11.2 "Spending", docs/ui-style-guide.md §2, #508): the plan's spending
+//! in each tax year, essential and discretionary, piled a bar a tax year, as the projection works it out. Plain Rust: no
+//! egui.
 //!
-//! Each expense counts at its yearly amount as entered, in the money of the plan's start, for the months it runs within
-//! the plan, so the plan's first and last years count only their months within it. When it runs is read from the
-//! plan's timeline (`list_timeline`), as Income's timeline dates its incomes ([`super::income::boundary_month`]). Nothing
-//! is worked out that the plan doesn't say: how an expense grows other than with prices, and events that change
-//! spending, are the projection's, and the chart's notes say so rather than guess them (AGENTS.md rule 15).
+//! The figures are the single path's own: `explain_year`'s `spending.by_stream` of each tax year, read by the shell's
+//! Cash flow run ([`super::cash_flow::CashFlowRun`]), which the Cash flow and Withdrawals screens read too, so nothing
+//! runs twice. So they are what the projection spends, with each expense's growth, the events that add or scale
+//! spending, the step-down in household spending after the first death, and a spending rule's cuts on the single path.
+//! Nothing here works out spending of its own (AGENTS.md rule 15).
+//!
+//! Each line is sorted by the expense it comes from: a household expense by its own class, a survivor's continuation of
+//! one (`survivor-<id>`) by that expense's, and an event's spending (`<event>.<n>`, its effect's place) by its effect's.
+//! The lines of the year's spending that are no expense of either kind, a debt's payments and an event's one-time costs,
+//! are left off the chart, and the chart's notes name each ([`SpendingByYear::left_out`]).
 
-use super::data::{Growth, SpendingClass, StreamItem, TimelineResult};
-use super::income::{boundary_month, month_index};
+use super::cash_flow::Landed;
+use super::data::{EffectData, EventRow, SpendingClass, StreamDirection};
 use super::spending::SpendingModel;
+use crate::format::basis;
 use crate::i18n::{tr, trf};
+use std::collections::BTreeMap;
 
-/// The plan's yearly spending, as the Expenses hub charts it.
+/// What the Expenses hub's chart needs of a plan's events, as `list_events` lists them.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct YearlySpending {
-    /// Each calendar year the plan runs in, in words.
-    pub years: Vec<String>,
-    /// The essential spending in each year.
+pub struct EventSpending {
+    /// The class of the spending each event on in the plan adds, by the id the projection gives its line: `<event>.<n>`,
+    /// `n` its effect's place in the event.
+    pub classes: BTreeMap<String, SpendingClass>,
+    /// Each event's name, by its id: the id a line of its one-time costs has.
+    pub names: BTreeMap<String, String>,
+}
+
+/// The prefix of the id of a survivor's continuation of a stream, before the stream's own id.
+const SURVIVOR: &str = "survivor-";
+
+/// What the chart needs of `rows`, the events of a plan as `list_events` lists them: of those on in it, the class of
+/// each `Flow` effect that spends, and each one's name. An event the plan switches off adds nothing.
+pub fn event_spending(rows: &[EventRow]) -> EventSpending {
+    let mut out = EventSpending::default();
+    for row in rows.iter().filter(|row| row.enabled) {
+        out.names.entry(row.event.id.clone()).or_insert_with(|| row.event.name.clone());
+        for (at, effect) in row.event.effects.iter().enumerate() {
+            if let EffectData::Flow { direction: StreamDirection::Expense, class, .. } = effect {
+                out.classes.entry(format!("{}.{at}", row.event.id)).or_insert(*class);
+            }
+        }
+    }
+    out
+}
+
+/// The plan's spending in each tax year, as the Expenses hub charts it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpendingByYear {
+    /// Each tax year of the single path, by the pack's label, as Cash flow labels it.
+    pub labels: Vec<String>,
+    /// The essential spending in each tax year.
     pub essential: Vec<f64>,
-    /// The discretionary spending in each year.
+    /// The discretionary spending in each tax year, after any cut a spending rule made.
     pub discretionary: Vec<f64>,
-    /// Each expense with no month within the plan, in words with why: it is left off the chart.
-    pub undated: Vec<String>,
-    /// Each expense charted at its amount as entered though it grows other than with prices, in words.
-    pub as_entered: Vec<String>,
+    /// The year's spending that is no expense of either kind, by its name, each once: a debt's payments and an event's
+    /// one-time costs. Left off the chart, and named in its notes.
+    pub left_out: Vec<String>,
+    /// Whether the amounts are in today's money, rather than in the money of each year.
+    pub real: bool,
 }
 
 impl SpendingModel {
-    /// The current plan's timeline, or why it could not be worked out; `None` with no plan.
-    pub fn timeline(&self) -> Option<&Result<TimelineResult, String>> {
-        self.timeline.as_ref()
+    /// The class of the spending line `id` of a tax year: its expense's, its expense's for a survivor's continuation,
+    /// its effect's for an event's spending; `None` for a line that is no expense of either kind.
+    pub fn class_of(&self, id: &str) -> Option<SpendingClass> {
+        let mut id = id;
+        while let Some(of) = id.strip_prefix(SURVIVOR) {
+            id = of;
+        }
+        let own = self.expenses().into_iter().find(|s| s.id == id).map(|s| s.class);
+        own.or_else(|| self.event_spending.classes.get(id).copied())
     }
 
-    /// Where the timeline places `stream`: the months it runs, `[start, end)` as [`month_index`] gives them, cut to the
-    /// plan; or, in words, why it runs no month within the plan.
-    fn months_within(&self, timeline: &TimelineResult, stream: &StreamItem, name: &str) -> Result<(i32, i32), String> {
-        let place = |boundary| boundary_month(timeline, self.people(), &self.event_dates, boundary).map(|(at, _)| at);
-        let undated = || trf("{item}: no date within the plan", &[("item", name)]);
-        let (Some(start), Some(end)) = (place(&stream.start), place(&stream.end)) else { return Err(undated()) };
-        // One that ends before it starts costs nothing, as Income says of an income that pays nothing.
-        if end < start {
-            return Err(trf("{item}: ends before it starts, so it costs nothing", &[("item", name)]));
+    /// A line of a tax year's spending that is no expense, in words: a debt's payments, an event's one-time costs, by
+    /// the name the household gives them; any other by the name the projection gives it.
+    fn left_out_name(&self, id: &str, name: &str) -> String {
+        let debts = self.reading().map(|r| r.household.liabilities.as_slice()).unwrap_or_default();
+        if let Some(debt) = debts.iter().find(|d| d.id == id) {
+            trf("{debt} (debt payments)", &[("debt", &debt.name)])
+        } else if let Some(event) = self.event_spending.names.get(id) {
+            trf("{event} (one-time costs)", &[("event", event)])
+        } else {
+            name.to_owned()
         }
-        let (start, end) = (start.max(month_index(timeline.start)), end.min(month_index(timeline.end)));
-        if start < end { Ok((start, end)) } else { Err(undated()) }
     }
 
-    /// The plan's yearly spending, essential and discretionary, by calendar year, read from its expenses and its
-    /// timeline; empty, with no year, when the plan has no expense or its timeline could not be worked out.
-    pub fn yearly_spending(&self) -> YearlySpending {
-        let mut out = YearlySpending::default();
-        let Some(Ok(timeline)) = &self.timeline else { return out };
-        let expenses = self.expenses();
-        if expenses.is_empty() {
-            return out;
-        }
-        let first_year = timeline.start.year;
-        // The plan runs to the month before its end.
-        let last_year = (month_index(timeline.end) - 1).div_euclid(12).max(first_year);
-        let years = usize::try_from(last_year - first_year + 1).unwrap_or(0);
-        out.years = (first_year..=last_year).map(|year| year.to_string()).collect();
-        out.essential = vec![0.0; years];
-        out.discretionary = vec![0.0; years];
-        for stream in &expenses {
-            let name = self.expense_item_name(&stream.id);
-            let (start, end) = match self.months_within(timeline, stream, &name) {
-                Ok(months) => months,
-                Err(why) => {
-                    out.undated.push(why);
-                    continue;
-                }
-            };
-            if !matches!(stream.growth, Growth::Inflation { floor: None, cap: None }) {
-                out.as_entered.push(name);
-            }
-            let row = match stream.class {
-                SpendingClass::Essential => &mut out.essential,
-                SpendingClass::Discretionary => &mut out.discretionary,
-            };
-            for (at, total) in row.iter_mut().enumerate() {
-                let year_start = first_year.saturating_add(i32::try_from(at).unwrap_or(i32::MAX)).saturating_mul(12);
-                let months = end.min(year_start.saturating_add(12)) - start.max(year_start);
-                if months > 0 {
-                    *total += stream.annual_amount * f64::from(months) / 12.0;
+    /// Why the plan's events could not be listed, if they could not: their spending is then left off the chart.
+    pub fn events_error(&self) -> Option<&str> {
+        self.events_error.as_deref()
+    }
+
+    /// The plan's spending in each tax year of `landed`, a Cash flow run, sorted by kind.
+    pub fn spending_by_year(&self, landed: &Landed) -> SpendingByYear {
+        let mut out = SpendingByYear { real: landed.output.real, ..SpendingByYear::default() };
+        for year in &landed.years {
+            let (mut essential, mut discretionary) = (0.0, 0.0);
+            for line in &year.spending.by_stream {
+                match self.class_of(&line.id) {
+                    Some(SpendingClass::Essential) => essential += line.amount,
+                    Some(SpendingClass::Discretionary) => discretionary += line.amount,
+                    None if line.amount != 0.0 => {
+                        let name = self.left_out_name(&line.id, &line.name);
+                        if !out.left_out.contains(&name) {
+                            out.left_out.push(name);
+                        }
+                    }
+                    None => {}
                 }
             }
+            out.labels.push(year.tax_year.label.clone());
+            out.essential.push(essential);
+            out.discretionary.push(discretionary);
         }
         out
     }
 }
 
-/// The heading of the Expenses hub's chart, naming the plan and the money its amounts are in (§11.7 C6).
-pub fn chart_heading(plan: &str) -> String {
-    trf("Yearly spending in {plan}, in the money of the plan's start", &[("plan", plan)])
+/// The heading of the Expenses hub's chart, naming the plan and the money its amounts are in, as Cash flow's does
+/// (§11.7 C6).
+pub fn chart_heading(plan: &str, real: bool) -> String {
+    trf("Spending by tax year in {plan}, {basis}", &[("plan", plan), ("basis", basis(real))])
 }
 
 /// The names of the chart's two series, essential then discretionary.

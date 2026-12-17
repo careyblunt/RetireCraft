@@ -484,7 +484,7 @@ impl Script {
 fn guardrail_steps() -> Vec<Step> {
     let typed = |field: &str, text: &str| Step::Type { field: field.to_owned(), text: text.to_owned() };
     vec![
-        Step::Press(tr("Rule").to_owned()),
+        Step::Press(tr("Which rule").to_owned()),
         Step::Key(Key::Down, Mods::default()),
         Step::Key(Key::Enter, Mods::default()),
         typed(tr("Cut when the portfolio falls below this share of the plan"), "80"),

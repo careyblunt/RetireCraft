@@ -13,7 +13,8 @@
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
-use super::common::{warning_context, warning_text};
+use super::cash_flow::CashFlowRun;
+use super::common::warning_context;
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{chart_heading, series_names};
@@ -39,6 +40,8 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
+use crate::sentences::{Raised, Said, said};
+use crate::shell::results::OpWarning;
 use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
@@ -196,18 +199,26 @@ impl SpendingScreen {
             self.seen = self.model.revision();
         }
         let ctx = ui.ctx().clone();
-        // Cuts and sustainable spending are measured against the plan's spending: with none, there is nothing to run, and
-        // the screen says what the plan still needs instead (#392).
         let needs = shell.needs();
         let settings = shell.spending_settings();
-        let run = if needs::no_spending(&needs) { None } else { shell.spending() };
-        if run.as_ref().is_some_and(|r| r.running()) {
+        // Each tab reads only its own run (#508). Expenses charts the single path's spending, which the shell's Cash flow
+        // run reads, as Cash flow and Withdrawals do: with nothing to project, or no expense to chart, nothing runs.
+        // Cuts and sustainable spending are measured against the plan's spending: with none, there is nothing to run,
+        // and the tab says what the plan still needs instead (#392).
+        let nothing_to_chart = self.model.expenses().is_empty() && self.model.event_spending.classes.is_empty();
+        let runs = if view == View::Expenses {
+            let run = if needs::blocks(&needs) || nothing_to_chart { None } else { shell.cash_flow() };
+            Runs::Expenses(run.map(|r| &*r))
+        } else {
+            let run = if needs::no_spending(&needs) { None } else { shell.spending() };
+            Runs::Rule(run.map(|r| &*r))
+        };
+        if runs.running() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
-        let run = run.map(|r| &*r);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, view, run, settings, &needs, &mut out);
+            self.page(ui, view, runs, settings, &needs, &mut out);
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -271,7 +282,11 @@ impl SpendingScreen {
             self.focus_back = Some(Back::Remove);
         }
         if drawn.run_again {
-            shell.rerun_spending();
+            if view == View::Expenses {
+                shell.apply(Intent::RerunCashFlow);
+            } else {
+                shell.rerun_spending();
+            }
         }
         if let Some(form) = drawn.go {
             shell.ask_form(form);
@@ -396,15 +411,11 @@ impl SpendingScreen {
         }
     }
 
-    fn page(
-        &mut self,
-        ui: &mut Ui,
-        view: View,
-        run: Option<&SpendingRun>,
-        settings: Settings,
-        needs: &[Need],
-        out: &mut Drawn,
-    ) {
+    fn page(&mut self, ui: &mut Ui, view: View, runs: Runs<'_>, settings: Settings, needs: &[Need], out: &mut Drawn) {
+        let run = match runs {
+            Runs::Rule(run) => run,
+            Runs::Expenses(_) => None,
+        };
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -443,8 +454,8 @@ impl SpendingScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
-        if expenses {
-            self.expenses_hub(ui, out);
+        if let Runs::Expenses(run) = runs {
+            self.expenses_hub(ui, run, needs, out);
             return;
         }
         // How far the run has gone, and a cancelled or failed run with the way to run again, at the top as on the Cash
@@ -492,10 +503,10 @@ impl SpendingScreen {
         }
     }
 
-    /// The Expenses hub (docs/ui-style-guide.md §2): its output, the chart of the plan's yearly spending, essential and
-    /// discretionary ([`super::expenses_hub`]), then its one tile, "Add or change an expense" (§3), and nothing else.
-    fn expenses_hub(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        self.expenses_chart(ui);
+    /// The Expenses hub (docs/ui-style-guide.md §2): its output, the chart of the plan's spending by tax year, essential
+    /// and discretionary ([`super::expenses_hub`]), then its one tile, "Add or change an expense" (§3), and nothing else.
+    fn expenses_hub(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, needs: &[Need], out: &mut Drawn) {
+        self.expenses_chart(ui, run, needs, out);
         let tile = TaskTile {
             icon: EXPENSE_ICON,
             title: tr("Add or change an expense").to_owned(),
@@ -505,31 +516,41 @@ impl SpendingScreen {
         opens_tiles(ui, TILES, &[(tile, Opens::Expense)], out);
     }
 
-    /// The chart of the plan's yearly spending, a bar a calendar year piling essential and discretionary spending, with
-    /// "Show as table" and its slider outside "About this chart", and its notes in that fold under it: the timeline's
-    /// warnings, the expenses with no date within the plan, which the line outside it counts, and what the chart leaves
-    /// to the projection. With no expense, the panel says there is nothing to chart: nothing is made up.
-    fn expenses_chart(&mut self, ui: &mut Ui) {
-        let model = &self.model;
-        let what_if = model.reading().is_some_and(|r| r.what_if.is_some());
-        let plan = trf("{plan} ({source})", &[("plan", &model.scenario_name()), ("source", source(what_if))]);
-        let heading = chart_heading(&plan);
-        let timeline = match model.timeline() {
-            None => return,
-            Some(Err(why)) => {
-                Panel::new(heading).show(ui, |ui| {
-                    Notice::new(Tone::Warn, why.clone()).show(ui);
-                });
+    /// The chart of the plan's spending by tax year, as the projection works it out on its single path, essential and
+    /// discretionary piled a bar a tax year, from the shell's Cash flow run `run`, with "Show as table" and its slider
+    /// outside "About this chart", and its notes in that fold under it, the line counting the run's warnings outside it.
+    /// What the plan still needs, when it can't be projected; how far the run has gone; a cancelled or failed run, with
+    /// the way to run again. With no expense, the panel says there is nothing to chart: nothing is made up.
+    fn expenses_chart(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, needs: &[Need], out: &mut Drawn) {
+        let landed = run.and_then(CashFlowRun::landed);
+        let what_if = match landed {
+            Some(landed) => landed.what_if.is_some(),
+            None => self.model.reading().is_some_and(|r| r.what_if.is_some()),
+        };
+        let plan = trf("{plan} ({source})", &[("plan", &self.model.scenario_name()), ("source", source(what_if))]);
+        let heading = match landed {
+            Some(landed) => chart_heading(&plan, landed.output.real),
+            None => trf("Spending by tax year in {plan}", &[("plan", &plan)]),
+        };
+        if needs::blocks(needs) {
+            Panel::new(heading).show(ui, |ui| out.go = needs::show(ui, needs, View::Expenses));
+            return;
+        }
+        if !needs.is_empty() {
+            out.go = needs::show(ui, needs, View::Expenses);
+        }
+        if let Some(run) = run {
+            if landed.is_none() {
+                Panel::new(heading).show(ui, |ui| out.run_again = expenses_status(ui, run));
                 return;
             }
-            Some(Ok(timeline)) => timeline,
-        };
-        let context = &self.warning_context;
-        let warnings: Vec<_> = timeline.warnings.iter().map(|w| warning_text(w, context)).collect();
+            out.run_again = expenses_status(ui, run);
+        }
+        let yearly = landed.map(|landed| self.model.spending_by_year(landed)).unwrap_or_default();
+        let warnings = run.map(|run| run_warnings(run, &self.warning_context)).unwrap_or_default();
         let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
-        let yearly = model.yearly_spending();
         let [essential, discretionary] = series_names();
-        let series = if yearly.years.is_empty() {
+        let series = if yearly.labels.is_empty() {
             Vec::new()
         } else {
             vec![
@@ -539,45 +560,43 @@ impl SpendingScreen {
         };
         let chart = SeriesChart {
             heading: &heading,
-            labels: &yearly.years,
+            labels: &yearly.labels,
             series: &series,
             kind: ChartKind::Stacked,
-            currency: model.currency(),
+            currency: self.model.currency(),
             shares: false,
-            point: tr("Year on the spending chart"),
+            point: tr("Tax year on the spending chart"),
         };
-        let notes = ChartNotes::Folded { warnings: &said, undated: &yearly.undated };
+        let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
+        let events_error = self.model.events_error().map(str::to_owned);
         series_chart_with(ui, EXPENSES, &chart, &mut self.buffers, notes, |ui, _| {
             if !warnings.is_empty() {
                 let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                 // A plain line: the fold's own heading is the outline's level here.
-                Text::new(trn(count, "{n} warning about the plan's dates", "{n} warnings about the plan's dates"))
-                    .show(ui);
+                Text::new(trn(count, "{n} warning from the projection", "{n} warnings from the projection")).show(ui);
                 for warning in &warnings {
                     crate::sentences::notice(warning).show(ui);
                 }
             }
-            for line in &yearly.undated {
-                Text::new(line.clone()).shade(Shade::Muted).show(ui);
+            if let Some(why) = &events_error {
+                Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             Text::new(tr(
-                "Each expense counts at its yearly amount as entered, in the money of the plan's start, for the months it runs within the plan, so the first and last years count only their months within it. Essential spending is never cut; a guardrail may cut discretionary spending.",
+                "These are the projection's own figures, on its single path at the scenario's own assumptions: each expense as it grows, the spending events add or change, household spending stepped down after the first death by the plan's share for a survivor, and any cut a spending rule makes to discretionary spending. Essential spending is never cut.",
             ))
             .shade(Shade::Muted)
             .show(ui);
-            if !yearly.as_entered.is_empty() {
+            if !yearly.left_out.is_empty() {
                 Text::new(trf(
-                    "Shown at the amount as entered, though they grow other than with prices: {expenses}. The projection grows them as set.",
-                    &[("expenses", &yearly.as_entered.join(", "))],
+                    "Not on this chart, as they are no expense of either kind: {items}. Cash flow shows them with the rest of the plan's spending.",
+                    &[("items", &yearly.left_out.join(", "))],
                 ))
                 .shade(Shade::Muted)
                 .show(ui);
             }
-            Text::new(tr(
-                "Events that change spending, and the cuts a spending rule makes, are not on this chart: Cash flow shows the spending the projection works out.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
+            if let Some(landed) = landed {
+                figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
+            }
         });
     }
 
@@ -848,4 +867,116 @@ fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
             .show(ui);
         out.run_again = again.clicks > 0;
     }
+}
+
+/// The run a tab reads: Expenses the shell's Cash flow run, Spending rule the Spending run; `None` when nothing runs.
+#[derive(Clone, Copy)]
+enum Runs<'a> {
+    Expenses(Option<&'a CashFlowRun>),
+    Rule(Option<&'a SpendingRun>),
+}
+
+impl Runs<'_> {
+    /// Whether the run is going, so the page is drawn again as it goes.
+    fn running(&self) -> bool {
+        match self {
+            Runs::Expenses(run) => run.is_some_and(CashFlowRun::running),
+            Runs::Rule(run) => run.is_some_and(SpendingRun::running),
+        }
+    }
+}
+
+/// The Expenses chart's run: whose result it shows, how far the run going now has gone, why the last one failed or that
+/// it was cancelled, with the way to run again. Whether "Run again" was pressed.
+fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
+    if let Some(landed) = run.landed() {
+        if run.shows_other_mode() {
+            let text = if landed.what_if.is_some() {
+                tr(
+                    "The chart below is of the what-if copy, not of the household: the household's own run has given no result yet.",
+                )
+            } else {
+                tr(
+                    "The chart below is of the household, not of the what-if copy: the what-if run has given no result yet.",
+                )
+            };
+            Notice::new(Tone::Warn, text).show(ui);
+        } else if let Some(replayed) = &landed.what_if {
+            what_if_notice(ui, replayed);
+        }
+    }
+    if let Some((done, total)) = run.progress() {
+        let text = if total == 0 {
+            tr("Projecting the tax years.").to_owned()
+        } else {
+            trf(
+                "Reading the tax years: {done} of {total}.",
+                &[("done", &integer(u64::from(done))), ("total", &integer(u64::from(total)))],
+            )
+        };
+        Text::new(text).show(ui);
+        let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
+        Progress::new(share as f32).label(tr("Spending chart progress")).show(ui);
+        if run.landed().is_some() {
+            Text::new(tr("Updating: the chart below is the last one, until the new run finishes."))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+    }
+    if let Some(failure) = run.failure() {
+        let text = trf(
+            "The plan's spending could not be worked out: {message} ({code})",
+            &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
+        );
+        Notice::new(Tone::Warn, text).show(ui);
+        if run.landed().is_some() {
+            Notice::new(
+                Tone::Warn,
+                tr("The chart below is from the run before the one that failed, so it may not show the latest changes."),
+            )
+            .show(ui);
+        }
+    }
+    if run.cancelled() && !run.running() {
+        let text = if run.landed().is_some() {
+            tr(
+                "The run was cancelled. The chart below is from the run before it, so it may not show the latest changes.",
+            )
+        } else {
+            tr("The run was cancelled, so there is no spending to chart.")
+        };
+        Notice::new(Tone::Warn, text).show(ui);
+    }
+    if (run.cancelled() || run.failure().is_some()) && !run.running() {
+        let again = flat::icon_button(tr("Run again"), flat::AGAIN)
+            .description(tr("Runs the projection and reads its tax years again."))
+            .show(ui);
+        return again.clicks > 0;
+    }
+    false
+}
+
+/// The warnings of `run`, a line a code as the Overview says them: its first warning, with the tax year it first arose
+/// in and how many times.
+fn run_warnings(run: &CashFlowRun, context: &crate::sentences::Context) -> Vec<Said> {
+    let mut codes: Vec<(OpWarning, usize)> = Vec::new();
+    for warning in run.warnings() {
+        match codes.iter_mut().find(|(first, _)| first.code == warning.code) {
+            Some((_, count)) => *count += 1,
+            None => codes.push((warning, 1)),
+        }
+    }
+    codes
+        .iter()
+        .map(|(first, count)| {
+            let mut concerns = Vec::new();
+            if let Some(year) = first.tax_year.as_ref() {
+                concerns.push(trf("from tax year {year}", &[("year", &year.label)]));
+            }
+            concerns.push(trn(u64::try_from(*count).unwrap_or(u64::MAX), "{n} time", "{n} times"));
+            let data = first.data.clone().unwrap_or(serde_json::Value::Null);
+            let raised = Raised { code: &first.code, data: &data, account: first.account.as_deref(), context };
+            said(&raised, Some(&first.message), concerns)
+        })
+        .collect()
 }

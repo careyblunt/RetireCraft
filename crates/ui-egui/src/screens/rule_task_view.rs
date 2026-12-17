@@ -149,7 +149,7 @@ fn rule_fields(ui: &mut Ui, buffers: &mut Buffers, model: &SpendingModel, task: 
             Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
             Entry::new(RuleKind::Guardrail, tr("A guardrail on discretionary spending")),
         ];
-        if let (Some(kind), _) = choice_at(ui, tr("Rule"), draft.kind, &kinds) {
+        if let (Some(kind), _) = choice_at(ui, tr("Which rule"), draft.kind, &kinds) {
             next.kind = kind;
         }
         if draft.kind == RuleKind::None {

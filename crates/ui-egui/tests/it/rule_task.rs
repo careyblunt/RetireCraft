@@ -437,7 +437,7 @@ fn a_rule_saved_by_keyboard_is_said_in_the_live_region_and_the_focus_goes_back_t
     let (_dir, mut window, shell) = settled_window(&planned_path())?;
     open_task(&mut window);
     let names: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(window.by_label("Rule").is_some(), "the task asks the rule first: {names:?}");
+    assert!(window.by_label("Which rule").is_some(), "the task asks the rule first: {names:?}");
     type_into(&mut window, CUT, "25");
     assert_eq!(held(&shell), planned_path(), "nothing is saved before the confirm");
     let reached = tab_to(&mut window, CONFIRM);

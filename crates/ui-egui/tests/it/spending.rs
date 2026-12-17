@@ -506,7 +506,7 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    // The rule's inline editor is a tile now, whose task asks "Rule" (#502, tests/it/rule_task.rs), and so are
+    // The rule's inline editor is a tile now, whose task asks "Which rule" (#502, tests/it/rule_task.rs), and so are
     // the search's settings (#503, tests/it/search_task.rs).
     for label in [RULE_TILE, SEARCH_TILE] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
