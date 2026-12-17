@@ -33,6 +33,8 @@ const NOT_TEXT: &[&str] = &[
     "sun",
     // The icon of the Accounts hub's "Record a balance" tile (crates/ui-egui/src/screens/balance_task_view.rs).
     "chart_line",
+    // The icon of Spending's "Set the spending rule" tile (crates/ui-egui/src/screens/rule_task_view.rs).
+    "funnel",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
     "save",
     "undo",
@@ -118,6 +120,8 @@ const NOT_TEXT: &[&str] = &[
     "change-income",
     "new-annuity",
     "new-expense",
+    "set-spending-rule",
+    "set-spending-guardrail",
     "new-move",
     "new-phase",
     "new-conversion",
@@ -138,6 +142,7 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.homedebts.tiles",
     "retirecraft.spending.tiles",
     "retirecraft.events.tiles",
+    "retirecraft.spending.rule.tiles",
     // The id of the Home and debts hub's chart of what is owed on each debt (#481).
     "retirecraft.homedebts.owed",
     "tile-heights",
