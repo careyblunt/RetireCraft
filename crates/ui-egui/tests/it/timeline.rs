@@ -274,7 +274,7 @@ fn in_the_what_if_mode_an_event_edit_the_copy_refuses_is_not_held() {
     let toasts = shell.take_toasts();
     assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "toasted once: {toasts:?}");
     let task = model.event_task().cloned().expect("the task stays open");
-    assert!(task.problem.is_some() || model.problem().is_some(), "the screen says why");
+    assert!(model.problem().is_some(), "the screen says why");
     assert!(model.take_said().is_empty(), "nothing is announced as done");
     assert_eq!(task.draft.about, nobody, "and the task keeps what was typed");
 }

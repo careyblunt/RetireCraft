@@ -9,13 +9,13 @@ use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, edit, events};
+use retirecraft_ops::{Session, call, edit, events, households};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, Growth, Kinds, PropertyUse, SpendingClass,
-    StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse,
+    SpendingClass, StreamDirection, Who,
 };
-use retirecraft_ui::screens::event_fields::Anchors;
+use retirecraft_ui::screens::event_fields::{Anchors, EditorState, task_fields};
 use retirecraft_ui::screens::event_task::{EffectSlot, EventField, EventTaskDraft};
 use retirecraft_ui::screens::events::{
     EffectDraft, EffectField, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect,
@@ -647,6 +647,57 @@ fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
     Ok(())
 }
 
+/// Review fix (#514): the US pack's property facts are advanced, so each purchase draws an "Advanced" fold of its own,
+/// named after its effect. The window does not open a US household in a tester build, so the task is taken over the
+/// England sample and its fields are drawn with the US pack's property facts, read through the operations.
+#[test]
+fn each_purchase_s_advanced_pack_facts_have_a_fold_named_after_its_effect() -> Got<()> {
+    let us_dir = tempfile::tempdir()?;
+    let session = Session::new(Store::new(us_dir.path()));
+    let us = json!({
+        "id": "abroad", "name": "Ann's plan", "pack": "us", "region": "oh", "currency": "USD",
+        "as_of": { "year": 2026, "month": 1 },
+        "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
+    });
+    call(&session, households::CREATE_HOUSEHOLD, us)?;
+    let kinds: Kinds = read(call(&session, edit::LIST_KINDS, json!({ "household": "abroad" }))?)?;
+    assert!(kinds.property_fields.iter().any(|f| f.advanced), "the US pack has advanced property facts");
+
+    let buy = |id: &str| {
+        json!({ "BuyProperty": {
+            "property": { "id": id, "name": id, "usage": "Other", "owners": [[ELLIS, 1.0]],
+                "growth": "None", "pack": {} },
+            "price": 100000.0, "costs": 0.0, "from": null, "loan": null,
+        } })
+    };
+    let mut planned = event("move", &[]);
+    put(&mut planned, "effects", json!([buy("flat"), buy("cabin")]));
+    let (_dir, mut shell) = uk_shell()?;
+    shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": planned }))?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    task_on(&mut model, &mut shell, &shared("move"))?;
+    let mut barn = EffectDraft::new(NewEffect::BuyProperty);
+    barn.name = "Barn".to_owned();
+    add_new(&mut model, &mut shell, barn)?;
+    let task = model.event_task().cloned().ok_or("the task is open")?;
+    let mut anchors = Anchors::of(&model);
+    anchors.property_fields = FieldSet { fields: kinds.property_fields };
+    let mut state = EditorState::default();
+    let mut window = Fixture::new(move |ui| {
+        let mut intents = Vec::new();
+        task_fields(ui, (&task, "!1", 3), (&anchors, "USD", Some("Plan")), &mut state, &mut intents);
+    });
+    window.window(vec2(1280.0, 4000.0)).idle(3);
+    for n in 1..=3 {
+        let fold = format!("Effect {n}: Advanced");
+        assert!(window.by_label(&fold).is_some(), "{fold} is drawn");
+    }
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
 /// Opens the choice named `name` and picks its entry `entry`, with the pointer.
 pub fn pick(window: &mut Fixture, name: &str, entry: &str) -> Got<()> {
     let choice = window.by_label(name).ok_or(format!("{name} is drawn"))?;
@@ -840,7 +891,7 @@ fn a_new_event_and_its_new_effect_name_their_fields_apart() -> Got<()> {
 }
 
 /// An event as stored, by `id` and `name`, starting at `start`, for a year, with no effects.
-fn plain_event(id: &str, name: &str, start: Value) -> Value {
+pub fn plain_event(id: &str, name: &str, start: Value) -> Value {
     json!({
         "id": id, "name": name, "category": "Work", "about": null, "start": start,
         "end": { "For": { "months": 12 } }, "effects": [], "note": "",
@@ -860,7 +911,7 @@ pub fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
 }
 
 /// The household of [`with_anchors`].
-fn anchored(stray: bool) -> Got<Value> {
+pub fn anchored(stray: bool) -> Got<Value> {
     let mut household = crate::accounts::uk_household()?;
     let shared = json!([
         plain_event("trip", "Long trip", json!({ "Date": { "year": 2030, "month": 1 } })),
@@ -895,7 +946,7 @@ fn own_ends() -> Got<Value> {
 }
 
 /// `household`, saved and opened on its first scenario.
-fn opened(household: Value) -> Got<(tempfile::TempDir, ShellModel)> {
+pub fn opened(household: Value) -> Got<(tempfile::TempDir, ShellModel)> {
     let first = household.pointer("/scenarios/0/id").and_then(Value::as_str).ok_or("a scenario")?.to_owned();
     let dir = tempfile::tempdir()?;
     Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
@@ -1013,6 +1064,57 @@ fn a_shared_event_dated_from_the_plan_s_own_event_is_refused_beside_its_start_an
     let task = model.event_task().ok_or("the task stays open")?;
     assert!(matches!(task.problem, Some((EventField::Start, _))), "beside its start: {:?}", task.problem);
     assert_eq!(task.draft.start, start, "with what was typed");
+    assert_eq!(shell.generation(), generation, "and nothing saved");
+    Ok(())
+}
+
+/// Review fix (#514): the plan's own event dated from a shared event the plan switches off is refused by the task,
+/// beside its start, not left to the core.
+#[test]
+fn the_plan_s_own_event_dated_from_an_event_switched_off_is_refused_beside_its_start() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    let generation = shell.generation();
+    task_on(&mut model, &mut shell, &EventKey { scope: EventScope::Scenario, id: "own".to_owned() })?;
+    let start = Boundary::Event { id: "trip".to_owned(), edge: EventEdge::Start, offset_months: 0 };
+    edit(&mut model, &mut shell, |d| d.start = start.clone())?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "it is refused");
+    let task = model.event_task().ok_or("the task stays open")?;
+    assert!(matches!(task.problem, Some((EventField::Start, _))), "beside its start: {:?}", task.problem);
+    assert_eq!(shell.generation(), generation, "and nothing saved");
+    Ok(())
+}
+
+/// Review fix (#514): a stored start the task would refuse is left as it is, so the event can still be renamed.
+#[test]
+fn an_event_whose_stored_start_the_task_would_refuse_can_still_be_renamed() -> Got<()> {
+    // "Own plan" starts from the trip, which the plan switches off, as a file can hold it.
+    let (_dir, mut shell) = with_anchors(true)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    let own = EventKey { scope: EventScope::Scenario, id: "own".to_owned() };
+    task_on(&mut model, &mut shell, &own)?;
+    edit(&mut model, &mut shell, |d| "Renamed plan".clone_into(&mut d.name))?;
+    confirm(&mut model, &mut shell)?;
+    let row = model.row(&own).ok_or("the event is listed")?;
+    assert_eq!(row.event.name, "Renamed plan", "the new name is saved");
+    Ok(())
+}
+
+/// Review fix (#514): an end at the event's own end is refused beside its end.
+#[test]
+fn an_end_at_the_event_s_own_end_is_refused_beside_it() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    let generation = shell.generation();
+    task_on(&mut model, &mut shell, &shared("move"))?;
+    let end = EventEndData::Until(Boundary::Event { id: "move".to_owned(), edge: EventEdge::End, offset_months: 12 });
+    edit(&mut model, &mut shell, |d| d.end = Some(end.clone()))?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "it is refused");
+    let task = model.event_task().ok_or("the task stays open")?;
+    assert!(matches!(task.problem, Some((EventField::End, _))), "beside its end: {:?}", task.problem);
     assert_eq!(shell.generation(), generation, "and nothing saved");
     Ok(())
 }

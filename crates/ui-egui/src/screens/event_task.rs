@@ -374,8 +374,18 @@ impl EventsModel {
     /// event it is dated from: their dates can't be worked out (#357). Read from the events as the plan has them, its
     /// changes to the shared ones applied.
     pub fn dated_from_off(&self) -> Vec<(String, String)> {
-        let on: Vec<&str> = self.rows.iter().filter(|r| r.enabled).map(|r| r.event.id.as_str()).collect();
         let names = self.names();
+        self.dated_from_off_rows()
+            .into_iter()
+            .map(|(row, off)| {
+                (row.event.name.clone(), names.events.get(off).cloned().unwrap_or_else(|| off.to_owned()))
+            })
+            .collect()
+    }
+
+    /// The rows on in this plan dated from an event it switches off, each with the id of that event.
+    fn dated_from_off_rows(&self) -> Vec<(&EventRow, &str)> {
+        let on: Vec<&str> = self.rows.iter().filter(|r| r.enabled).map(|r| r.event.id.as_str()).collect();
         self.rows
             .iter()
             .filter(|r| r.enabled)
@@ -385,21 +395,30 @@ impl EventsModel {
                     _ => None,
                 };
                 let off = [Some(&row.event.start), until].into_iter().flatten().find_map(|point| match point {
-                    Boundary::Event { id, .. } if !on.contains(&id.as_str()) => Some(id),
+                    Boundary::Event { id, .. } if !on.contains(&id.as_str()) => Some(id.as_str()),
                     _ => None,
                 })?;
-                let name = names.events.get(off).cloned().unwrap_or_else(|| off.clone());
-                Some((row.event.name.clone(), name))
+                Some((row, off))
             })
             .collect()
     }
 
     /// The status of the task's tile with `preset` (docs/ui-style-guide.md §3): how many events it offers, or that it
-    /// needs attention while one of them is dated from an event switched off in this plan.
+    /// needs attention while one of them is dated from an event switched off in this plan. Each event is named as the
+    /// first question names it, and matched to those offered by its key, so two of one name are never taken for each
+    /// other.
     pub fn event_tile_status(&self, preset: Option<NewEffect>) -> TileStatus {
-        let offered: Vec<&str> = self.offered_rows(preset).map(|r| r.event.name.as_str()).collect();
-        let stray: Vec<(String, String)> =
-            self.dated_from_off().into_iter().filter(|(name, _)| offered.contains(&name.as_str())).collect();
+        let offered: Vec<EventKey> = self.offered_rows(preset).map(EventKey::of).collect();
+        let names = self.names();
+        let stray: Vec<(String, String)> = self
+            .dated_from_off_rows()
+            .into_iter()
+            .filter(|(row, _)| offered.contains(&EventKey::of(row)))
+            .map(|(row, off)| {
+                let off = names.events.get(off).cloned().unwrap_or_else(|| off.to_owned());
+                (self.task_item_name(&EventKey::of(row)), off)
+            })
+            .collect();
         match (offered.len(), stray.as_slice()) {
             (0, _) => TileStatus::Nothing,
             (n, []) => TileStatus::Count(trn(count(n), "{n} event", "{n} events")),
@@ -482,6 +501,7 @@ impl EventsModel {
         let Some(task) = self.task.as_mut() else { return };
         if task.draft != draft {
             task.problem = None;
+            self.problem = None;
         }
         task.draft = draft;
     }
@@ -495,6 +515,7 @@ impl EventsModel {
         task.next_key += 1;
         task.draft.effects.push(EffectItem { key: task.next_key, effect: EffectSlot::New(EffectDraft::new(kind)) });
         task.problem = None;
+        self.problem = None;
         let n = task.draft.effects.len().to_string();
         self.said.push(trf("Effect {n} added to what is typed: choose what it does.", &[("n", &n)]));
     }

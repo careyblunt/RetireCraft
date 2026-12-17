@@ -121,6 +121,10 @@ impl EventsScreen {
             self.forget_task(was);
             self.focus_back = Some(Back::Tile);
         }
+        // The Timeline's Open found the task with something typed and kept it: its heading takes the focus and is said.
+        if pass::real(ui.ctx()) && self.model.take_kept_task() {
+            self.frame.open();
+        }
         self.state.sync(self.model.revision());
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {

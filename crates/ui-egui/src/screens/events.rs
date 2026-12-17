@@ -569,6 +569,9 @@ pub struct EventsModel {
     pub(super) task_serial: u64,
     /// The household, the plan and the what-if mode the shell was at when last read.
     pub(super) shell_at: TaskPlace,
+    /// A request to open an event found the task open with something typed and kept it: its heading is to take the
+    /// focus once the screen is drawn.
+    pub(super) kept_task: bool,
 }
 
 impl EventsModel {
@@ -585,6 +588,7 @@ impl EventsModel {
             self.said.push(said.to_owned());
             self.task = None;
             self.removal = None;
+            self.problem = None;
         }
         self.shell_at = here;
         self.stamp = now;
@@ -657,6 +661,7 @@ impl EventsModel {
             self.said.push(said.to_owned());
             self.task = None;
             self.removal = None;
+            self.problem = None;
         }
     }
 
@@ -805,12 +810,26 @@ impl EventsModel {
 
     /// Shows the event with id `id` as the current scenario has it: its own copy when it has one, else the shared one.
     /// `false` when the scenario has no event of that id. The task "Add or change an event", open with nothing typed,
-    /// gives way, so the event shows; one with something typed is kept, and what was typed with it.
+    /// gives way, so the event shows. One with something typed is kept, and what was typed with it, as a link to the task
+    /// keeps it: it says why, in the live region and at its top, and its heading takes the focus (docs/ui-style-guide.md
+    /// §4).
     pub fn open(&mut self, shell: &mut ShellModel, id: &str) -> bool {
         self.refresh(shell);
-        if self.task.as_ref().is_some_and(|t| !t.changed()) {
+        if let Some(task) = self.task.as_mut()
+            && task.changed()
+        {
+            let why = tr(
+                "Add or change an event is still open with what was typed: save it or cancel it, then open the event.",
+            );
+            self.said.push(why.to_owned());
+            task.kept = Some(why.to_owned());
+            self.kept_task = true;
+            return true;
+        }
+        if self.task.is_some() {
             self.task = None;
             self.removal = None;
+            self.problem = None;
         }
         let found = self
             .rows
@@ -1048,6 +1067,12 @@ impl EventsModel {
             }
             self.task = None;
         }
+    }
+
+    /// Whether a request to open an event kept the task with what was typed since this was last asked: its heading is to
+    /// take the focus.
+    pub(super) fn take_kept_task(&mut self) -> bool {
+        std::mem::take(&mut self.kept_task)
     }
 }
 /// An event's group in words.

@@ -4,17 +4,19 @@
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell};
 use crate::events::{
-    SAVE, TILE, event, field_value, press, put, type_into, window as two_effects, window_with, with_anchors,
+    SAVE, TILE, anchored, confirm, edit, event, field_value, opened, plain_event, press, put, shared, task_on,
+    type_into, window as two_effects, window_with, with_anchors,
 };
 use crate::income::{control_names, shared_names};
 use craft::egui::{Event, Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::events::{LIST_EVENTS, UPDATE_EVENT};
-use retirecraft_ui::screens::events::EventsModel;
+use retirecraft_ui::screens::data::{Boundary, EventEdge, EventOverrideData, Who};
+use retirecraft_ui::screens::events::{EventsIntent, EventsModel};
 use retirecraft_ui::screens::needs::AddForm;
 use retirecraft_ui::screens::task::TileStatus;
-use retirecraft_ui::shell::{Intent, Shell, ShellModel};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -310,5 +312,139 @@ fn an_effect_taken_off_counts_as_typed_so_leaving_asks_first_even_in_the_same_pa
         assert!(window.by_label("Remove effect 2").is_none(), "with the effect off (same pass: {same_pass})");
         assert_eq!(shell.borrow().model.generation(), generation, "nothing was saved");
     }
+    Ok(())
+}
+
+/// The England sample with two shared events, "fees" and "fees-2", both named "Course fees", and the screen's model over
+/// it.
+fn two_of_one_name() -> Got<(tempfile::TempDir, ShellModel, EventsModel)> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut second = event("fees-2", &[1_000.0]);
+    put(&mut second, "name", json!("Course fees"));
+    for event in [event("fees", &[5_000.0]), second] {
+        shell.command(
+            retirecraft_ops::events::ADD_EVENT,
+            json!({ "household": UK, "scope": "household", "event": event }),
+        )?;
+    }
+    let model = model_of(&mut shell);
+    Ok((dir, shell, model))
+}
+
+/// Review fix (#514): the Timeline's Open finds the task with something typed and keeps it, as a link to the task does:
+/// it says why, at the task's top and in the live region, and the task's heading takes the focus.
+#[test]
+fn the_timeline_s_open_keeps_a_task_with_something_typed_says_why_and_focuses_its_heading() -> Got<()> {
+    let (_dir, mut window, shell) = two_effects()?;
+    open_task(&mut window);
+    type_into(&mut window, "Name", "Sabbatical")?;
+    shell.borrow_mut().model.apply(Intent::Show(View::Timeline));
+    window.idle(4);
+    let open = "Open Course fees in the event editor";
+    let reached = tab_to(&mut window, open);
+    assert!(focused_name(&window).starts_with(open), "Tab reaches Open: {reached:?}");
+    let said = said_after(&mut window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
+    assert_eq!(field_value(&window, "Name").as_deref(), Some("Sabbatical"), "what was typed is kept");
+    let why = "still open with what was typed";
+    assert!(said.iter().any(|s| s.contains(why)), "the live region says why: {said:?}");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains(why)), "and the task's top: {texts:?}");
+    assert_eq!(focused_name(&window), HEADING, "the task's heading takes the focus");
+    Ok(())
+}
+
+/// Review fix (#514): a confirm with nothing changed saves nothing and says so.
+#[test]
+fn a_confirm_with_nothing_changed_saves_nothing_and_says_so() -> Got<()> {
+    let (_dir, mut shell, mut model) = two_of_one_name()?;
+    task_on(&mut model, &mut shell, &shared("fees"))?;
+    let generation = shell.generation();
+    confirm(&mut model, &mut shell)?;
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s == "Nothing was changed."), "and it says so: {said:?}");
+    Ok(())
+}
+
+/// Review fix (#514): a change is said with the event's name as the first question gives it, told apart from another of
+/// its name.
+#[test]
+fn a_change_is_said_with_the_name_the_first_question_gives_it() -> Got<()> {
+    let (_dir, mut shell, mut model) = two_of_one_name()?;
+    task_on(&mut model, &mut shell, &shared("fees-2"))?;
+    edit(&mut model, &mut shell, |d| "Paid each spring".clone_into(&mut d.note))?;
+    model.take_said();
+    confirm(&mut model, &mut shell)?;
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.starts_with("Changed the event Course fees (2)")), "told apart: {said:?}");
+    Ok(())
+}
+
+/// Review fix (#514): typing after a refusal takes the refusal away, beside its field and over the hub.
+#[test]
+fn typing_after_a_refusal_takes_it_away() -> Got<()> {
+    let (_dir, mut shell, mut model) = two_of_one_name()?;
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
+    assert!(confirm(&mut model, &mut shell).is_err(), "a new event with no name is refused");
+    assert!(model.event_task().is_some_and(|t| t.problem.is_some()), "beside its name");
+    edit(&mut model, &mut shell, |d| "Sabbatical".clone_into(&mut d.name))?;
+    assert!(model.event_task().is_some_and(|t| t.problem.is_none()), "typing takes it away");
+
+    // A refusal by the core, said over the task.
+    model.apply(&mut shell, EventsIntent::CloseTask);
+    task_on(&mut model, &mut shell, &shared("fees"))?;
+    let nobody = Some(Who::Person("nobody".to_owned()));
+    edit(&mut model, &mut shell, |d| d.about = nobody.clone())?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "the core refuses an event about no one it knows");
+    assert!(model.problem().is_some(), "and the screen says why");
+    edit(&mut model, &mut shell, |d| "School fees".clone_into(&mut d.name))?;
+    assert!(model.problem().is_none(), "typing takes the core's refusal away too");
+    Ok(())
+}
+
+/// Review fix (#514): a refusal by the core does not stay over the hub once the task closes on its own.
+#[test]
+fn a_refusal_by_the_core_does_not_outlive_the_task() -> Got<()> {
+    let (_dir, mut shell, mut model) = two_of_one_name()?;
+    task_on(&mut model, &mut shell, &shared("fees"))?;
+    edit(&mut model, &mut shell, |d| d.about = Some(Who::Person("nobody".to_owned())))?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "the core refuses an event about no one it knows");
+    assert!(model.problem().is_some(), "and the screen says why");
+    shell.apply(Intent::SetWhatIf(true));
+    model.refresh(&mut shell);
+    assert!(model.event_task().is_none(), "what-if switched on closes the task");
+    assert!(model.problem().is_none(), "and its refusal with it");
+    Ok(())
+}
+
+/// Review fix (#514): opening the task takes away what the hub last refused.
+#[test]
+fn opening_the_task_takes_away_what_the_hub_last_refused() -> Got<()> {
+    let (_dir, mut shell, mut model) = two_of_one_name()?;
+    model.apply(&mut shell, EventsIntent::Select(shared("fees")));
+    let nowhere = Boundary::Event { id: "nowhere".to_owned(), edge: EventEdge::Start, offset_months: 0 };
+    let over = EventOverrideData { start: Some(nowhere), ..EventOverrideData::default() };
+    model.apply(&mut shell, EventsIntent::SetOverride(over));
+    assert!(model.problem().is_some(), "the override is refused: no event has that id");
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
+    assert!(model.problem().is_none(), "the task opens without it");
+    Ok(())
+}
+
+/// Review fix (#514): the tile names the event dated from one switched off as the first question names it.
+#[test]
+fn the_tile_names_an_event_dated_from_one_switched_off_as_the_first_question_does() -> Got<()> {
+    let mut household = anchored(false)?;
+    // A first "Move abroad", dated from 2029, so the one dated from the trip is the second of that name.
+    let early = plain_event("early", "Move abroad", json!({ "Date": { "year": 2029, "month": 1 } }));
+    household.pointer_mut("/events").and_then(Value::as_array_mut).ok_or("the events")?.insert(0, early);
+    let (_dir, mut shell) = opened(household)?;
+    let model = model_of(&mut shell);
+    let status = model.event_tile_status(None);
+    let TileStatus::Attention(why) = &status else { return Err(format!("{status:?} needs attention").into()) };
+    assert!(why.starts_with("Move abroad (2) is dated from Long trip"), "told apart: {why}");
     Ok(())
 }
