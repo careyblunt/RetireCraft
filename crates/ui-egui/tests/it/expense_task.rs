@@ -3,7 +3,7 @@
 
 use crate::accounts::{Got, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::spending::{
-    HEADING, TILE, add_discretionary, choose_expense, drawn_until, landed, polled_until, quick_shell, screen,
+    HEADING, TILE, add_discretionary, charted, choose_expense, drawn_until, polled_until, quick_shell, screen,
     spending_window, task_draft,
 };
 use craft::egui::accesskit::Role as AccessRole;
@@ -55,7 +55,7 @@ fn expense_names(shell: &Rc<RefCell<Shell>>) -> Vec<String> {
 fn settled_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
     model.apply(Intent::Show(View::Expenses));
-    assert!(polled_until(&mut model, landed), "the run lands");
+    assert!(polled_until(&mut model, charted), "the chart's run lands");
     model.take_toasts();
     let (window, shell) = window_over(model, View::Expenses);
     Ok((dir, window, shell))
@@ -223,7 +223,7 @@ fn choosing_another_expense_after_typing_asks_first_and_keep_editing_puts_the_ch
         let mut model = screen(&mut shell.model);
         add_discretionary(&mut model, &mut shell.model, "Hobbies", 2_000.0);
     }
-    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    assert!(drawn_until(&mut window, &shell, charted), "the chart's run lands");
     window.idle(4);
     let generation = shell.borrow().model.generation();
     choose_expense(&mut window, "Living costs");

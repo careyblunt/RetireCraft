@@ -5,8 +5,8 @@
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::hub::{hub_parts_of, screen_parts, tiles_at_least_the_grid_s_width};
 use crate::outline::{deeper_inside, headings_in_order};
-use crate::spending::polled_until;
 use crate::spending::{HEADING, RULE_HEADING, RULE_TILE, SEARCH_HEADING, SEARCH_TILE, TILE, add_discretionary};
+use crate::spending::{charted, polled_until};
 use crate::spending::{quick_shell, screen, spending_window};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, Rect, vec2};
@@ -32,11 +32,6 @@ const SLIDER: &str = "Tax year on the spending chart";
 /// The hub's output, the chart's panel, and its one tile.
 fn hub(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
     hub_parts_of(window, CHART, &[TILE])
-}
-
-/// Whether the shell's Cash flow run, which the chart reads, has landed and none is going.
-fn charted(model: &mut ShellModel) -> bool {
-    model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running())
 }
 
 /// Expenses over the UK sample, the chart's run landed before it is drawn and the run's toasts taken unshown.

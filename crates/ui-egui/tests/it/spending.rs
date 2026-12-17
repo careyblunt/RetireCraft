@@ -76,6 +76,11 @@ pub fn landed(model: &mut ShellModel) -> bool {
     model.spending().is_some_and(|r| r.landed().is_some() && !r.running())
 }
 
+/// Whether the shell's Cash flow run, which the Expenses chart reads, has landed and none is going (#508).
+pub fn charted(model: &mut ShellModel) -> bool {
+    model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running())
+}
+
 /// The shell's Spending run, finished.
 fn finished(shell: &mut ShellModel) -> Got<&mut SpendingRun> {
     let run = shell.spending().ok_or("a household and a scenario are open")?;
@@ -538,7 +543,13 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
 
-    shell.borrow_mut().model.apply(Intent::Show(View::Expenses));
+    // Expenses reads the Cash flow run, whose toasts are taken once it lands, as the window would show them.
+    {
+        let model = &mut shell.borrow_mut().model;
+        model.apply(Intent::Show(View::Expenses));
+        assert!(polled_until(model, charted), "the chart's run lands");
+        model.take_toasts();
+    }
     window.idle(4);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "Expenses too");
     let names = control_names(&window);
@@ -607,7 +618,7 @@ fn a_confirmed_removal_gives_the_focus_to_the_tile() -> Got<()> {
         add_discretionary(&mut model, &mut shell.model, "Hobbies", 2_000.0);
     }
     // The run the expense started lands first, so the page no longer changes under the keyboard.
-    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    assert!(drawn_until(&mut window, &shell, charted), "the chart's run lands");
     window.idle(4);
     choose_expense(&mut window, "Living costs");
     let reached = tab_to(&mut window, "Remove the expense");
@@ -647,7 +658,7 @@ fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
         model.refresh(&shell.model);
         assert!(model.expenses().is_empty(), "every expense is removed");
     }
-    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    assert!(drawn_until(&mut window, &shell, charted), "the chart's run lands");
     window.idle(4);
     let reached = tab_to(&mut window, TILE);
     assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
