@@ -25,8 +25,8 @@ use craft::ui::notices::Notice;
 pub(super) const RULE: &str = "!";
 /// The key of the rule's tile grid.
 const TILES: &str = "retirecraft.spending.rule.tiles";
-/// The icon of the "Set the spending rule" tile.
-const RULE_ICON: IconId = IconId::new("sliders");
+/// The icon of the "Set the spending rule" tile: the settings icon, as the household's own "Change" action has.
+const RULE_ICON: IconId = IconId::new("adjustments");
 
 /// The field a problem with `field` is said beside: `None` for one said at the top of the task.
 pub(super) fn rule_alert_key(field: RuleField) -> Option<String> {
