@@ -325,7 +325,7 @@ fn a_link_to_add_an_expense_keeps_the_task_with_something_typed_and_says_why() -
 }
 
 /// The lead's ruling: at the reference window size, 1920×1080, the tiles are seen without scrolling (ui-style-guide
-/// §2). The search's tile sits beside the expense tile, above the rule's editor, until the Spending rule hub (#509).
+/// §2). The search's tile sits beside the rule's tile, as the Spending rule hub (#509) has it.
 #[test]
 fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     let (_dir, mut window, _shell) = settled_window()?;
