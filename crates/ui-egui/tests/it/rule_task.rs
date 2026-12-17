@@ -4,8 +4,8 @@
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::spending::{
-    HEADING, RULE_HEADING, RULE_TILE, SEARCH_TILE, TILE, add_discretionary, landed, polled_until, quick_shell, rule_draft, screen,
-    turn_on_guardrail,
+    HEADING, RULE_HEADING, RULE_TILE, SEARCH_TILE, TILE, add_discretionary, landed, polled_until, quick_shell,
+    rule_draft, screen, turn_on_guardrail,
 };
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Event, Key, Modifiers, vec2};
