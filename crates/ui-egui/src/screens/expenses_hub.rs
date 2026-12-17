@@ -18,7 +18,7 @@ use super::data::{EffectData, EventRow, SpendingClass, StreamDirection};
 use super::spending::SpendingModel;
 use crate::format::basis;
 use crate::i18n::{tr, trf};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What the Expenses hub's chart needs of a plan's events, as `list_events` lists them.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -28,6 +28,9 @@ pub struct EventSpending {
     pub classes: BTreeMap<String, SpendingClass>,
     /// Each event's name, by its id: the id a line of its one-time costs has.
     pub names: BTreeMap<String, String>,
+    /// The events with a one-time cost, which the projection writes under the event's own id: money out in one amount,
+    /// an overpayment, a purchase's cash, a sale that does not cover its debt. An event of flows alone writes none.
+    pub costs: BTreeSet<String>,
     /// The name of each loan an event takes out, by its id: the id a line of its payments has. It is in no list of the
     /// household's debts.
     pub loans: BTreeMap<String, String>,
@@ -41,8 +44,8 @@ pub enum LineKind {
     /// No expense of either kind: a debt's payments, an event's one-time costs, or a line no item of the household
     /// names. In words.
     NotExpense(String),
-    /// An id that more than one kind of item has, an expense, a debt and an event's one-time costs, whose lines the
-    /// projection adds up as one: it can't be sorted by kind. In words, with why.
+    /// An expense's id that a debt or an event's one-time costs have too, whose lines the projection adds up as one: it
+    /// can't be sorted by kind. In words, with why.
     Unsorted(String),
 }
 
@@ -60,8 +63,16 @@ pub fn event_spending(rows: &[EventRow]) -> EventSpending {
                 EffectData::Flow { direction: StreamDirection::Expense, class, .. } => {
                     out.classes.entry(format!("{}.{at}", row.event.id)).or_insert(*class);
                 }
-                EffectData::BuyProperty { loan: Some(loan), .. } => {
-                    out.loans.entry(loan.id.clone()).or_insert_with(|| loan.name.clone());
+                EffectData::BuyProperty { loan, .. } => {
+                    out.costs.insert(row.event.id.clone());
+                    if let Some(loan) = loan {
+                        out.loans.entry(loan.id.clone()).or_insert_with(|| loan.name.clone());
+                    }
+                }
+                EffectData::LumpSum { direction: StreamDirection::Expense, .. }
+                | EffectData::Overpay { .. }
+                | EffectData::SellProperty { .. } => {
+                    out.costs.insert(row.event.id.clone());
                 }
                 _ => {}
             }
@@ -101,13 +112,15 @@ impl SpendingModel {
             let debts = self.reading().map(|r| r.household.liabilities.as_slice()).unwrap_or_default();
             let debt = debts.iter().find(|d| d.id == at).map(|d| d.name.clone());
             let debt = debt.or_else(|| self.event_spending.loans.get(at).cloned());
-            let event = self.event_spending.names.get(at).cloned();
-            let kinds = usize::from(expense.is_some()) + usize::from(debt.is_some()) + usize::from(event.is_some());
-            if kinds > 1 {
-                let item = expense.as_ref().map(|(n, _)| n.clone()).or(debt).or(event).unwrap_or_default();
+            // Only an event with a one-time cost writes a line under its own id.
+            let costs = self.event_spending.costs.contains(at);
+            let event = self.event_spending.names.get(at).filter(|_| costs).cloned();
+            // An expense that shares its id with a debt or an event's cost: the projection adds their lines up as one.
+            // The id comes from the name it was added under, and stays when it is renamed.
+            if let Some((item, _)) = expense.as_ref().filter(|_| debt.is_some() || event.is_some()) {
                 return LineKind::Unsorted(trf(
-                    "{item}: an expense, a debt or an event has the same id as another of them, and the projection adds their spending up as one, so it can't be sorted by kind",
-                    &[("item", &item)],
+                    "{item}: it was added under the same name as a debt or an event, so the projection adds their spending up as one and can't sort it by kind. It is not on this chart; Cash flow shows it. To chart it, remove it and add it again under another name.",
+                    &[("item", item)],
                 ));
             }
             if let Some((_, class)) = expense {

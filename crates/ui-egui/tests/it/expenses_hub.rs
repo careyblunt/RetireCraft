@@ -386,14 +386,47 @@ fn an_id_an_expense_shares_with_an_event_s_one_time_cost_is_left_off_and_says_wh
     assert_eq!(after.discretionary, before.discretionary, "neither is charted as the expense: {after:?}");
     assert!(after.left_out.is_empty(), "nor named as the event's cost: {after:?}");
     let said = after.unsorted.first().ok_or(format!("it is named as unsorted: {after:?}"))?;
-    assert!(said.starts_with("Sabbatical:") && said.contains("can't be sorted by kind"), "with why: {said}");
+    assert!(said.starts_with("Sabbatical:") && said.contains("can't sort it by kind"), "with why: {said}");
     let (mut window, _shell) = window_over(shell, View::Expenses);
-    let reached = tab_to(&mut window, "About this chart");
-    assert!(focused_name(&window).starts_with("About this chart"), "Tab reaches the fold: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    // The line outside the fold counts it with the run's warnings, which the fold counts on their own.
+    let texts = shown(&window);
+    let counted = |end: &str| {
+        texts.iter().find_map(|t| t.strip_suffix(end).and_then(|n| n.split(' ').next()?.parse::<usize>().ok()))
+    };
+    let outside = counted(" warnings: see About this chart.").ok_or(format!("the count line: {texts:?}"))?;
+    let tree = window.tree();
+    let names: Vec<String> = tree.keys().into_iter().filter_map(|k| tree.name_of(k).map(str::to_owned)).collect();
+    if !names.contains(said) {
+        let reached = tab_to(&mut window, "About this chart");
+        assert!(focused_name(&window).starts_with("About this chart"), "Tab reaches the fold: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    }
+    let texts = shown(&window);
+    let counted = |end: &str| {
+        texts.iter().find_map(|t| t.strip_suffix(end).and_then(|n| n.split(' ').next()?.parse::<usize>().ok()))
+    };
+    let run = counted(" warnings from the projection").or(counted(" warning from the projection")).unwrap_or(0);
+    assert_eq!(outside, run + 1, "the count outside the fold has the unsorted line too: {texts:?}");
     let tree = window.tree();
     let names: Vec<&str> = tree.keys().into_iter().filter_map(|k| tree.name_of(k)).collect();
     assert!(names.contains(&said.as_str()), "the fold says it: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn an_expense_that_shares_its_name_with_an_event_of_flows_alone_is_charted() -> Got<()> {
+    // An event writes a line under its own id only for a one-time cost: one of flows alone writes `holiday.0`, so the
+    // expense "Holiday", id `holiday`, is the only line under its id.
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Holiday", 2_000.0);
+    add_event(&mut shell, "holiday", "Holiday", json!([spending_flow(1_000.0, "Essential")]))?;
+    let (yearly, years, _) = by_year(&mut shell)?;
+    assert!(yearly.unsorted.is_empty(), "nothing is unsorted: {yearly:?}");
+    for (at, year) in years.iter().enumerate() {
+        assert!(agree(yearly.discretionary[at], line(year, "holiday"), 1), "tax year {at}: {yearly:?}");
+    }
+    assert!(yearly.discretionary.iter().all(|v| *v > 0.0), "the expense is charted every tax year: {yearly:?}");
     Ok(())
 }
 

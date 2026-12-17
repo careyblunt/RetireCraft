@@ -548,7 +548,9 @@ impl SpendingScreen {
         }
         let yearly = landed.map(|landed| self.model.spending_by_year(landed)).unwrap_or_default();
         let warnings = run.map(|run| run_warnings(run, &self.warning_context)).unwrap_or_default();
-        let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
+        // The lines that can't be sorted by kind are warnings of the chart's own: counted outside the fold with the run's,
+        // and opening it when they change (ui-style-guide §2).
+        let said: Vec<String> = warnings.iter().map(|w| w.line()).chain(yearly.unsorted.iter().cloned()).collect();
         let [essential, discretionary] = series_names();
         let series = if yearly.labels.is_empty() {
             Vec::new()
