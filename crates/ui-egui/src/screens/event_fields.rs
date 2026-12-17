@@ -1,6 +1,6 @@
 //! The event form's pieces (docs/07 §5.9, §11.7 C1, C5, C7, C9), which the event task ([`super::event_task_view`]),
-//! the Events hub's override ([`super::events_view`]) and the screens that date their items by a point in the plan
-//! share: the fields of an event and of its effects, a point and an end in the plan, the scenario's override, and the
+//! the task that changes a shared event in a plan ([`super::override_task_view`]) and the screens that date their items
+//! by a point in the plan share: the fields of an event and of its effects, a point and an end in the plan, and the
 //! anchors and buffers they read and keep.
 //!
 //! **Points held until complete.** A point in the plan (a start, an end) is chosen in two steps: what it follows, then
@@ -10,9 +10,9 @@
 use super::common::new_id;
 use super::common::{Names, owners_text};
 use super::data::{
-    Boundary, EffectData, EventCategory, EventData, EventEdge, EventEndData, EventOverrideData, EventRow, EventScope,
-    FieldSet, Growth, HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, PlannedLoanData, PropertyUse,
-    Role, SpendingClass, StreamDirection, Who,
+    Boundary, EffectData, EventCategory, EventEdge, EventEndData, EventScope, FieldSet, Growth, HouseholdData,
+    IncomeCharacter, MilestoneData, OverpaymentData, PlannedLoanData, PropertyUse, Role, SpendingClass,
+    StreamDirection, Who,
 };
 use super::event_task::{EffectSlot, EventField, EventTask};
 use super::events::{
@@ -501,7 +501,7 @@ pub fn point_field(
 /// [`point_field`] for the `side` of the event [`Anchors::own`] names: its start is offered every event but itself, and
 /// its end only the start of itself (#357). Nothing is offered the end of an event known to have no end (#384). `alert`,
 /// when given, is said beside the choice of what it follows: a problem a task's confirm found with the point.
-fn point_of(
+pub(super) fn point_of(
     ui: &mut Ui,
     (label, alert): (&str, Option<&String>),
     key: &str,
@@ -674,7 +674,7 @@ pub fn end_field(
 
 /// [`end_field`], with `alert`, when given, said beside the choice of how it ends: a problem a task's confirm found
 /// with the end.
-fn end_of(
+pub(super) fn end_of(
     ui: &mut Ui,
     (label, alert): (&str, Option<&String>),
     key: &str,
@@ -2007,67 +2007,4 @@ pub fn task_fields(
         intents.push(EventsIntent::EditTask(Box::new(next)));
     }
     out
-}
-
-/// A shared event as the current scenario has it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InScenario {
-    /// Whether it happens there.
-    pub enabled: bool,
-    /// Whether the scenario has made it its own: it holds a copy with the same id, so the shared event can't be
-    /// switched on there again.
-    pub detached: bool,
-}
-
-/// Whether the scenario holds its own copy of the shared event `id`, made by "Make this scenario's own".
-pub fn detached(rows: &[EventRow], id: &str) -> bool {
-    rows.iter().any(|r| r.scope == EventScope::Scenario && r.event.id == id)
-}
-
-/// The scenario's override of a shared event (§5.9): whether it happens, its start, its end and its amounts in this
-/// scenario. The whole override as it is to be, when a field commits a change.
-pub fn override_fields(
-    ui: &mut Ui,
-    shared: &EventData,
-    over: &EventOverrideData,
-    there: InScenario,
-    prefix: &str,
-    anchors: &Anchors,
-    state: &mut EditorState,
-) -> Option<EventOverrideData> {
-    let mut next = over.clone();
-    let anchors = &Anchors { own: Some(shared.id.clone()), ..anchors.clone() };
-    let mut on = there.enabled;
-    let out = Checkbox::new(Bind::bound(&mut on))
-        .label(tr("Happens in this scenario"))
-        .enabled(!there.detached)
-        .description(if there.detached {
-            tr("This scenario has its own copy of the event, so the shared one stays off here.")
-        } else {
-            tr("Clear it to switch the shared event off in this scenario.")
-        })
-        .show(ui);
-    if let Some(on) = out.events.committed() {
-        next.enabled = if *on { None } else { Some(false) };
-    }
-    let start = over.start.as_ref().unwrap_or(&shared.start);
-    if let Some(start) =
-        point_field(ui, tr("Starts in this scenario"), &field_key(prefix, 1), Some(start), anchors, state)
-    {
-        next.start = Some(start);
-    }
-    let end = over.end.as_ref().or(shared.end.as_ref());
-    if let Some(Some(end)) =
-        end_field(ui, tr("Ends in this scenario"), &field_key(prefix, 2), end, false, anchors, state)
-    {
-        next.end = Some(end);
-    }
-    let scale_key = field_key(prefix, 3);
-    let input = NumberInput::new(tr("Amounts in this scenario"), &scale_key, over.scale, Number::Percent)
-        .range(Some(0.0), Some(1.0))
-        .help(tr("A share of the shared amounts. Empty: the shared amounts."));
-    if let Some(scale) = number_field(ui, &mut state.buffers, input) {
-        next.scale = scale;
-    }
-    (next != *over).then_some(next)
 }

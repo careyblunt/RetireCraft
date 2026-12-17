@@ -19,6 +19,7 @@ mod hub;
 mod income;
 mod manage;
 mod outline;
+mod override_task;
 mod overview;
 mod pension_incomes;
 // The tester build's limit: a build with `all-packs` offers every pack.

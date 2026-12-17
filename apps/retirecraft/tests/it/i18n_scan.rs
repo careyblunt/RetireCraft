@@ -127,6 +127,7 @@ const NOT_TEXT: &[&str] = &[
     "new-conversion",
     "new-event",
     "new-effect",
+    "change-shared-event",
     // The keys under which the folded sections' open state is remembered, and their ids (#344).
     "retirecraft.assumptions_used_open",
     "retirecraft.figures_used_open",
@@ -149,6 +150,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.task.heading",
     "retirecraft.task.top",
     "retirecraft.task.discard",
+    // The id the Events task "Change a shared event in this plan" keeps its questions under (#507).
+    "retirecraft.events.override.ask",
     // Why the tile grid discards a frame: for egui's debugging, never shown (#465 review).
     "the task tiles' row heights changed",
     // The Create form (#391): the paths of its inputs, as `create_household`'s issues name them, the names in its

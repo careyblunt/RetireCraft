@@ -3,6 +3,7 @@
 //! in them (C9, rule 21). Moved from the event editor's inline forms, which the task replaced.
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
+use crate::override_task::{over_confirm, over_edit, over_on, over_window};
 use crate::uk::measured_window;
 use craft::egui::accesskit::{Live, Role as AccessRole};
 use craft::egui::{Key, Modifiers, vec2};
@@ -22,6 +23,7 @@ use retirecraft_ui::screens::events::{
 };
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::home_debts::RepaymentKind;
+use retirecraft_ui::screens::override_task::OverrideIntent;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
@@ -972,16 +974,20 @@ fn start_shown(model: &EventsModel, over: bool) -> Option<Boundary> {
     model.editable().map(|e| e.start.clone())
 }
 
-/// Sets the start of the event shown to the start of the event `id`: in this scenario, with `over`, through its
-/// override, else for the event itself, through the task. Whether it was taken.
+/// Sets the start of the event shown to the start of the event `id`: in this scenario, with `over`, through the task
+/// "Change a shared event in this plan" (#507), else for the event itself, through the task "Add or change an event".
+/// Whether it was taken.
 fn start_after(model: &mut EventsModel, shell: &mut ShellModel, id: &str, over: bool) -> Got<bool> {
     let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 0 };
     let taken = if over {
-        let mut changed = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
-        changed.start = Some(start.clone());
-        model.apply(shell, EventsIntent::SetOverride(changed));
+        let key = model.selected().cloned().ok_or("an event is shown")?;
+        over_on(model, shell, &key.id)?;
+        over_edit(model, shell, |d| d.start = Some(start.clone()))?;
+        let taken = over_confirm(model, shell).is_ok();
+        model.apply(shell, OverrideIntent::Close.into());
+        model.apply(shell, EventsIntent::Select(key));
         model.refresh(shell);
-        model.problem().is_none()
+        taken
     } else {
         let key = model.selected().cloned().ok_or("an event is shown")?;
         task_on(model, shell, &key)?;
@@ -1017,8 +1023,8 @@ fn a_scenario_event_and_its_change_to_a_shared_one_follow_only_events_on_in_it_a
     ] {
         model.apply(&mut shell, EventsIntent::Select(key.clone()));
         for id in &offered {
-            // The task refuses a start from the event itself, which its Starts never offers; an override may set one.
-            let own = *id == key.id && !over;
+            // Each task refuses a start from the event itself, which its Starts never offers (#507: the override too).
+            let own = *id == key.id;
             let taken = start_after(&mut model, &mut shell, id, over)?;
             assert_eq!(taken, !own, "{key:?} from {id}: {:?}", model.problem());
         }
@@ -1156,7 +1162,7 @@ pub fn value_shown(window: &Fixture, name: &str) -> Got<String> {
     Ok(window.tree().value_of(choice.node).unwrap_or_default().to_owned())
 }
 
-/// The Events screen over `shell`, showing the event `id` as the scenario has it, with its override.
+/// The Events screen over `shell`, showing the event `id` as the scenario has it, in its read-only line.
 fn editor_on(mut shell: ShellModel, id: &str) -> Got<Fixture> {
     let mut screen = EventsScreen::default();
     if !screen.model.open(&mut shell, id) {
@@ -1219,8 +1225,8 @@ fn the_task_offers_a_shared_event_shared_events_and_its_change_here_the_events_o
     assert!(shared.contains(&"Long trip".to_owned()), "a shared event is offered: {shared:?}");
     assert!(!shared.contains(&"Own plan".to_owned()), "the scenario's own is not: {shared:?}");
     let (_dir, shell) = with_own_ends()?;
-    let mut window = editor_on(shell, "move")?;
-    let here = offered_by(&mut window, "Starts in this scenario: event")?;
+    let mut window = over_window(shell, "move")?;
+    let here = offered_by(&mut window, "Starts in this plan: event")?;
     assert!(here.contains(&"Own plan".to_owned()), "in this scenario, its own event is offered: {here:?}");
     assert!(!here.contains(&"Long trip".to_owned()), "one it switches off is not: {here:?}");
     Ok(())
@@ -1288,15 +1294,15 @@ fn a_cycle(shell: &ShellModel) -> Got<bool> {
     }
 }
 
-/// Over [`with_own_ends`], dates `point` of the event `key` from `edge` of the event itself, through the task, or for
-/// this scenario through the override, and whether the projection then finds a cycle.
+/// Over [`with_own_ends`], dates `point` of the event `key` from `edge` of the event itself, through the task "Add or
+/// change an event", or for this plan through the task "Change a shared event in this plan", and whether the projection
+/// then finds a cycle.
 fn dated_from_itself(key: &EventKey, point: Point, edge: EventEdge) -> Got<bool> {
     let (_dir, mut shell) = with_own_ends()?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
     model.apply(&mut shell, EventsIntent::Select(key.clone()));
     let at = |offset_months| Boundary::Event { id: key.id.clone(), edge, offset_months };
-    let mut over = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
     let taken = match point {
         Point::Start | Point::End => {
             task_on(&mut model, &mut shell, key)?;
@@ -1307,13 +1313,12 @@ fn dated_from_itself(key: &EventKey, point: Point, edge: EventEdge) -> Got<bool>
             confirm(&mut model, &mut shell)
         }
         Point::StartHere | Point::EndHere => {
-            if point == Point::StartHere {
-                over.start = Some(at(0));
-            } else {
-                over.end = Some(EventEndData::Until(at(12)));
-            }
-            model.apply(&mut shell, EventsIntent::SetOverride(over));
-            model.problem().map_or(Ok(()), |p| Err(p.to_owned()))
+            over_on(&mut model, &mut shell, &key.id)?;
+            over_edit(&mut model, &mut shell, |d| match point {
+                Point::StartHere => d.start = Some(at(0)),
+                _ => d.end = Some(EventEndData::Until(at(12))),
+            })?;
+            over_confirm(&mut model, &mut shell)
         }
     };
     if let Err(problem) = taken {
@@ -1342,14 +1347,16 @@ fn every_way_the_editor_offers_to_date_an_event_from_itself_is_not_a_cycle() -> 
     assert!(started_from_itself()?, "the core finds the cycle of a start from itself");
     assert!(dated_from_itself(&own, Point::Start, EventEdge::Start).is_err(), "which the task refuses");
     let points = [(Point::Start, "Starts"), (Point::End, "Ends: point")];
-    let here = [(Point::StartHere, "Starts in this scenario"), (Point::EndHere, "Ends in this scenario: point")];
+    let here = [(Point::StartHere, "Starts in this plan"), (Point::EndHere, "Ends in this plan: point")];
     for (key, name, here) in [(&own, "Own plan", &[][..]), (&shared, "Move abroad", &here[..])] {
         let (_dir, shell) = with_own_ends()?;
         let mut window = task_window(shell, &key.id)?;
         let mut offered = offered_from_itself(&mut window, name, &points)?;
-        let (_dir, shell) = with_own_ends()?;
-        let mut window = editor_on(shell, &key.id)?;
-        offered.extend(offered_from_itself(&mut window, name, here)?);
+        if !here.is_empty() {
+            let (_dir, shell) = with_own_ends()?;
+            let mut window = over_window(shell, &key.id)?;
+            offered.extend(offered_from_itself(&mut window, name, here)?);
+        }
         assert!(offered.contains(&(Point::End, EventEdge::Start)), "{name}'s end is offered its start: {offered:?}");
         for (point, edge) in offered {
             assert!(!dated_from_itself(key, point, edge)?, "{name}'s {point:?} from its {edge:?} is a cycle");
@@ -1372,6 +1379,11 @@ fn a_shared_event_dated_from_one_the_scenario_switches_off_says_so_and_one_moved
     assert!(said(&editor_on(shell, "move")?), "the move starts from the trip, switched off here");
     let (_dir, shell) = with_own_ends()?;
     assert!(!said(&editor_on(shell, "move")?), "the scenario moves it to start from the visit");
+    // The task that changes it in this plan says so too, where "Happens in this plan" or "Reset" can bring it back (#507).
+    let (_dir, shell) = with_anchors(false)?;
+    assert!(said(&over_window(shell, "move")?), "the task: the move starts from the trip, switched off here");
+    let (_dir, shell) = with_own_ends()?;
+    assert!(!said(&over_window(shell, "move")?), "the task: the plan moves it to start from the visit");
     Ok(())
 }
 
