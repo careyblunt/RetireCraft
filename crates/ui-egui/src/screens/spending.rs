@@ -556,7 +556,8 @@ impl SpendingModel {
         let Some(reading) = &self.reading else { return };
         let household = reading.household.id.clone();
         let scenario = self.scenario_id();
-        let name = self.expenses().into_iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone());
+        // Named as the task's first question names it, so two expenses of one name are told apart (#512 review).
+        let name = self.expense_item_name(id);
         let request = RemoveStream { household: &household, scenario: &scenario, id, confirm: false };
         let preview =
             retirecraft_ops::call(&reading.session, REMOVE_STREAM, args(&request)).and_then(read::<RemovalPreview>);

@@ -364,3 +364,20 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     assert!(tile.top() >= region.top() && tile.bottom() <= region.bottom(), "the tile is in view: {tile:?} {region:?}");
     Ok(())
 }
+
+#[test]
+fn escape_with_the_removal_question_open_answers_only_the_question() -> Got<()> {
+    let (_dir, mut window, shell) = settled_window()?;
+    let generation = shell.borrow().model.generation();
+    choose_expense(&mut window, "Living costs");
+    let reached = tab_to(&mut window, "Remove the expense");
+    assert!(focused_name(&window).starts_with("Remove the expense"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_some(), "the question is asked");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape closes the question");
+    assert!(task_open(&window), "and leaves the task open on the expense");
+    assert!(window.by_label("Keep editing").is_none(), "without asking about the task");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    Ok(())
+}

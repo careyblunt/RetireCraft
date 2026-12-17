@@ -772,3 +772,28 @@ fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
     assert!(reached[3].starts_with("Back to Spending"), "F6 lands on the task's first control: {reached:?}");
     Ok(())
 }
+
+#[test]
+fn removing_one_of_two_expenses_of_one_name_names_it_as_the_task_tells_them_apart() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Holidays", 1_000.0);
+    model.refresh(&shell);
+    add_discretionary(&mut model, &mut shell, "Holidays", 2_000.0);
+    model.refresh(&shell);
+    let items = model.expense_items();
+    let second = items.iter().find(|i| i.name == "Holidays (2)").map(|i| i.key.clone());
+    let second = second.ok_or_else(|| format!("the first question tells the two apart: {items:?}"))?;
+    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+    model.apply(&mut shell, SpendingIntent::ChooseExpense(Some(second.clone())));
+    model.apply(&mut shell, SpendingIntent::AskRemove(second.clone()));
+    let asked = model.removal().map(|r| r.name.clone());
+    assert_eq!(asked.as_deref(), Some("Holidays (2)"), "the question names the expense as the task does");
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::ConfirmRemove);
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("Holidays (2)")), "and so does the live region: {said:?}");
+    model.refresh(&shell);
+    assert!(model.expenses().iter().all(|s| s.id != second), "the one chosen is removed");
+    Ok(())
+}

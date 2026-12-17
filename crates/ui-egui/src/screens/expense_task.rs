@@ -414,7 +414,7 @@ impl SpendingModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::spending::SpendingIntent;
+    use crate::screens::spending::{RuleKind, SpendingIntent};
     use crate::shell::{Intent, Source};
     use retirecraft_ops::{Session, sample};
     use retirecraft_store::Store;
@@ -521,6 +521,93 @@ mod tests {
         let task = model.expense_task().ok_or("the task stays open")?;
         assert_eq!(task.draft.name, "Renamed costs", "with what was typed");
         assert_eq!(task.which.as_deref(), Some(id.as_str()), "on the expense chosen");
+        Ok(())
+    }
+
+    /// Puts `stream` on the current plan whole, as another screen, the command line or an undo would.
+    fn put_elsewhere(shell: &mut ShellModel, stream: &StreamItem) -> Got<()> {
+        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let request = json!({ "household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "stream": stream });
+        shell.command(UPDATE_STREAM, request)?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_kind_changed_elsewhere_is_not_put_back_and_closes_the_task() -> Got<()> {
+        let (_dir, mut shell, mut model, id) = typed_task()?;
+        let mut changed = held(&shell, &id).ok_or("the expense")?;
+        changed.class = match changed.class {
+            SpendingClass::Essential => SpendingClass::Discretionary,
+            SpendingClass::Discretionary => SpendingClass::Essential,
+        };
+        put_elsewhere(&mut shell, &changed)?;
+        model.confirm_expense(&mut shell);
+        let now = held(&shell, &id).map(|s| s.class);
+        assert_eq!(now, Some(changed.class), "a confirm not yet told of it does not put the old kind back");
+        model.refresh(&shell);
+        assert!(model.expense_task().is_none(), "the task closes once the change is read");
+        Ok(())
+    }
+
+    #[test]
+    fn a_confirmed_change_keeps_what_the_task_does_not_ask_about() -> Got<()> {
+        let (_dir, mut shell, mut model, id) = typed_task()?;
+        // A survivor's share, which only the command line sets on an expense, on one owned by a person.
+        let person = read_household(&shell)?.household.people.first().map(|p| p.id.clone()).ok_or("a person")?;
+        let mut set = held(&shell, &id).ok_or("the expense")?;
+        set.owner = Some(person);
+        set.survivor_percentage = Some(0.5);
+        put_elsewhere(&mut shell, &set)?;
+        let before = held(&shell, &id).ok_or("the expense")?;
+        assert_eq!(before.survivor_percentage, Some(0.5), "the share is set");
+        model.refresh(&shell);
+        model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+        model.apply(&mut shell, SpendingIntent::ChooseExpense(Some(id.clone())));
+        let mut draft = model.expense_task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+        draft.name = "Renamed costs".to_owned();
+        model.edit_expense(draft);
+        model.confirm_expense(&mut shell);
+        assert!(model.expense_task().is_none(), "the change is saved: {:?}", model.expense_task().map(|t| &t.problem));
+        let after = held(&shell, &id).ok_or("the expense")?;
+        assert_ne!(after.name, before.name, "the name is changed");
+        assert_eq!(after.survivor_percentage, before.survivor_percentage, "the survivor's share is kept");
+        assert_eq!(after.rest, before.rest, "and every field the screen does not name");
+        Ok(())
+    }
+
+    #[test]
+    fn typing_after_a_refusal_of_the_whole_task_takes_the_refusal_away() -> Got<()> {
+        let (_dir, mut shell, mut model, _) = typed_task()?;
+        shell.apply(Intent::SetWhatIf(true));
+        model.confirm_expense(&mut shell);
+        let problem = model.expense_task().and_then(|t| t.problem.clone());
+        assert!(matches!(problem, Some((ExpenseField::Whole, _))), "the confirm is refused: {problem:?}");
+        let mut draft = model.expense_task().map(|t| t.draft.clone()).ok_or("the task stays open")?;
+        draft.name.push('s');
+        model.edit_expense(draft);
+        let problem = model.expense_task().and_then(|t| t.problem.clone());
+        assert!(problem.is_none(), "what was said no longer stands once the user answers: {problem:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_problem_the_hub_shows_is_not_carried_into_the_task_opened_after_it() -> Got<()> {
+        let (_dir, mut shell, mut model, _) = typed_task()?;
+        model.apply(&mut shell, SpendingIntent::CloseExpenseTask);
+        assert!(model.expense_task().is_none(), "the task is closed");
+        // A release on the wrong side of the trigger: the rule is held, and the hub says why.
+        let mut draft = model.rule_draft();
+        draft.kind = RuleKind::Guardrail;
+        model.apply(&mut shell, SpendingIntent::EditRule(draft));
+        let mut draft = model.rule_draft();
+        draft.trigger = Some(1.2);
+        draft.release = Some(0.8);
+        draft.cut = Some(0.1);
+        model.apply(&mut shell, SpendingIntent::EditRule(draft));
+        assert!(model.problem().is_some(), "the hub shows a problem");
+        model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
+        assert!(model.expense_task().is_some(), "the task opens");
+        assert!(model.problem().is_none(), "without the hub's problem: {:?}", model.problem());
         Ok(())
     }
 }
