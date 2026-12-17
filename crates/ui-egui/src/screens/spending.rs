@@ -3,7 +3,8 @@
 //! into a [`SpendingIntent`], and [`SpendingModel::apply`] carries it out through the shell's one command path (C4,
 //! C5). The run that shows the rule's cuts and the sustainable spending is the shell's ([`super::spending_run`]). An
 //! expense is added, changed or removed in the "Add or change an expense" task ([`super::expense_task`], #501): the
-//! screen keeps no selection of its own.
+//! screen keeps no selection of its own. The run's settings are changed in the "Change the sustainable spending search"
+//! task ([`super::search_task`], #503).
 //!
 //! The rule is set in the "Set the spending rule" task ([`super::rule_task`], #502). The rule is one the user sets; the
 //! screen never suggests one (R17, §7.9).
@@ -16,6 +17,7 @@ use super::data::{
 };
 use super::expense_task::{ExpenseDraft, ExpenseTask};
 use super::rule_task::{RuleDraft, RuleTask};
+use super::search_task::{SearchIntent, SearchTask};
 use super::task::TaskPlace;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -51,6 +53,19 @@ pub enum SpendingIntent {
     ConfirmRule,
     /// Close the rule task, dropping its draft.
     CloseRuleTask,
+    /// Something asked of the "Change the sustainable spending search" task (#503).
+    Search(SearchIntent),
+}
+
+/// A task of the Spending screen, for one to make way for another: one shows at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TaskKind {
+    /// "Add or change an expense".
+    Expense,
+    /// "Set the spending rule".
+    Rule,
+    /// "Change the sustainable spending search".
+    Search,
 }
 
 /// The Spending screen's state.
@@ -63,6 +78,10 @@ pub struct SpendingModel {
     error: Option<String>,
     /// The "Add or change an expense" task, while it is open ([`super::expense_task`]).
     pub(super) task: Option<ExpenseTask>,
+    /// The "Change the sustainable spending search" task, while it is open ([`super::search_task`]).
+    pub(super) search: Option<SearchTask>,
+    /// How many times the search task has opened.
+    pub(super) search_serial: u64,
     removal: Option<PendingRemoval>,
     /// The "Set the spending rule" task, while it is open ([`super::rule_task`]).
     pub(super) rule_task: Option<RuleTask>,
@@ -77,6 +96,7 @@ pub struct SpendingModel {
 impl SpendingModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
+        self.close_search_if_moved(shell);
         let now = stamp(shell);
         let here = TaskPlace::of(shell);
         if now.is_none() || (now == self.stamp && here == self.place) {
@@ -236,6 +256,7 @@ impl SpendingModel {
             SpendingIntent::EditRule(draft) => self.edit_rule(draft),
             SpendingIntent::ConfirmRule => self.confirm_rule(shell),
             SpendingIntent::CloseRuleTask => self.close_rule_task(),
+            SpendingIntent::Search(intent) => self.apply_search(shell, intent),
         }
     }
 
@@ -275,6 +296,50 @@ impl SpendingModel {
     fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
+    }
+
+    /// Makes way for the task `opening`, since one task shows at a time (docs/ui-style-guide.md §4): another open with
+    /// something typed is kept, what was typed with it, and says why at its top and in the live region, and `false` is
+    /// returned; one with nothing typed closes.
+    pub(super) fn make_way(&mut self, opening: TaskKind) -> bool {
+        let then = match opening {
+            TaskKind::Expense => tr("add the expense"),
+            TaskKind::Rule => tr("set the rule"),
+            TaskKind::Search => tr("change the search"),
+        };
+        if opening != TaskKind::Expense
+            && let Some(task) = self.task.as_mut()
+        {
+            if task.changed() {
+                let why = trf(
+                    "Add or change an expense is still open with what was typed: save it or cancel it, then {then}.",
+                    &[("then", then)],
+                );
+                task.kept = Some(why.clone());
+                self.said.push(why);
+                return false;
+            }
+            self.task = None;
+            self.removal = None;
+        }
+        if opening != TaskKind::Rule && self.keep_rule_task(then) {
+            return false;
+        }
+        if opening != TaskKind::Search
+            && let Some(task) = self.search.as_mut()
+        {
+            if task.changed() {
+                let why = trf(
+                    "Change the sustainable spending search is still open with what was typed: search again or cancel it, then {then}.",
+                    &[("then", then)],
+                );
+                task.kept = Some(why.clone());
+                self.said.push(why);
+                return false;
+            }
+            self.search = None;
+        }
+        true
     }
 
     /// Previews the removal of expense `id` in the session the screen reads (the copy, in the what-if mode), so nothing

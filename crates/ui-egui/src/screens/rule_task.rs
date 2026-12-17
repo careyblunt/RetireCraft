@@ -9,7 +9,7 @@
 
 use super::common::{Names, boundary_words, commit, read_household};
 use super::data::{Boundary, GuardrailMeasureItem, RestoreItem, SetSpendingRule, SpendingRuleItem, args};
-use super::spending::SpendingModel;
+use super::spending::{SpendingModel, TaskKind};
 use super::spending_run::{RuleSetAside, SpendingRun, set_aside_why};
 use super::task::{TaskPlace, TileStatus};
 use crate::i18n::{tr, tr_text, trf};
@@ -318,7 +318,11 @@ impl SpendingModel {
 
     /// Opens the task on the current plan's rule. One already open is kept as it is.
     pub(super) fn open_rule_task(&mut self) {
-        if self.rule_task.is_some() || self.task.is_some() {
+        if self.rule_task.is_some() {
+            return;
+        }
+        // One task shows at a time: another, with something typed, is kept, and says why (#503).
+        if !self.make_way(TaskKind::Rule) {
             return;
         }
         if self.reading.is_none() || self.scenario().is_none() {

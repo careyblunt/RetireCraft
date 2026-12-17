@@ -9,8 +9,8 @@ use super::rule_task::{
 };
 use super::spending::{SpendingIntent, SpendingModel};
 use super::spending_run::RuleSetAside;
-use super::spending_view::{Drawn, SpendingScreen};
-use super::task::{FrameDrawn, TaskEnd, TaskTile, TaskWords, tile_grid};
+use super::spending_view::{Drawn, Opens, SpendingScreen, opens_tiles};
+use super::task::{FrameDrawn, TaskEnd, TaskTile, TaskWords};
 use crate::i18n::{tr, trf};
 use crate::outline;
 use craft::behavior::IconId;
@@ -42,8 +42,15 @@ pub(super) fn rule_alert_key(field: RuleField) -> Option<String> {
 
 impl SpendingScreen {
     /// The spending rule's part of the hub: its heading and the "Set the spending rule" tile (docs/ui-style-guide.md
-    /// §3), whose status says whether a rule is set, or that the last run, `set_aside`, set it aside and why.
-    pub(super) fn rule_tile(&mut self, ui: &mut Ui, set_aside: Option<&RuleSetAside>, out: &mut Drawn) {
+    /// §3), whose status says whether a rule is set, or that the last run, `set_aside`, set it aside and why; then
+    /// `search_tile`, "Change the sustainable spending search" (#503), as the Spending rule hub will hold them (#509).
+    pub(super) fn rule_tile(
+        &mut self,
+        ui: &mut Ui,
+        set_aside: Option<&RuleSetAside>,
+        search_tile: TaskTile,
+        out: &mut Drawn,
+    ) {
         let model = &self.model;
         outline::heading(ui, trf("Spending rule in {scenario}", &[("scenario", &model.scenario_name())]));
         let tile = TaskTile {
@@ -52,12 +59,8 @@ impl SpendingScreen {
             description: tr("Sets a rule you choose for cutting discretionary spending, or no rule.").to_owned(),
             status: model.rule_tile_status(set_aside),
         };
-        let shown = tile_grid(ui, TILES, &[tile], None);
-        out.rule_tile = shown.buttons.first().copied().flatten();
+        opens_tiles(ui, TILES, &[(tile, Opens::Rule), (search_tile, Opens::Search)], out);
         out.first = out.first.or(out.rule_tile);
-        if shown.pressed.is_some() {
-            out.intents.push(SpendingIntent::OpenRuleTask);
-        }
     }
 
     /// The "Set the spending rule" task screen (docs/ui-style-guide.md §4): whether there is a rule, then the
