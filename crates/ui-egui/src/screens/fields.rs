@@ -174,6 +174,14 @@ impl Buffers {
     pub fn alert_of(&self, key: &str) -> Option<&String> {
         self.alerts.get(key)
     }
+
+    /// Lets the number field under `key` show its value in force again when it holds none: for a value that became
+    /// known after the field was first drawn empty. A number it holds, typed or shown, is kept, and so is its alert.
+    pub fn refill_empty_number(&mut self, key: &str) {
+        if self.numbers.get(key).is_some_and(Option::is_none) {
+            self.numbers.remove(key);
+        }
+    }
 }
 
 /// What a field holds as typed, a number or a text, compared to see whether it was typed in since ([`Buffers::typed`]).

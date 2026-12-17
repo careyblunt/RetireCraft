@@ -122,6 +122,7 @@ const NOT_TEXT: &[&str] = &[
     "new-expense",
     "set-spending-rule",
     "set-spending-guardrail",
+    "change-search",
     "new-move",
     "new-phase",
     "new-conversion",

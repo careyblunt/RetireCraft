@@ -4,8 +4,8 @@
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::spending::{
-    HEADING, RULE_HEADING, RULE_TILE, TILE, add_discretionary, landed, polled_until, quick_shell, rule_draft, screen,
-    turn_on_guardrail,
+    HEADING, RULE_HEADING, RULE_TILE, SEARCH_TILE, TILE, add_discretionary, landed, polled_until, quick_shell,
+    rule_draft, screen, turn_on_guardrail,
 };
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Event, Key, Modifiers, vec2};
@@ -640,7 +640,12 @@ fn both_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     // shows (#515 review).
     assert!(expense.right() <= region.right(), "the expense tile is not cut at the right: {expense:?} {region:?}");
     assert!(rule.right() <= region.right(), "nor the rule's: {rule:?} {region:?}");
-    // Each grid holds one tile, so each tile has the same room: one wider than the other spilled past its cell.
-    assert!((expense.width() - rule.width()).abs() < 1.0, "the tiles are as wide as each other: {expense:?} {rule:?}");
+    // The rule's grid also holds the search's tile (#503), beside the rule's in the same row: each has the same room,
+    // so one wider than the other spilled past its cell.
+    let search = bounds(SEARCH_TILE).ok_or("the search tile's panel")?;
+    assert!(search.right() <= region.right(), "nor the search's: {search:?} {region:?}");
+    assert!(search.bottom() <= region.bottom(), "the search's tile is in view: {search:?} {region:?}");
+    assert!(search.left() >= rule.right(), "the search's tile sits beside the rule's: {rule:?} {search:?}");
+    assert!((search.width() - rule.width()).abs() < 1.0, "the tiles are as wide as each other: {rule:?} {search:?}");
     Ok(())
 }

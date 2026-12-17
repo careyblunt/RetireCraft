@@ -1216,6 +1216,12 @@ impl ShellModel {
         self.spending.as_mut().map(|c| &mut c.run)
     }
 
+    /// The settings the Spending screen's run asks for: those [`ShellModel::set_spending_settings`] set last. Read
+    /// without starting a run.
+    pub fn spending_settings(&self) -> SpendingSettings {
+        self.spending_settings
+    }
+
     /// Runs the Spending screen's run again at `settings`, over the household as it is now: they are the run's
     /// settings, not the household's, so nothing is saved or journalled. Settings equal to those in use change nothing.
     /// Set before the screen is first shown, they are the first run's: no run starts at other settings first.
