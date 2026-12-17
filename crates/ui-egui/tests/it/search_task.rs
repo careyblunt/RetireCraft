@@ -14,9 +14,10 @@ use retirecraft_ui::screens::needs::AddForm;
 use retirecraft_ui::screens::search_task::{SearchIntent, search_tile_status};
 use retirecraft_ui::screens::spending::{MeasureKind, RuleKind, SpendingIntent};
 use retirecraft_ui::screens::spending_run::{Scope, Settings};
+use retirecraft_ui::screens::spending_view::SpendingScreen;
 use retirecraft_ui::screens::task::TileStatus;
-use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
-use std::cell::RefCell;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The task's confirm.
@@ -345,5 +346,34 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     // In view means inside the screen's own region, above the status bar, not merely inside the window (#498 review).
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
     assert!(tile.top() >= region.top() && tile.bottom() <= region.bottom(), "the tile is in view: {tile:?} {region:?}");
+    Ok(())
+}
+
+#[test]
+fn the_share_shows_the_default_once_a_result_says_it_with_the_task_open() -> Got<()> {
+    let (_dir, shell) = quick_shell()?;
+    let shell = Rc::new(RefCell::new(shell));
+    // Nothing polls the shell here: the run lands only when the test says so.
+    let land = Rc::new(Cell::new(false));
+    let (shown, landing) = (shell.clone(), land.clone());
+    let mut screen = SpendingScreen::default();
+    let mut window = Fixture::new(move |ui| {
+        let mut shell = shown.borrow_mut();
+        if landing.get()
+            && let Some(run) = shell.spending()
+        {
+            run.wait();
+        }
+        screen.show(ui, &mut shell);
+    });
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    open_task(&mut window);
+    let before = field_value(&window, SHARE);
+    assert!(!before.chars().any(|c| c.is_ascii_digit()), "no share is made up before a result says it: {before}");
+    land.set(true);
+    window.idle(4);
+    assert!(task_open(&window), "the task stays open as the run lands");
+    let after = field_value(&window, SHARE);
+    assert!(after.contains("80"), "the share shows the one the result was searched at: {after}");
     Ok(())
 }

@@ -104,7 +104,9 @@ pub(super) fn page(
         if let Some(why) = task.problem(SearchField::Whole) {
             Notice::new(Tone::Warn, why.to_owned()).show(ui);
         }
-        let key = field_key(&prefix(task), 1);
+        // Kept under another key until a result says the default share, so the field shows it once it is known; what
+        // was typed is the draft's, so it shows under either.
+        let key = field_key(&prefix(task), if default.is_some() { 1 } else { 2 });
         // A refused confirm is said beside the share, until it is answered.
         if let Some(why) = task.problem(SearchField::Rate)
             && buffers.alert_of(&key).is_none()
