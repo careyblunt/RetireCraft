@@ -165,6 +165,11 @@ impl Buffers {
         self.alerts.insert(key.to_owned(), why);
     }
 
+    /// Drops why the field under `key` was last refused: for a refusal that another field's answer took away.
+    pub fn unalert(&mut self, key: &str) {
+        self.alerts.remove(key);
+    }
+
     /// Why the field under `key` was last refused, until a value is typed into it again.
     pub fn alert_of(&self, key: &str) -> Option<&String> {
         self.alerts.get(key)

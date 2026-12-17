@@ -584,21 +584,44 @@ pub struct RuleSetAside {
     pub reason: String,
 }
 
+/// Why the core set the rule aside, by its code and reason: in a few words, for the rule tile's status line, and as the
+/// clause of the run's own sentence ([`set_aside_text`]).
+pub fn set_aside_why(why: &RuleSetAside) -> (&'static str, &'static str) {
+    match (why.code.as_str(), why.reason.as_str()) {
+        ("spending_rule_nothing_to_cut", _) => {
+            (tr("no discretionary spending to cut"), tr("the scenario has no discretionary expenses for it to cut"))
+        }
+        (_, "release_on_the_wrong_side") => (
+            tr("the release is on the wrong side of the trigger"),
+            tr("its release is on the wrong side of its trigger for what it measures"),
+        ),
+        (_, "restore") => {
+            (tr("a share is out of range"), tr("the share given back each tax year is not above 0% and at most 100%"))
+        }
+        (_, "values") => (
+            tr("a share is out of range"),
+            tr("the trigger and release are not above 0, or the cut is not between 0% and 100%"),
+        ),
+        (_, "no_planned_withdrawal_at_reference") => (
+            tr("no withdrawal at the first retirement"),
+            tr(
+                "the single path draws nothing from savings at the first retirement, so there is no withdrawal rate to measure",
+            ),
+        ),
+        (_, "assumption_not_entered") => {
+            (tr("an assumption is not entered"), tr("an assumption it is measured against is not entered"))
+        }
+        ("spending_rule_not_reached", _) => {
+            (tr("the first retirement is after the plan ends"), tr("the first retirement comes after the plan ends"))
+        }
+        _ => (tr("the rule did not act"), tr("of a problem with its settings")),
+    }
+}
+
 /// Why the rule did not act, in words, with no judgement of it (R17); the warning's code in the details, as every
 /// warning's is ([`crate::sentences::said`]).
 pub fn set_aside_text(why: &RuleSetAside) -> Said {
-    let because = match (why.code.as_str(), why.reason.as_str()) {
-        ("spending_rule_nothing_to_cut", _) => tr("the scenario has no discretionary expenses for it to cut"),
-        (_, "release_on_the_wrong_side") => tr("its release is on the wrong side of its trigger for what it measures"),
-        (_, "restore") => tr("the share given back each tax year is not above 0% and at most 100%"),
-        (_, "values") => tr("the trigger and release are not above 0, or the cut is not between 0% and 100%"),
-        (_, "no_planned_withdrawal_at_reference") => tr(
-            "the single path draws nothing from savings at the first retirement, so there is no withdrawal rate to measure",
-        ),
-        (_, "assumption_not_entered") => tr("an assumption it is measured against is not entered"),
-        ("spending_rule_not_reached", _) => tr("the first retirement comes after the plan ends"),
-        _ => tr("of a problem with its settings"),
-    };
+    let (_, because) = set_aside_why(why);
     Said {
         sentence: trf(
             "The spending rule did not act in this run, because {because}. The results are without the rule, so nothing was cut.",
