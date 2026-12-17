@@ -34,6 +34,8 @@ pub mod income;
 pub mod income_run;
 pub mod income_view;
 pub mod needs;
+pub mod rule_task;
+pub mod rule_task_view;
 pub mod scenarios;
 pub mod scenarios_view;
 pub mod search_task;

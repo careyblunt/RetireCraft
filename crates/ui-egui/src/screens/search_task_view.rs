@@ -23,8 +23,8 @@ use craft::theme::variant::Tone;
 use craft::ui::contract::{Entry, Show as _};
 use craft::ui::notices::Notice;
 
-/// The icon of the tile: settings to adjust.
-const ICON: IconId = IconId::new("adjustments");
+/// The icon of the tile: a search. Not `adjustments`, which is the rail's Preferences icon.
+const ICON: IconId = IconId::new("search");
 
 /// The mark the task's field keys start with, before the serial of its opening: no other key of the screen starts with
 /// it (the rule's fields use `!`, the expense task `$`, the charts `#` and `%`).

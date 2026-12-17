@@ -99,6 +99,12 @@ const COLUMNS: [&[ColumnWidth]; 4] = [
 ///
 /// `focus`, when set, is the tile whose button takes the focus: the tile whose task has just closed (§4).
 pub fn tile_grid(ui: &mut Ui, key: &str, tiles: &[TaskTile], focus: Option<usize>) -> Tiles {
+    // The grid takes the whole width it is given, whatever else the hub shows: else a measuring run sizes its fill
+    // columns from the tiles' own unwrapped width, and a tile spills past its cell (#515 review).
+    let room = ui.available_width();
+    if room.is_finite() {
+        ui.set_min_width(room);
+    }
     let tokens = Env::of(ui).tokens.clone();
     let least = LeastWidth::Dialog.points(&tokens);
     let gap = tokens.space.gap.section;

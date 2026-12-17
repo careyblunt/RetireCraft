@@ -8,7 +8,7 @@ use super::data::{
     Boundary, Growth, IncomeCharacter, PutStream, SpendingClass, StreamDirection, StreamItem, StreamKind, args,
 };
 use super::home_debts_tasks::told_apart;
-use super::spending::SpendingModel;
+use super::spending::{SpendingModel, TaskKind};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -244,6 +244,10 @@ impl SpendingModel {
             }
             return;
         }
+        // One task shows at a time: another, with something typed, is kept, and says why (#502, #503).
+        if !self.make_way(TaskKind::Expense) {
+            return;
+        }
         if self.reading.is_none() || self.scenario().is_none() {
             return;
         }
@@ -414,7 +418,7 @@ impl SpendingModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screens::spending::{RuleKind, SpendingIntent};
+    use crate::screens::spending::SpendingIntent;
     use crate::shell::{Intent, Source};
     use retirecraft_ops::{Session, sample};
     use retirecraft_store::Store;
@@ -595,16 +599,9 @@ mod tests {
         let (_dir, mut shell, mut model, _) = typed_task()?;
         model.apply(&mut shell, SpendingIntent::CloseExpenseTask);
         assert!(model.expense_task().is_none(), "the task is closed");
-        // A release on the wrong side of the trigger: the rule is held, and the hub says why.
-        let mut draft = model.rule_draft();
-        draft.kind = RuleKind::Guardrail;
-        model.apply(&mut shell, SpendingIntent::EditRule(draft));
-        let mut draft = model.rule_draft();
-        draft.trigger = Some(1.2);
-        draft.release = Some(0.8);
-        draft.cut = Some(0.1);
-        model.apply(&mut shell, SpendingIntent::EditRule(draft));
-        assert!(model.problem().is_some(), "the hub shows a problem");
+        // The hub shows a problem, as a refused removal leaves one. The rule's inline editor that made one here is a
+        // task of its own now (#502).
+        model.problem = Some("A problem the hub shows".to_owned());
         model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
         assert!(model.expense_task().is_some(), "the task opens");
         assert!(model.problem().is_none(), "without the hub's problem: {:?}", model.problem());

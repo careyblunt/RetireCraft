@@ -9,7 +9,7 @@
 //! from are changed elsewhere, as the automation interface can. The settings are ones the user chooses, never
 //! recommendations (R17).
 
-use super::spending::SpendingModel;
+use super::spending::{SpendingModel, TaskKind};
 use super::spending_run::{Scope, Settings};
 use super::task::{TaskPlace, TileStatus};
 use crate::format::percent;
@@ -166,25 +166,6 @@ impl SpendingModel {
         }
     }
 
-    /// The expense task is asked for: this task gives way unless something is typed in it, when it is kept, and says
-    /// why. Whether the expense task may open.
-    pub(super) fn search_gives_way(&mut self) -> bool {
-        match &mut self.search {
-            Some(task) if task.changed() => {
-                let why = tr(
-                    "Change the sustainable spending search is still open with what was typed: search again or cancel it, then add the expense.",
-                );
-                self.said.push(why.to_owned());
-                task.kept = Some(why.to_owned());
-                false
-            }
-            _ => {
-                self.search = None;
-                true
-            }
-        }
-    }
-
     /// Carries out what was asked of the task.
     pub(super) fn apply_search(&mut self, shell: &mut ShellModel, intent: SearchIntent) {
         match intent {
@@ -205,22 +186,14 @@ impl SpendingModel {
         }
     }
 
-    /// Opens the task on the run's settings as they are. One already open stays as it is. One task is open at a time:
-    /// the expense task, open with something typed, is kept and says why; with nothing typed it gives way.
+    /// Opens the task on the run's settings as they are. One already open stays as it is.
     fn open_search_task(&mut self, shell: &ShellModel) {
         if self.search.is_some() || self.reading.is_none() || self.scenario().is_none() {
             return;
         }
-        if let Some(expense) = self.task.as_mut() {
-            if expense.changed() {
-                let why = tr(
-                    "Add or change an expense is still open with what was typed: save it or cancel it, then change the search.",
-                );
-                self.said.push(why.to_owned());
-                expense.kept = Some(why.to_owned());
-                return;
-            }
-            self.task = None;
+        // One task shows at a time: another, with something typed, is kept, and says why.
+        if !self.make_way(TaskKind::Search) {
+            return;
         }
         self.search_serial += 1;
         let start = SearchDraft::of(shell.spending_settings());

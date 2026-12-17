@@ -11,8 +11,9 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::needs::AddForm;
+use retirecraft_ui::screens::rule_task::RuleKind;
 use retirecraft_ui::screens::search_task::{SearchIntent, search_tile_status};
-use retirecraft_ui::screens::spending::{MeasureKind, RuleKind, SpendingIntent};
+use retirecraft_ui::screens::spending::{SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Scope, Settings};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
 use retirecraft_ui::screens::task::TileStatus;
@@ -126,16 +127,9 @@ fn the_confirm_runs_the_search_again_with_the_settings_typed_and_nothing_changes
 fn the_task_opens_and_closes_without_the_problem_the_hub_showed() -> Got<()> {
     let (_dir, mut shell) = quick_shell()?;
     let mut model = screen(&mut shell);
-    // A release on the wrong side of the trigger: the rule is held, and the hub says why.
-    let mut draft = model.rule_draft();
-    draft.kind = RuleKind::Guardrail;
-    draft.measure = MeasureKind::PlannedPath;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(1.2);
-    draft.release = Some(0.8);
-    draft.cut = Some(0.1);
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    // A refused removal leaves a problem on the hub. The rule's inline editor that made one here is a task of its own
+    // now (#502).
+    model.apply(&mut shell, SpendingIntent::AskRemove("no-such-expense".to_owned()));
     assert!(model.problem().is_some(), "the hub shows a problem");
     model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
     assert!(model.search_task().is_some(), "the task opens");
@@ -497,27 +491,88 @@ fn settings_changed_elsewhere_close_a_task_with_nothing_typed() -> Got<()> {
     Ok(())
 }
 
+/// A task of the Spending screen, for the one-at-a-time tests.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Task {
+    Expense,
+    Rule,
+    Search,
+}
+
+/// Asks for `task`, as its tile or a link does.
+fn ask(model: &mut SpendingModel, shell: &mut ShellModel, task: Task) {
+    let intent = match task {
+        Task::Expense => SpendingIntent::OpenExpenseTask,
+        Task::Rule => SpendingIntent::OpenRuleTask,
+        Task::Search => SpendingIntent::Search(SearchIntent::Open),
+    };
+    model.apply(shell, intent);
+}
+
+/// Whether `task` is open, and the note at its top saying why it was kept.
+fn open_with(model: &SpendingModel, task: Task) -> Option<Option<String>> {
+    match task {
+        Task::Expense => model.expense_task().map(|t| t.kept.clone()),
+        Task::Rule => model.rule_task().map(|t| t.kept.clone()),
+        Task::Search => model.search_task().map(|t| t.kept.clone()),
+    }
+}
+
+/// Types something in `task`, which is open.
+fn type_in(model: &mut SpendingModel, shell: &mut ShellModel, task: Task) {
+    match task {
+        Task::Expense => {
+            if let Some(mut draft) = model.expense_task().map(|t| t.draft.clone()) {
+                draft.name = "Travel".to_owned();
+                model.apply(shell, SpendingIntent::EditExpense(draft));
+            }
+        }
+        Task::Rule => {
+            if let Some(mut draft) = model.rule_task().map(|t| t.draft.clone()) {
+                draft.kind = match draft.kind {
+                    RuleKind::None => RuleKind::Guardrail,
+                    RuleKind::Guardrail => RuleKind::None,
+                };
+                model.apply(shell, SpendingIntent::EditRule(draft));
+            }
+        }
+        Task::Search => {
+            if let Some(mut draft) = model.search_task().map(|t| t.draft) {
+                draft.scope = Scope::DiscretionaryOnly;
+                model.apply(shell, SpendingIntent::Search(SearchIntent::Edit(draft)));
+            }
+        }
+    }
+}
+
 #[test]
-fn one_task_at_a_time_the_search_task_and_the_expense_task_give_way_or_are_kept() -> Got<()> {
-    let (_dir, mut shell) = quick_shell()?;
-    let mut model = screen(&mut shell);
-    // The expense task with nothing typed gives way to the search task.
-    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
-    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
-    assert!(model.expense_task().is_none() && model.search_task().is_some(), "the expense task gives way");
-    // The search task with nothing typed gives way to the expense task.
-    model.apply(&mut shell, SpendingIntent::OpenExpenseTask);
-    assert!(model.search_task().is_none() && model.expense_task().is_some(), "the search task gives way");
-    // The expense task with something typed is kept, and says why.
-    let mut draft = model.expense_task().map(|t| t.draft.clone()).ok_or("the expense task")?;
-    draft.name = "Travel".to_owned();
-    model.apply(&mut shell, SpendingIntent::EditExpense(draft));
-    model.take_said();
-    model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Open));
-    assert!(model.search_task().is_none(), "the search task does not open over it");
-    let kept = model.expense_task().ok_or("the expense task is kept")?;
-    assert_eq!(kept.draft.name, "Travel", "with what was typed");
-    assert!(kept.kept.is_some(), "and says why at its top");
-    assert!(model.take_said().iter().any(|s| s.contains("still open")), "and in the live region");
+fn one_task_at_a_time_each_gives_way_to_another_or_is_kept_with_what_was_typed() -> Got<()> {
+    let tasks = [Task::Expense, Task::Rule, Task::Search];
+    for open in tasks {
+        for asked in tasks.into_iter().filter(|t| *t != open) {
+            let (_dir, mut shell) = quick_shell()?;
+            let mut model = screen(&mut shell);
+            // With nothing typed, the open task gives way.
+            ask(&mut model, &mut shell, open);
+            assert!(open_with(&model, open).is_some(), "{open:?} opens");
+            ask(&mut model, &mut shell, asked);
+            assert!(open_with(&model, open).is_none(), "{open:?} with nothing typed gives way to {asked:?}");
+            assert!(open_with(&model, asked).is_some(), "{asked:?} opens in its place");
+            ask(&mut model, &mut shell, Task::Expense);
+            model.apply(&mut shell, SpendingIntent::CloseExpenseTask);
+            model.apply(&mut shell, SpendingIntent::CloseRuleTask);
+            model.apply(&mut shell, SpendingIntent::Search(SearchIntent::Close));
+            // With something typed, it is kept and says why, and the other does not open over it.
+            ask(&mut model, &mut shell, open);
+            type_in(&mut model, &mut shell, open);
+            model.take_said();
+            ask(&mut model, &mut shell, asked);
+            assert!(open_with(&model, asked).is_none(), "{asked:?} does not open over {open:?} with something typed");
+            let kept = open_with(&model, open).ok_or(format!("{open:?} is kept"))?;
+            assert!(kept.is_some(), "{open:?} says why at its top");
+            let said = model.take_said();
+            assert!(said.iter().any(|s| s.contains("still open")), "{open:?} says why in the live region: {said:?}");
+        }
+    }
     Ok(())
 }

@@ -11,10 +11,10 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
-use retirecraft_ops::scenarios::SET_SPENDING_RULE;
-use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
+use retirecraft_ui::screens::data::SpendingClass;
 use retirecraft_ui::screens::expense_task::{ExpenseDraft, ExpenseField};
-use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
+use retirecraft_ui::screens::rule_task::{MeasureKind, RuleDraft, RuleKind};
+use retirecraft_ui::screens::spending::{SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
 use retirecraft_ui::shell::model::ToastKind;
@@ -108,17 +108,28 @@ fn an_edit_that_changes_no_warning_does_not_say_the_spending_runs_again() -> Got
     Ok(())
 }
 
-/// Turns on a guardrail that measures the withdrawal rate, with every value typed and the release below the trigger.
-fn turn_on_guardrail(model: &mut SpendingModel, shell: &mut ShellModel) {
-    let mut draft = model.rule_draft();
+/// The "Set the spending rule" task's draft, while it is open.
+pub fn rule_draft(model: &SpendingModel) -> Option<RuleDraft> {
+    model.rule_task().map(|task| task.draft.clone())
+}
+
+/// Turns on a guardrail that measures the withdrawal rate, with every value typed and the release below the trigger,
+/// as a user does: in the "Set the spending rule" task, saved with its one confirm (#502: the inline editor is gone).
+#[track_caller]
+pub fn turn_on_guardrail(model: &mut SpendingModel, shell: &mut ShellModel) {
+    model.apply(shell, SpendingIntent::OpenRuleTask);
+    let opened = rule_draft(model);
+    assert!(opened.is_some(), "the task opens");
+    let Some(mut draft) = opened else { return };
     draft.kind = RuleKind::Guardrail;
     draft.measure = MeasureKind::WithdrawalRate;
     model.apply(shell, SpendingIntent::EditRule(draft));
-    let mut draft = model.rule_draft();
+    let Some(mut draft) = rule_draft(model) else { return };
     draft.trigger = Some(1.05);
     draft.release = Some(0.9);
     draft.cut = Some(0.5);
     model.apply(shell, SpendingIntent::EditRule(draft));
+    model.apply(shell, SpendingIntent::ConfirmRule);
 }
 
 /// The "Add or change an expense" task's draft, while it is open.
@@ -216,161 +227,6 @@ fn an_expense_without_its_yearly_amount_is_not_added_and_the_screen_says_and_ann
 }
 
 #[test]
-fn a_rule_is_held_until_its_values_are_typed_and_a_switch_of_measure_asks_for_them_again() {
-    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
-    let mut model = screen(&mut shell);
-    assert_eq!(model.rule(), SpendingRuleItem::None);
-    let generation = shell.generation();
-
-    // Turned on with nothing typed: held, nothing made up, and what is to type is said.
-    let mut draft = model.rule_draft();
-    draft.kind = RuleKind::Guardrail;
-    model.take_said();
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(model.rule_held() && !model.rule_draft().missing().is_empty(), "the switch waits for its values");
-    let said = model.take_said();
-    assert!(said.iter().any(|s| s.starts_with("Type ")), "what is to type is announced: {said:?}");
-    assert_eq!(shell.generation(), generation, "nothing was committed");
-
-    // The portfolio against the plan: released at or above the trigger, so a rule the core would act on.
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(0.8);
-    draft.release = Some(0.9);
-    draft.cut = Some(0.1);
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(!model.rule_held() && shell.generation() > generation, "complete, it is committed");
-    model.refresh(&shell);
-    assert!(matches!(model.rule(), SpendingRuleItem::Guardrail { .. }));
-
-    // Another measure: its trigger and release mean something else, so they are asked for again.
-    let generation = shell.generation();
-    let mut draft = model.rule_draft();
-    draft.measure = MeasureKind::WithdrawalRate;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(model.rule_held(), "held");
-    assert!(model.rule_draft().trigger.is_none() && model.rule_draft().release.is_none());
-    assert!(model.rule_draft().cut.is_some(), "the cut means the same under either measure");
-    assert_eq!(shell.generation(), generation, "nothing was committed");
-
-    // Restored in steps: the step is needed too.
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(1.1);
-    draft.release = Some(0.9);
-    draft.restore = RestoreKind::InSteps;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(model.rule_held() && shell.generation() == generation, "the step is needed");
-    let mut draft = model.rule_draft();
-    draft.step = Some(0.25);
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(!model.rule_held() && shell.generation() > generation, "{:?}", model.problem());
-}
-
-#[test]
-fn a_release_on_the_wrong_side_of_the_trigger_is_held_and_said_not_sent() {
-    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
-    let mut model = screen(&mut shell);
-    let generation = shell.generation();
-    let mut draft = model.rule_draft();
-    draft.kind = RuleKind::Guardrail;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    // The portfolio against the plan falls when things go badly: a release below the trigger never comes.
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(1.2);
-    draft.release = Some(0.8);
-    draft.cut = Some(0.1);
-    model.take_said();
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert_eq!(shell.generation(), generation, "nothing was committed");
-    assert!(model.rule_held(), "the draft waits");
-    let problem = model.problem().map(str::to_owned);
-    assert!(problem.as_deref().is_some_and(|p| p.contains("release")), "the screen says why: {problem:?}");
-    assert!(problem.is_some_and(|p| model.take_said().contains(&p)), "and announces it");
-}
-
-#[test]
-fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
-    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
-    // Set from outside the screen, as the command line would.
-    let rule = SpendingRuleItem::Guardrail {
-        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::PlanEnd) },
-        trigger: 1.2,
-        release: 1.0,
-        cut: 0.1,
-        restore: Default::default(),
-    };
-    let args = json!({ "household": UK, "scenario": scenario, "spending_rule": rule });
-    shell.command(SET_SPENDING_RULE, args)?;
-    let mut model = screen(&mut shell);
-    let mut draft = model.rule_draft();
-    draft.measure = MeasureKind::PlannedPath;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    let mut draft = model.rule_draft();
-    draft.measure = MeasureKind::WithdrawalRate;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(
-        model.dropped_until_text(&model.rule_draft()).is_none(),
-        "back under the withdrawal rate, nothing is dropped"
-    );
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(1.3);
-    draft.release = Some(1.1);
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(!model.rule_held(), "{:?}", model.problem());
-    model.refresh(&shell);
-    let kept = matches!(
-        model.rule(),
-        SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::WithdrawalRate { until: Some(_) }, .. }
-    );
-    assert!(kept, "the end set from outside survives the switch away and back: {:?}", model.rule());
-    Ok(())
-}
-
-#[test]
-fn a_switch_to_a_measure_with_no_end_says_the_end_is_dropped_before_it_is_committed() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
-    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
-    let person = screen(&mut shell).people().first().ok_or("a person")?.id.clone();
-    let rule = SpendingRuleItem::Guardrail {
-        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::AtRetirement(person)) },
-        trigger: 1.2,
-        release: 1.0,
-        cut: 0.1,
-        restore: Default::default(),
-    };
-    let args = json!({ "household": UK, "scenario": scenario, "spending_rule": rule });
-    shell.command(SET_SPENDING_RULE, args)?;
-    let mut model = screen(&mut shell);
-    let mut draft = model.rule_draft();
-    draft.measure = MeasureKind::PlannedPath;
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(model.rule_held(), "the switch waits for its trigger and release");
-    let warning = model.dropped_until_text(&model.rule_draft()).ok_or("the screen says the end will be dropped")?;
-    assert!(model.take_said().contains(&warning), "and announces it, before anything is committed");
-    model.refresh(&shell);
-    assert_eq!(model.rule(), rule, "nothing is committed yet");
-
-    let mut draft = model.rule_draft();
-    draft.trigger = Some(0.8);
-    draft.release = Some(0.9);
-    model.apply(&mut shell, SpendingIntent::EditRule(draft));
-    assert!(!model.rule_held(), "{:?}", model.problem());
-    let said = model.take_said();
-    assert!(!said.contains(&warning), "said once, not again at the commit: {said:?}");
-    assert!(said.iter().any(|s| s.contains("no longer stops applying")), "the commit says what it dropped: {said:?}");
-    model.refresh(&shell);
-    let planned =
-        matches!(model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
-    assert!(planned, "{:?}", model.rule());
-
-    // An end at the plan's end is no end to drop: the rule applies to the end of the plan under either measure.
-    let mut draft = model.rule_draft();
-    draft.until = Some(Boundary::PlanEnd);
-    assert!(model.dropped_until_text(&draft).is_none(), "an end at the plan's end drops nothing");
-    Ok(())
-}
-
-#[test]
 fn removing_an_expense_previews_first_and_only_the_confirm_removes_it() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
@@ -423,7 +279,7 @@ fn a_guardrail_shows_its_cuts_on_the_planned_path_and_how_often_paths_were_cut()
     let mut model = screen(&mut shell);
     add_discretionary(&mut model, &mut shell, "Holidays", 8_000.0);
     turn_on_guardrail(&mut model, &mut shell);
-    assert!(!model.rule_held(), "{:?}", model.problem());
+    assert!(model.rule_task().is_none(), "the rule is saved: {:?}", model.rule_task().map(|t| &t.problems));
     let results = finished(&mut shell)?.model().ok_or("a result")?;
     assert_eq!(results.rule_set_aside, None, "the rule acted");
     let cuts = results.cuts.as_ref().ok_or("the planned path's cuts")?;
@@ -521,7 +377,7 @@ fn a_guardrail_with_no_discretionary_spending_to_cut_says_it_did_not_act() -> Go
     let mut model = screen(&mut shell);
     assert!(model.expenses_of(SpendingClass::Discretionary).is_empty(), "the sample has none");
     turn_on_guardrail(&mut model, &mut shell);
-    assert!(!model.rule_held(), "{:?}", model.problem());
+    assert!(model.rule_task().is_none(), "the rule is saved: {:?}", model.rule_task().map(|t| &t.problems));
     shell.take_announcements();
     assert!(polled_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the run lands");
     let said = shell.take_announcements();
@@ -631,6 +487,10 @@ fn shared_names(mut names: Vec<String>) -> Vec<String> {
 pub const TILE: &str = "Add or change an expense";
 /// The heading of the task the tile opens.
 pub const HEADING: &str = "Spending: add or change an expense";
+/// The "Set the spending rule" tile's title, which its button is named by (#502).
+pub const RULE_TILE: &str = "Set the spending rule";
+/// The heading of the task the rule's tile opens.
+pub const RULE_HEADING: &str = "Spending: set the spending rule";
 /// The "Change the sustainable spending search" tile's title, which its button is named by (#503).
 pub const SEARCH_TILE: &str = "Change the sustainable spending search";
 /// The heading of the task that tile opens.
@@ -644,7 +504,9 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in [TILE, SEARCH_TILE, "Spending rule"] {
+    // The rule's inline editor is a tile now, whose task asks "Spending rule" (#502, tests/it/rule_task.rs), and so are
+    // the search's settings (#503, tests/it/search_task.rs).
+    for label in [TILE, RULE_TILE, SEARCH_TILE] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     // The hub keeps no list of expenses to pick, and no inline form (#501): an expense is chosen in its task.
