@@ -3,6 +3,7 @@
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
 use crate::events::{SAVE, TILE, add_new, confirm, edit, press, task_on};
+use crate::override_task::{OVER_TILE, over_confirm, over_edit, over_on, run};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -19,6 +20,7 @@ use retirecraft_ui::screens::data::{
 use retirecraft_ui::screens::event_task::EffectSlot;
 use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::events_view::EventsScreen;
+use retirecraft_ui::screens::override_task::OverrideIntent;
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
 use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::model::ToastKind;
@@ -191,9 +193,11 @@ fn a_scenario_override_changes_only_that_scenario() {
         scale: Some(0.5),
         ..EventOverrideData::default()
     };
-    model.apply(&mut shell, EventsIntent::SetOverride(over));
+    // Through the task "Change a shared event in this plan" (#507), which saves it with one confirm.
+    over_on(&mut model, &mut shell, &id).expect("the task opens on it");
+    over_edit(&mut model, &mut shell, |d| *d = over).expect("the draft");
+    over_confirm(&mut model, &mut shell).expect("the change is saved");
     assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
     let shown = model.row(&EventKey { scope: EventScope::Household, id: id.clone() }).expect("listed");
     assert!(shown.overridden);
     assert!(amount_in(&model, EventScope::Household, &id).is_some_and(|a| a < 6_000.0), "scaled down here");
@@ -224,7 +228,9 @@ fn detach_makes_a_scenario_copy_that_later_shared_edits_do_not_change() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = events_model(&mut shell);
     let id = add_shared(&mut model, &mut shell, "Course fees", 62, 6_000.0).expect("the event is added");
-    model.apply(&mut shell, EventsIntent::Detach);
+    // Through the task "Change a shared event in this plan" (#507).
+    over_on(&mut model, &mut shell, &id).expect("the task opens on it");
+    run(&mut model, &mut shell, OverrideIntent::Detach).expect("the event is made the plan's own");
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
     let own = EventKey { scope: EventScope::Scenario, id: id.clone() };
@@ -407,8 +413,15 @@ fn the_timeline_opens_the_event_whose_mark_was_chosen_when_there_are_two() -> Go
 fn the_event_task_asks_the_removal_question_twice_and_gives_the_focus_back() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Events)?;
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    assert!(window.by_label(TILE).is_some() && window.by_label("Reset").is_some());
+    assert!(window.by_label(TILE).is_some() && window.by_label(OVER_TILE).is_some());
     assert_eq!(no_duplicates(&control_names(&window)), Vec::<String>::new(), "no two controls share a name");
+    // The plan's change to the shared event, once the hub's, is its own task (#507): no name twice there either.
+    press(&mut window, OVER_TILE)?;
+    assert!(window.by_label("Reset to the shared event").is_none(), "nothing to reset in a plan that changes nothing");
+    assert!(window.by_label("Make this plan's own").is_some(), "the task is open on the event");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the plan's task too");
+    assert_eq!(no_duplicates(&control_names(&window)), Vec::<String>::new(), "nor in the plan's task");
+    press(&mut window, "Cancel")?;
     press(&mut window, TILE)?;
     press(&mut window, "Course fees")?;
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");

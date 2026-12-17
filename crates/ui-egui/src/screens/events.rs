@@ -18,14 +18,15 @@ use super::common::{
     warning_text,
 };
 use super::data::{
-    EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow, EventScope, EventsResult,
-    FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfEvent, OfHousehold,
-    OfScenario, OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent,
-    Repayment, SetOverride, SpendingClass, StreamDirection, Who, args,
+    EffectData, EventCategory, EventData, EventEndData, EventRow, EventScope, EventsResult, FieldSet, Growth,
+    IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold, OfScenario, OverpaymentData,
+    PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment, SpendingClass,
+    StreamDirection, Who, args,
 };
 use super::event_task::{EventTask, EventTaskDraft, task_title};
 use super::fields::pack_defaults;
 use super::home_debts::RepaymentKind;
+use super::override_task::{OverrideIntent, OverrideTask};
 use super::task::TaskPlace;
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
@@ -33,7 +34,7 @@ use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_ops::edit::LIST_KINDS;
-use retirecraft_ops::events::{CLEAR_EVENT_OVERRIDE, DETACH_EVENT, LIST_EVENTS, REMOVE_EVENT, SET_EVENT_OVERRIDE};
+use retirecraft_ops::events::{LIST_EVENTS, REMOVE_EVENT};
 use retirecraft_ops::queries::LIST_MILESTONES;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
@@ -505,12 +506,8 @@ pub enum EffectField {
 pub enum EventsIntent {
     /// Show an event.
     Select(EventKey),
-    /// The current scenario's override of the shared event shown, whole, as it is to be.
-    SetOverride(EventOverrideData),
-    /// Drop the current scenario's override of the shared event shown.
-    ClearOverride,
-    /// Make the shared event shown the current scenario's own.
-    Detach,
+    /// Something asked of the task "Change a shared event in this plan" (#507).
+    Override(OverrideIntent),
     /// Ask to remove the event the task has chosen: its preview first.
     AskRemove,
     /// Remove it, as the preview said.
@@ -561,7 +558,7 @@ pub struct EventsModel {
     pub(super) problem: Option<String>,
     warnings: Vec<Said>,
     pub(super) said: Vec<String>,
-    revision: u64,
+    pub(super) revision: u64,
     asked: u64,
     /// The task "Add or change an event", while it is open (#504).
     pub(super) task: Option<EventTask>,
@@ -572,6 +569,8 @@ pub struct EventsModel {
     /// A request to open an event found the task open with something typed and kept it: its heading is to take the
     /// focus once the screen is drawn.
     pub(super) kept_task: bool,
+    /// The task "Change a shared event in this plan", while it is open (#507).
+    pub(super) over_task: Option<OverrideTask>,
 }
 
 impl EventsModel {
@@ -590,6 +589,7 @@ impl EventsModel {
             self.removal = None;
             self.problem = None;
         }
+        self.close_override_if_moved(&here);
         self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
@@ -663,6 +663,9 @@ impl EventsModel {
             self.removal = None;
             self.problem = None;
         }
+        // The same for the task "Change a shared event in this plan", bound to its shared event and the plan's override.
+        let here = self.shell_at.clone();
+        self.close_override_if_moved(&here);
     }
 
     /// What was read, if it was.
@@ -815,6 +818,12 @@ impl EventsModel {
     /// §4).
     pub fn open(&mut self, shell: &mut ShellModel, id: &str) -> bool {
         self.refresh(shell);
+        let why = tr(
+            "Change a shared event in this plan is still open with what was typed: save it or cancel it, then open the event.",
+        );
+        if !self.override_gives_way(why) {
+            return true;
+        }
         if let Some(task) = self.task.as_mut()
             && task.changed()
         {
@@ -859,9 +868,7 @@ impl EventsModel {
                     self.revision += 1;
                 }
             }
-            EventsIntent::SetOverride(over) => self.set_override(shell, &over),
-            EventsIntent::ClearOverride => self.clear_override(shell),
-            EventsIntent::Detach => self.detach(shell),
+            EventsIntent::Override(intent) => self.apply_override(shell, intent),
             EventsIntent::AskRemove => self.ask_remove(),
             EventsIntent::ConfirmRemove => self.confirm_remove(shell),
             EventsIntent::CancelRemove => {
@@ -869,7 +876,14 @@ impl EventsModel {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
-            EventsIntent::OpenTask(preset) => self.open_task(preset),
+            EventsIntent::OpenTask(preset) => {
+                let why = tr(
+                    "Change a shared event in this plan is still open with what was typed: save it or cancel it, then add the event.",
+                );
+                if self.override_gives_way(why) {
+                    self.open_task(preset);
+                }
+            }
             EventsIntent::ChooseEvent(which) => self.choose_event(which),
             EventsIntent::EditTask(draft) => self.edit_task(*draft),
             EventsIntent::AddTaskEffect => self.add_task_effect(),
@@ -927,77 +941,6 @@ impl EventsModel {
     pub(super) fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
-    }
-
-    /// The shared event shown and the current scenario, for an override or a detach; else why there are none.
-    fn shared_in_scenario(&self) -> Result<(String, String, String), String> {
-        let scenario = self.scenario.clone().ok_or_else(|| {
-            tr("The household has no scenario, so a shared event can't be changed in one.").to_owned()
-        })?;
-        match &self.selected {
-            Some(EventKey { scope: EventScope::Household, id }) => {
-                let name = self.shared.iter().find(|e| &e.id == id).map_or_else(|| id.clone(), |e| e.name.clone());
-                Ok((scenario, id.clone(), name))
-            }
-            _ => Err(tr("Only a shared event has a scenario's override.").to_owned()),
-        }
-    }
-
-    fn set_override(&mut self, shell: &mut ShellModel, over: &EventOverrideData) {
-        let (scenario, id, name) = match self.shared_in_scenario() {
-            Ok(found) => found,
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        if self.selected_row().and_then(|r| r.over.as_ref()) == Some(over) {
-            return;
-        }
-        let household = self.household();
-        let done = trf("Changed {name} in {scenario} only.", &[("name", &name), ("scenario", &self.scenario_name())]);
-        let request = SetOverride { household: &household, scenario: &scenario, event: &id, over };
-        let outcome = commit(shell, self.reading.as_ref(), SET_EVENT_OVERRIDE, args(&request), &done);
-        self.took(outcome);
-    }
-
-    fn clear_override(&mut self, shell: &mut ShellModel) {
-        let (scenario, id, name) = match self.shared_in_scenario() {
-            Ok(found) => found,
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        let household = self.household();
-        let done = trf(
-            "{name} in {scenario} is the shared event again.",
-            &[("name", &name), ("scenario", &self.scenario_name())],
-        );
-        let request = OfEvent { household: &household, scenario: &scenario, event: &id };
-        let outcome = commit(shell, self.reading.as_ref(), CLEAR_EVENT_OVERRIDE, args(&request), &done);
-        self.took(outcome);
-    }
-
-    fn detach(&mut self, shell: &mut ShellModel) {
-        let (scenario, id, name) = match self.shared_in_scenario() {
-            Ok(found) => found,
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        let household = self.household();
-        let done = trf(
-            "{name} is now {scenario}'s own: later changes to the shared event don't reach it there.",
-            &[("name", &name), ("scenario", &self.scenario_name())],
-        );
-        let request = OfEvent { household: &household, scenario: &scenario, event: &id };
-        let outcome = commit(shell, self.reading.as_ref(), DETACH_EVENT, args(&request), &done);
-        if self.took(outcome) {
-            self.selected = Some(EventKey { scope: EventScope::Scenario, id });
-            self.revision += 1;
-        }
     }
 
     /// Previews the removal of the event the task has chosen in the session the screen reads (the copy, in the what-if

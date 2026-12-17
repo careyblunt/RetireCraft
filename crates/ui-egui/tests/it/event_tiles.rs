@@ -532,3 +532,20 @@ fn a_tile_needs_attention_only_for_its_own_events() -> Got<()> {
     assert_eq!(spending, TileStatus::Count("1 period of extra spending".to_owned()), "not the move's attention");
     Ok(())
 }
+
+/// Merge with #507: the task "Change a shared event in this plan", asked for over a tile's task with something typed,
+/// keeps that task and names it as its tile does.
+#[test]
+fn the_shared_event_task_keeps_a_tile_s_typed_task_and_names_it() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&one_of_each())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::Spending)));
+    edit(&mut model, &mut shell, |d| "Care".clone_into(&mut d.name))?;
+    model.take_said();
+    model.apply(&mut shell, retirecraft_ui::screens::override_task::OverrideIntent::Open.into());
+    assert_eq!(model.event_task().and_then(|t| t.preset), Some(NewEffect::Spending), "the tile's task is kept");
+    let said = model.take_said();
+    let why = "Add a period of extra spending is still open with what was typed";
+    assert!(said.iter().any(|s| s.starts_with(why)), "and named: {said:?}");
+    Ok(())
+}

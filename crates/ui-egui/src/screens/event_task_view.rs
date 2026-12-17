@@ -79,9 +79,9 @@ impl EventsScreen {
 
     /// The screen's task tiles (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub
     /// (#510): the life-event tiles, each opening the task with its effect already chosen (#505), then "Add or change an
-    /// event".
+    /// event", then "Change a shared event in this plan" (#507).
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
-        let tiles: Vec<TaskTile> = TILE_PRESETS
+        let mut tiles: Vec<TaskTile> = TILE_PRESETS
             .iter()
             .map(|preset| TaskTile {
                 icon: tile_icon(*preset),
@@ -90,10 +90,18 @@ impl EventsScreen {
                 status: self.model.event_tile_status(*preset),
             })
             .collect();
+        tiles.push(super::override_task_view::tile(&self.model));
         let shown = tile_grid(ui, TILES, &tiles, None);
         out.tiles = TILE_PRESETS.iter().copied().zip(shown.buttons.iter().copied()).collect();
-        if let Some(preset) = shown.pressed.and_then(|at| TILE_PRESETS.get(at)) {
-            out.intents.push(EventsIntent::OpenTask(*preset));
+        out.over.tile = shown.buttons.get(TILE_PRESETS.len()).copied().flatten();
+        match shown.pressed {
+            Some(at) if at == TILE_PRESETS.len() => out.intents.push(super::override_task::OverrideIntent::Open.into()),
+            Some(at) => {
+                if let Some(preset) = TILE_PRESETS.get(at) {
+                    out.intents.push(EventsIntent::OpenTask(*preset));
+                }
+            }
+            None => {}
         }
     }
 
