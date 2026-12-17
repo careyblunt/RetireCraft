@@ -141,6 +141,7 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.accounts.tiles",
     "retirecraft.homedebts.tiles",
     "retirecraft.spending.tiles",
+    "retirecraft.events.tiles",
     "retirecraft.spending.rule.tiles",
     // The id of the Home and debts hub's chart of what is owed on each debt (#481).
     "retirecraft.homedebts.owed",

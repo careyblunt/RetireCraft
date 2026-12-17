@@ -5,9 +5,9 @@
 //! is then checked, and one that did not happen ends the run with the reason instead of a picture of something else
 //! (AGENTS.md rule 15).
 //!
-//! The new effect form needs an event to add the effect to. When the event editor shows none, the script first adds a
-//! shared event as a user would: it opens the new event form, types a name and presses its add button. The household is
-//! a sample held in memory, so nothing is saved.
+//! The new effect form needs an event to add the effect to. When the event task offers none, the script first adds a
+//! shared event as a user would: in the task, on a new event, it types a name and presses its add button. The household
+//! is a sample held in memory, so nothing is saved.
 
 use crate::i18n::{tr, trf};
 use crate::launch::View;
@@ -79,9 +79,9 @@ pub enum Form {
     Phase,
     /// Withdrawals: a new conversion.
     Conversion,
-    /// The event editor: a new shared event.
+    /// Events: the "Add or change an event" task, on a new event (#504).
     Event,
-    /// The event editor: a new effect on the event shown.
+    /// Events: the "Add or change an event" task, with the first event chosen and "Add an effect" pressed (#504).
     Effect,
 }
 
@@ -182,8 +182,7 @@ impl Form {
             Form::Move => tr("Add a move"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
-            Form::Event => tr("Add a shared event"),
-            Form::Effect => tr("Add an effect"),
+            Form::Event | Form::Effect => tr("Add or change an event"),
         }
     }
 
@@ -200,9 +199,12 @@ impl Form {
     /// (docs/ui-style-guide.md §4): its first existing item, so the picture shows an item being changed, or a new one.
     fn picks(self) -> Option<Pick> {
         match self {
-            Form::IncomeChange | Form::AccountChange | Form::Balance | Form::PropertyChange | Form::Value => {
-                Some(Pick::First)
-            }
+            Form::IncomeChange
+            | Form::AccountChange
+            | Form::Balance
+            | Form::PropertyChange
+            | Form::Value
+            | Form::Effect => Some(Pick::First),
             Form::PensionIncomeChange => Some(Pick::Last),
             Form::Person => Some(Pick::New),
             _ => None,
@@ -235,7 +237,7 @@ impl Form {
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
             Form::Event => tr("Add the event"),
-            Form::Effect => tr("Add the effect"),
+            Form::Effect => tr("Save the changes"),
         }
     }
 }
@@ -316,6 +318,10 @@ impl Script {
             if form.picks().is_some() {
                 steps.push_back(Step::Pick(form));
             }
+            // A new effect is added to the event chosen, as a user adds one, in what is typed (#504).
+            if form == Form::Effect {
+                steps.push_back(Step::Press(tr("Add an effect").to_owned()));
+            }
             steps.push_back(Step::Opened(form));
             if form == Form::Guardrail {
                 steps.extend(guardrail_steps());
@@ -384,11 +390,7 @@ impl Script {
         let result = match (&step, tree.as_deref()) {
             (Step::Check, _) => self.check(shell),
             (_, None) => Err(tr("The window gave no accessibility tree.").to_owned()),
-            (Step::Open(Form::Effect), Some(tree))
-                if !self.seeded
-                    && control(tree, Form::Effect.opener()).is_none()
-                    && control(tree, Form::Event.opener()).is_some() =>
-            {
+            (Step::Pick(Form::Effect), Some(tree)) if !self.seeded && !has_item(tree) => {
                 self.seeded = true;
                 self.seed();
                 Ok(())
@@ -439,15 +441,14 @@ impl Script {
         }
     }
 
-    /// Puts first the steps that add a shared event, as a user adds one, and then open the new effect form on it.
+    /// Puts first the steps that add a shared event in the task opened on a new one, as a user adds one, and then open
+    /// the task again and choose it.
     fn seed(&mut self) {
-        let field = trf("{effect}: {field}", &[("effect", tr("New event")), ("field", tr("Name"))]);
         let steps = [
-            Step::Open(Form::Event),
-            Step::Opened(Form::Event),
-            Step::Type { field, text: tr("Example event").to_owned() },
+            Step::Type { field: tr("Name").to_owned(), text: tr("Example event").to_owned() },
             Step::Press(Form::Event.submit().to_owned()),
             Step::Open(Form::Effect),
+            Step::Pick(Form::Effect),
         ];
         for step in steps.into_iter().rev() {
             self.steps.push_front(step);
@@ -502,6 +503,13 @@ fn in_order(tree: &AccessTree) -> Vec<NodeKey> {
 /// The first control named `label`.
 fn control(tree: &AccessTree, label: &str) -> Option<NodeKey> {
     in_order(tree).into_iter().find(|key| name(tree, *key) == Some(label) && is_interactive(tree, *key))
+}
+
+/// Whether the task's first question offers an existing item: a radio button other than "A new one".
+fn has_item(tree: &AccessTree) -> bool {
+    in_order(tree).into_iter().any(|key| {
+        tree.role_of(key) == Some(Role::Node(AccessRole::RadioButton)) && name(tree, key) != Some(tr("A new one"))
+    })
 }
 
 /// Presses the button that opens `form`, through its AccessKit node, as an assistive technology or the automation

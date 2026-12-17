@@ -17,6 +17,8 @@ pub mod data;
 pub mod debt_task;
 pub mod debt_task_view;
 pub mod event_fields;
+pub mod event_task;
+pub mod event_task_view;
 pub mod events;
 pub mod events_view;
 pub mod expense_task;

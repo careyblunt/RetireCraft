@@ -9,6 +9,7 @@ mod contributions_task;
 mod create;
 mod debt_task;
 mod empty;
+mod event_task;
 mod events;
 mod expense_task;
 mod figures;
