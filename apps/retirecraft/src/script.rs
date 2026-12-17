@@ -90,6 +90,12 @@ pub enum Form {
     ExtraSpending,
     /// Events: the "Add a period of extra income" task, on a new one (#505).
     ExtraIncome,
+    /// Events: the "Buy a property" task, on a new one (#506).
+    Purchase,
+    /// Events: the "Sell a property" task, on a new one (#506).
+    Sale,
+    /// Events: the "Pay off a debt early" task, on a new one (#506).
+    Repayment,
     /// Events: the "Add or change an event" task, on a new event (#504).
     Event,
     /// Events: the "Add or change an event" task, with the first event chosen and "Add an effect" pressed (#504).
@@ -100,7 +106,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 29] = [
+    pub const ALL: [Form; 32] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -127,6 +133,9 @@ impl Form {
         Form::PaymentIn,
         Form::ExtraSpending,
         Form::ExtraIncome,
+        Form::Purchase,
+        Form::Sale,
+        Form::Repayment,
         Form::Event,
         Form::Effect,
         Form::Override,
@@ -161,6 +170,9 @@ impl Form {
             Form::PaymentIn => "new-payment-in",
             Form::ExtraSpending => "new-extra-spending",
             Form::ExtraIncome => "new-extra-income",
+            Form::Purchase => "new-property-purchase",
+            Form::Sale => "new-property-sale",
+            Form::Repayment => "new-early-repayment",
             Form::Event => "new-event",
             Form::Effect => "new-effect",
             Form::Override => "change-shared-event",
@@ -188,6 +200,9 @@ impl Form {
             | Form::PaymentIn
             | Form::ExtraSpending
             | Form::ExtraIncome
+            | Form::Purchase
+            | Form::Sale
+            | Form::Repayment
             | Form::Event
             | Form::Effect
             | Form::Override => View::Events,
@@ -218,6 +233,9 @@ impl Form {
             Form::PaymentIn => tr("Add a one-off payment in"),
             Form::ExtraSpending => tr("Add a period of extra spending"),
             Form::ExtraIncome => tr("Add a period of extra income"),
+            Form::Purchase => tr("Buy a property"),
+            Form::Sale => tr("Sell a property"),
+            Form::Repayment => tr("Pay off a debt early"),
             Form::Event | Form::Effect => tr("Add or change an event"),
             Form::Override => tr("Change a shared event in this plan"),
         }
@@ -279,6 +297,9 @@ impl Form {
             Form::PaymentIn => tr("Add the one-off payment in"),
             Form::ExtraSpending => tr("Add the period of extra spending"),
             Form::ExtraIncome => tr("Add the period of extra income"),
+            Form::Purchase => tr("Add the property purchase"),
+            Form::Sale => tr("Add the property sale"),
+            Form::Repayment => tr("Add the early repayment"),
             Form::Event => tr("Add the event"),
             Form::Effect | Form::Override => tr("Save the changes"),
         }

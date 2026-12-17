@@ -2,6 +2,8 @@
 //! extra spending" and "Add a period of extra income". Each opens the event task with its one effect already chosen:
 //! its first question offers only the events that do just that, its confirm adds an event with that one effect, its
 //! status counts those events, and the focus goes back to it when its task closes (docs/ui-style-guide.md §3, §4).
+//! Then "Buy a property", "Sell a property" and "Pay off a debt early" (#506), on the same pattern, a sale and an early
+//! repayment needing a property or a debt first.
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell};
 use crate::events::{confirm, draft, edit, field_value, put, type_into};
@@ -48,6 +50,18 @@ const TILES: [(NewEffect, &str, &str, &str); 4] = [
     ),
 ];
 
+/// The tiles of a purchase, a sale and an early repayment (#506), as [`TILES`] gives the others.
+const PROPERTY_TILES: [(NewEffect, &str, &str, &str); 3] = [
+    (NewEffect::BuyProperty, "Buy a property", "Events: buy a property", "Add the property purchase"),
+    (NewEffect::SellProperty, "Sell a property", "Events: sell a property", "Add the property sale"),
+    (NewEffect::Overpay, "Pay off a debt early", "Events: pay off a debt early", "Add the early repayment"),
+];
+
+/// Every life-event tile, in the order the hub offers them.
+fn all_tiles() -> impl Iterator<Item = (NewEffect, &'static str, &'static str, &'static str)> {
+    TILES.into_iter().chain(PROPERTY_TILES)
+}
+
 /// The England sample's cash account, which money in can go to.
 const CASH: &str = "ellis-cash";
 
@@ -88,13 +102,51 @@ fn one_of_each() -> Vec<Value> {
     ]
 }
 
-/// The ids of the events in `one_of_each` the tile with `preset` offers.
+/// A purchase of a property named `name`, the property `id` owned by `owner`, with the loan `id`-loan named "`name`
+/// loan" when `loan`, as stored.
+fn purchase(id: &str, name: &str, owner: &str, loan: bool) -> Value {
+    let loan = if loan {
+        json!({ "id": format!("{id}-loan"), "name": format!("{name} loan"), "amount": 100_000.0, "annual_rate": 0.05,
+            "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } })
+    } else {
+        Value::Null
+    };
+    json!({ "BuyProperty": {
+        "property": { "id": id, "name": name, "usage": "Other", "owners": [[owner, 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 200_000.0, "costs": 5_000.0, "from": null, "loan": loan,
+    } })
+}
+
+/// A sale of half of the property `property`, its proceeds to the cash account, as stored.
+fn sale(property: &str) -> Value {
+    json!({ "SellProperty": { "property": property, "share": 0.5, "costs": 1_000.0, "proceeds_to": CASH } })
+}
+
+/// A repayment clearing the debt `debt`, as stored.
+fn repayment(debt: &str) -> Value {
+    json!({ "Overpay": { "liability": debt, "amount": "ClearInFull", "from": null } })
+}
+
+/// [`one_of_each`] with a purchase of a flat with a loan, a sale of the family home and a repayment of the flat's loan.
+fn with_property_events() -> Vec<Value> {
+    let mut events = one_of_each();
+    events.push(event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)])));
+    events.push(event_of("sell", "Sell the home", json!([sale("home")])));
+    events.push(event_of("repay", "Clear the flat loan", json!([repayment("flat-loan")])));
+    events
+}
+
+/// The ids of the events in `with_property_events` the tile with `preset` offers.
 fn fitting(preset: NewEffect) -> &'static [&'static str] {
     match preset {
         NewEffect::PaymentOut => &["wedding"],
         NewEffect::MoneyIn => &["legacy"],
         NewEffect::Spending => &["fees"],
         NewEffect::Income => &["work"],
+        NewEffect::BuyProperty => &["buy"],
+        NewEffect::SellProperty => &["sell"],
+        NewEffect::Overpay => &["repay"],
         _ => &[],
     }
 }
@@ -152,9 +204,9 @@ fn kind_of(effect: &EffectData) -> NewEffect {
 
 #[test]
 fn each_tile_opens_its_own_task_with_its_effect_chosen_and_cancel_gives_the_focus_back_to_it() -> Got<()> {
-    let (_dir, shell) = shell_with(&one_of_each())?;
+    let (_dir, shell) = shell_with(&with_property_events())?;
     let (mut window, _shell) = window_of(shell, [1280.0, 2400.0]);
-    for (preset, title, heading, add) in TILES {
+    for (preset, title, heading, add) in all_tiles() {
         open_tile(&mut window, title);
         assert_eq!(focused_name(&window), heading, "{title} opens its own task, its heading focused");
         assert!(window.by_label(add).is_some(), "on a new event, its confirm named for it");
@@ -166,6 +218,9 @@ fn each_tile_opens_its_own_task_with_its_effect_chosen_and_cancel_gives_the_focu
             ("work", "Part-time work"),
             ("move", "Move house"),
             ("date", "Grandchild born"),
+            ("buy", "Buy a flat"),
+            ("sell", "Sell the home"),
+            ("repay", "Clear the flat loan"),
         ] {
             let offered = window.by_label(name).is_some();
             assert_eq!(offered, fitting(preset).contains(&id), "{title} offers {name}: {offered}");
@@ -178,6 +233,7 @@ fn each_tile_opens_its_own_task_with_its_effect_chosen_and_cancel_gives_the_focu
         }
         let ends = names.iter().any(|n| n.starts_with("Ends"));
         assert_eq!(ends, preset.yearly(), "{title} asks for an end only for a period: {names:?}");
+        assert!(!names.iter().any(|n| n.starts_with("Needs")), "with a property and a debt, needs nothing: {names:?}");
         assert!(names.iter().any(|n| n.starts_with("Which plans have it")), "it keeps the plan choice: {names:?}");
         assert_eq!(shared_names(names), Vec::<String>::new(), "no name twice");
         assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "{title}'s task");
@@ -359,7 +415,7 @@ fn tiles_and_region(window: &Fixture) -> Got<(Vec<(String, Rect)>, Rect)> {
         .filter_map(|k| Some((tree.name_of(k)?.to_owned(), tree.bounds_of(k)?)))
         .collect();
     let region = groups.iter().find(|(name, _)| name == "Events").map(|(_, r)| *r).ok_or("the screen's region")?;
-    let titles: Vec<&str> = TILES.iter().map(|t| t.1).chain([GENERIC]).collect();
+    let titles: Vec<&str> = all_tiles().map(|t| t.1).chain([GENERIC]).collect();
     let tiles = groups.into_iter().filter(|(name, _)| titles.contains(&name.as_str())).collect();
     Ok((tiles, region))
 }
@@ -374,7 +430,7 @@ fn the_tiles_are_in_view_at_1920_by_1080_and_none_is_cut_on_the_right() -> Got<(
         let (mut window, _shell) = window_of(shell, [1920.0, 1080.0]);
         window.idle(4);
         let (tiles, region) = tiles_and_region(&window)?;
-        assert_eq!(tiles.len(), TILES.len() + 1, "with {case}, every tile is drawn: {tiles:?}");
+        assert_eq!(tiles.len(), all_tiles().count() + 1, "with {case}, every tile is drawn: {tiles:?}");
         assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
         for (title, tile) in &tiles {
             assert!(tile.bottom() <= region.bottom(), "with {case}, {title} ends in view: {tile:?} {region:?}");
@@ -387,7 +443,7 @@ fn the_tiles_are_in_view_at_1920_by_1080_and_none_is_cut_on_the_right() -> Got<(
         let mut sorted: Vec<&(String, Rect)> = tiles.iter().collect();
         sorted.sort_by(|a, b| a.1.top().round().total_cmp(&b.1.top().round()).then(a.1.left().total_cmp(&b.1.left())));
         let order: Vec<&str> = sorted.iter().map(|(name, _)| name.as_str()).collect();
-        let expected: Vec<&str> = TILES.iter().map(|t| t.1).chain([GENERIC]).collect();
+        let expected: Vec<&str> = all_tiles().map(|t| t.1).chain([GENERIC]).collect();
         assert_eq!(order, expected, "with {case}, the life-event tiles come first, in reading order");
     }
     Ok(())
@@ -406,9 +462,9 @@ fn headings(window: &Fixture) -> Vec<String> {
 /// changes what the effect does, its heading says what that is, and a period shows the end the event has.
 #[test]
 fn a_tile_s_task_on_its_event_asks_nothing_that_changes_its_kind_and_shows_its_end() -> Got<()> {
-    let (_dir, shell) = shell_with(&one_of_each())?;
+    let (_dir, shell) = shell_with(&with_property_events())?;
     let (mut window, _shell) = window_of(shell, [1280.0, 2400.0]);
-    for (preset, title, _, _) in TILES {
+    for (preset, title, _, _) in all_tiles() {
         open_tile(&mut window, title);
         let shown = headings(&window);
         let what = retirecraft_ui::screens::events::new_effect_name(preset);
@@ -417,13 +473,18 @@ fn a_tile_s_task_on_its_event_asks_nothing_that_changes_its_kind_and_shows_its_e
             NewEffect::PaymentOut => "Wedding",
             NewEffect::MoneyIn => "Legacy",
             NewEffect::Spending => "School fees",
+            NewEffect::BuyProperty => "Buy a flat",
+            NewEffect::SellProperty => "Sell the home",
+            NewEffect::Overpay => "Clear the flat loan",
             _ => "Part-time work",
         };
         let found = window.by_label(name).ok_or(format!("{name} is offered"))?;
         window.click(&found).idle(4);
         assert!(window.by_label("Save the changes").is_some(), "{title}'s task is on {name}");
         let names = control_names(&window);
-        assert!(!names.iter().any(|n| n.starts_with("Money in or out")), "{title} can't change the kind: {names:?}");
+        for kind in ["Money in or out", "What it does", "Add an effect", "Remove effect 1"] {
+            assert!(!names.iter().any(|n| n.starts_with(kind)), "{title} can't change the kind: {names:?}");
+        }
         if preset.yearly() {
             let ends = field_value(&window, "Ends").unwrap_or_default();
             assert!(ends.starts_with("After a number of months"), "{title} shows {name}'s end: {ends}");
@@ -547,5 +608,165 @@ fn the_shared_event_task_keeps_a_tile_s_typed_task_and_names_it() -> Got<()> {
     let said = model.take_said();
     let why = "Add a period of extra spending is still open with what was typed";
     assert!(said.iter().any(|s| s.starts_with(why)), "and named: {said:?}");
+    Ok(())
+}
+
+/// The words a tile's live region names its event with, after "Added the".
+fn thing(preset: NewEffect) -> &'static str {
+    match preset {
+        NewEffect::BuyProperty => "property purchase",
+        NewEffect::SellProperty => "property sale",
+        _ => "early repayment",
+    }
+}
+
+/// #506: each confirm of a purchase, a sale or an early repayment adds an event with exactly its one effect, on the
+/// property or debt chosen, says so in the tile's words, and its tile counts it.
+#[test]
+fn each_property_or_debt_confirm_adds_an_event_with_exactly_its_one_effect_and_says_so() -> Got<()> {
+    let (_dir, mut shell) =
+        shell_with(&[event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)]))])?;
+    let mut model = model_of(&mut shell);
+    for (preset, title, _, _) in PROPERTY_TILES {
+        model.apply(&mut shell, EventsIntent::OpenTask(Some(preset)));
+        let name = format!("From {title}");
+        edit(&mut model, &mut shell, |d| {
+            name.clone_into(&mut d.name);
+            if let Some(EffectSlot::New(effect)) = d.effects.first_mut().map(|e| &mut e.effect) {
+                match preset {
+                    NewEffect::BuyProperty => {
+                        "Cottage".clone_into(&mut effect.name);
+                        effect.amount = Some(300_000.0);
+                        effect.costs = Some(6_000.0);
+                    }
+                    NewEffect::SellProperty => {
+                        effect.property = Some("home".to_owned());
+                        effect.share = Some(0.25);
+                        effect.costs = Some(0.0);
+                        effect.account = Some(CASH.to_owned());
+                    }
+                    _ => effect.liability = Some("flat-loan".to_owned()),
+                }
+            }
+        })?;
+        model.take_said();
+        confirm(&mut model, &mut shell).map_err(|why| format!("{title} is added: {why}"))?;
+        let said = model.take_said();
+        let words = format!("Added the {} {name}", thing(preset));
+        assert!(said.iter().any(|s| s.starts_with(&words)), "{title}: {said:?}");
+        let added = model.shared().iter().find(|e| e.name == name).ok_or(format!("{name} is stored"))?;
+        let kinds: Vec<NewEffect> = added.effects.iter().map(kind_of).collect();
+        assert_eq!(kinds, [preset], "{title} adds an event with just its effect");
+        let on = match added.effects.first() {
+            Some(EffectData::SellProperty { property, .. }) => property.clone(),
+            Some(EffectData::Overpay { liability, .. }) => liability.clone(),
+            Some(EffectData::BuyProperty { property, .. }) => property.name.clone(),
+            other => format!("{other:?}"),
+        };
+        assert!(["home", "flat-loan", "Cottage"].contains(&on.as_str()), "{title} is on what was chosen: {on}");
+    }
+    let counts = [
+        (NewEffect::BuyProperty, "2 property purchases"),
+        (NewEffect::SellProperty, "1 property sale"),
+        (NewEffect::Overpay, "1 early repayment"),
+    ];
+    for (preset, count) in counts {
+        assert_eq!(model.event_tile_status(Some(preset)), TileStatus::Count(count.to_owned()), "{preset:?}");
+    }
+    Ok(())
+}
+
+/// #506, as #520's review asked: the confirm of a sale's task refuses its event turned into an early repayment, and saves
+/// nothing.
+#[test]
+fn a_sale_s_confirm_refuses_its_event_turned_into_a_repayment() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&with_property_events())?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, EventsIntent::OpenTask(Some(NewEffect::SellProperty)));
+    model.apply(&mut shell, EventsIntent::ChooseEvent(Some(crate::events::shared("sell"))));
+    let repay: EffectData = serde_json::from_value(repayment("flat-loan"))?;
+    edit(&mut model, &mut shell, |d| {
+        if let Some(slot) = d.effects.first_mut() {
+            slot.effect = EffectSlot::Set(repay);
+        }
+    })?;
+    let generation = shell.generation();
+    let refused = confirm(&mut model, &mut shell);
+    assert!(refused.as_ref().is_err_and(|why| why.contains("just this one thing")), "{refused:?}");
+    assert_eq!(shell.generation(), generation, "nothing was saved");
+    Ok(())
+}
+
+/// #506: with no property, "Sell a property" needs one first, and with no debt, "Pay off a debt early" needs one; each
+/// tile is still offered, and its task says where to add one. Once a purchase with a loan is planned, neither needs
+/// anything.
+#[test]
+fn a_sale_needs_a_property_and_a_repayment_a_debt_first_until_one_is_planned() -> Got<()> {
+    let (_dir, mut shell) = crate::accounts::sample_shell(retirecraft_ops::sample::UK_SCOTLAND_SINGLE)?;
+    let model = model_of(&mut shell);
+    let property = TileStatus::Needs("Needs a property first".to_owned());
+    let debt = TileStatus::Needs("Needs a debt first".to_owned());
+    assert_eq!(model.event_tile_status(Some(NewEffect::SellProperty)), property, "nothing to sell");
+    assert_eq!(model.event_tile_status(Some(NewEffect::Overpay)), debt, "nothing to pay off");
+    assert_eq!(model.event_tile_status(Some(NewEffect::BuyProperty)), TileStatus::Nothing, "a purchase needs nothing");
+
+    let (mut window, shell) = window_of(shell, [1280.0, 2400.0]);
+    let shown = |window: &Fixture| window.texts().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    for line in ["Needs a property first", "Needs a debt first"] {
+        assert!(shown(&window).iter().any(|t| t == line), "the tile is offered, and says {line}");
+    }
+    for (title, why) in [("Sell a property", "no property to sell"), ("Pay off a debt early", "no debt to pay off")] {
+        open_tile(&mut window, title);
+        let lines = shown(&window);
+        let told = lines.iter().any(|t| t.contains(why) && t.contains("Assets and debts"));
+        assert!(told, "{title}'s task says why, and where to add one: {lines:?}");
+        tab_to(&mut window, "Cancel");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    }
+
+    let buy = event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "isla", true)]));
+    shell
+        .borrow_mut()
+        .model
+        .command(ADD_EVENT, json!({ "household": "uk-scotland-single", "scope": "household", "event": buy }))?;
+    window.idle(4);
+    let model = model_of(&mut shell.borrow_mut().model);
+    for preset in [NewEffect::SellProperty, NewEffect::Overpay] {
+        let status = model.event_tile_status(Some(preset));
+        assert_eq!(status, TileStatus::Nothing, "{preset:?}: a planned purchase and its loan are enough");
+    }
+    let lines = shown(&window);
+    assert!(!lines.iter().any(|t| t.starts_with("Needs a")), "the Needs lines are gone: {lines:?}");
+    Ok(())
+}
+
+/// #506: a sale's property and a repayment's debt are chosen among the household's and those its events plan, two of one
+/// name told apart by "(n)", in the model and in the task's choice.
+#[test]
+fn a_property_or_debt_of_one_name_is_told_apart_in_the_sale_and_the_repayment() -> Got<()> {
+    let mut second = event_of("buy-2", "Buy another", json!([purchase("cottage", "Family home", "ellis", true)]));
+    if let Some(loan) = second.pointer_mut("/effects/0/BuyProperty/loan/name") {
+        *loan = json!("Flat loan");
+    }
+    let (_dir, mut shell) =
+        shell_with(&[event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)])), second])?;
+    let model = model_of(&mut shell);
+    let names = |items: Vec<(String, String)>| items.into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+    let properties = names(model.properties_offered());
+    assert_eq!(properties, ["Family home (1)", "Flat", "Family home (2)"], "the household's first, then those planned");
+    assert_eq!(names(model.debts_offered()), ["Flat loan (1)", "Flat loan (2)"], "each planned loan by its own name");
+
+    let (mut window, shell) = window_of(shell, [1280.0, 2400.0]);
+    open_tile(&mut window, "Sell a property");
+    crate::events::pick(&mut window, "Property", "Family home (2)")?;
+    let chosen = field_value(&window, "Property").unwrap_or_default();
+    assert!(chosen.starts_with("Family home (2)"), "the second is chosen by its own name: {chosen}");
+    drop(window);
+    let shell = Rc::try_unwrap(shell).map_err(|_| "the window is gone")?.into_inner().model;
+    let (mut window, _shell) = window_of(shell, [1280.0, 2400.0]);
+    open_tile(&mut window, "Pay off a debt early");
+    crate::events::pick(&mut window, "Debt", "Flat loan (2)")?;
+    let chosen = field_value(&window, "Debt").unwrap_or_default();
+    assert!(chosen.starts_with("Flat loan (2)"), "the second loan is chosen by its own name: {chosen}");
     Ok(())
 }
