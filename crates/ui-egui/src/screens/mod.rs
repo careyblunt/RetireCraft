@@ -40,6 +40,7 @@ pub mod income_view;
 pub mod needs;
 pub mod override_task;
 pub mod override_task_view;
+pub mod rule_hub;
 pub mod rule_task;
 pub mod rule_task_view;
 pub mod scenarios;
