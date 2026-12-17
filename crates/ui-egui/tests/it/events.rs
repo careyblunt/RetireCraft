@@ -1414,8 +1414,12 @@ fn a_shared_event_dated_from_one_the_scenario_switches_off_says_so_and_one_moved
     let (_dir, shell) = with_anchors(false)?;
     let window = hub_on(shell)?;
     assert!(lined(&window), "the move starts from the trip, switched off here: {:?}", labels(&window));
-    let counted = labels(&window).iter().any(|l| l.starts_with("1 event with no date within the plan and"));
-    assert!(counted, "and the line outside the fold counts it: {:?}", labels(&window));
+    // The plan's own event dated from the move has no date either, through it (#528 review): both are counted.
+    let through =
+        labels(&window).iter().any(|l| l.starts_with("Own plan is dated from Move abroad, which has no date"));
+    assert!(through, "the plan's own event dated from the move: {:?}", labels(&window));
+    let counted = labels(&window).iter().any(|l| l.starts_with("2 events with no date within the plan and"));
+    assert!(counted, "and the line outside the fold counts them: {:?}", labels(&window));
     let (_dir, shell) = with_own_ends()?;
     let window = hub_on(shell)?;
     assert!(!lined(&window), "the scenario moves it to start from the visit: {:?}", labels(&window));
