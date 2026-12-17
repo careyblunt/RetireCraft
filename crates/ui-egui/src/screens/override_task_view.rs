@@ -45,15 +45,6 @@ pub(super) enum Ask {
     Detach,
 }
 
-/// The control the focus goes to once the next pass has drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Back {
-    /// The task's tile: the task has just closed.
-    Tile,
-    /// The button that asked a question, once it is answered.
-    Button(Ask),
-}
-
 /// What the view keeps of the task between passes: its frame, the shared event chosen while something was typed for the
 /// one before, whether the choice takes the focus back, the question open, and where the focus goes next.
 #[derive(Debug, Default)]
@@ -68,11 +59,9 @@ pub struct OverrideView {
     asking: Option<(u64, Ask)>,
     /// How many questions have been asked.
     asked: u64,
-    /// Where the focus goes once the next pass has drawn.
-    back: Option<Back>,
-    /// Where the focus goes once this pass's intents are carried out: set as a question is answered, so the request is
-    /// made in the pass after the question has gone.
-    next: Option<Back>,
+    /// The tile takes the focus once the next pass has drawn: the task has just closed. A question answered gives the
+    /// focus back to the button that asked it itself.
+    to_tile: bool,
 }
 
 /// What the tile and the task screen drew in a pass.
@@ -82,10 +71,6 @@ pub struct OverrideDrawn {
     pub(super) tile: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     pub(super) frame: Option<FrameDrawn>,
-    /// "Reset to the shared event", when it is drawn.
-    reset: Option<Id>,
-    /// "Make this plan's own", when it is drawn.
-    detach: Option<Id>,
     /// The button pressed that asks first.
     pressed: Option<Ask>,
     /// The question answered: what it was, and whether to go ahead.
@@ -129,7 +114,7 @@ impl EventsScreen {
         let EventsScreen { model, state, over, .. } = self;
         let model: &EventsModel = model;
         let mut intents: Vec<EventsIntent> = Vec::new();
-        let (mut reset, mut detach, mut pressed) = (None, None, None);
+        let mut pressed = None;
         let focus_choice = over.focus_choice;
         let drawn = over.frame.show(ui, &words, |ui| {
             if let Some(reading) = model.reading() {
@@ -287,7 +272,6 @@ impl EventsScreen {
                     let button = flat::icon_button(tr("Reset to the shared event"), flat::RESET)
                         .description(tr("Drops this plan's changes, so it has the shared event again."))
                         .show(ui);
-                    reset = Some(button.response.id);
                     if button.clicks > 0 {
                         pressed = Some(Ask::Reset);
                     }
@@ -298,7 +282,6 @@ impl EventsScreen {
                     ))
                     .enabled(stored.enabled)
                     .show(ui);
-                detach = Some(button.response.id);
                 if button.clicks > 0 {
                     pressed = Some(Ask::Detach);
                 }
@@ -315,8 +298,6 @@ impl EventsScreen {
             over.asking.and_then(|(serial, ask)| question(ui, serial, ask, task, model).map(|proceed| (ask, proceed)));
         out.intents.extend(intents);
         out.over.frame = Some(drawn);
-        out.over.reset = reset;
-        out.over.detach = detach;
         out.over.pressed = pressed;
         out.over.answered = answered;
     }
@@ -354,7 +335,6 @@ impl EventsScreen {
             }
             if let Some((ask, proceed)) = drawn.over.answered {
                 view.asking = None;
-                view.next = Some(Back::Button(ask));
                 if proceed {
                     drawn.intents.push(match ask {
                         Ask::Reset => OverrideIntent::Reset.into(),
@@ -396,16 +376,13 @@ impl EventsScreen {
     /// unless the event task opened in its place.
     pub(super) fn after_override(&mut self, before: Option<&str>) {
         let now = self.override_prefix();
-        if let Some(next) = self.over.next.take() {
-            self.over.back = Some(next);
-        }
         match (before, now.as_deref()) {
             (Some(was), None) => {
                 self.state.forget(was);
                 self.over.switching = None;
                 self.over.asking = None;
                 if self.model.event_task().is_none() {
-                    self.over.back = Some(Back::Tile);
+                    self.over.to_tile = true;
                 }
             }
             (None, Some(now)) => {
@@ -429,22 +406,19 @@ impl EventsScreen {
             self.state.forget(was);
             self.over.switching = None;
             self.over.asking = None;
-            self.over.back = Some(Back::Tile);
+            self.over.to_tile = true;
         }
     }
 
     /// Puts the focus where the task last asked, on the control as this pass drew it (C9). A measuring run leaves it
     /// for the real run.
     pub(super) fn override_focus(&mut self, ctx: &Context, drawn: &Drawn) {
-        let back = pass::take(ctx, &mut self.over.back).and_then(|back| match back {
-            Back::Tile => drawn.over.tile,
-            Back::Button(Ask::Reset) => drawn.over.reset.or(drawn.over.detach),
-            Back::Button(Ask::Detach) => drawn.over.detach,
-        });
-        if let Some(id) = back {
+        if pass::take_flag(ctx, &mut self.over.to_tile)
+            && let Some(id) = drawn.over.tile
+        {
             focus::request(ctx, FocusTarget::Id(id));
         }
-        if self.over.back.is_some() {
+        if self.over.to_tile {
             ctx.request_repaint();
         }
     }
