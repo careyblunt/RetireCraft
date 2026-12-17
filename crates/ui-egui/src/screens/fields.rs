@@ -1345,7 +1345,11 @@ fn series_body(
             .map(|(i, label)| {
                 let mut row = vec![label.clone()];
                 row.extend(chart.series.iter().map(|(_, values)| {
-                    values.get(i).copied().filter(|v| v.is_finite()).map_or_else(|| tr("none").to_owned(), amount)
+                    values
+                        .get(i)
+                        .copied()
+                        .filter(|v| v.is_finite())
+                        .map_or_else(|| tr("nothing recorded").to_owned(), amount)
                 }));
                 row
             })
