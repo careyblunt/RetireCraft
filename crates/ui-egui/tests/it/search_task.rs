@@ -409,6 +409,22 @@ fn a_share_typed_before_a_result_lands_is_kept_and_confirmed() -> Got<()> {
 }
 
 #[test]
+fn a_result_landing_does_not_fill_the_share_while_the_user_is_in_it() -> Got<()> {
+    let (_dir, mut window, _shell, land) = unpolled_window()?;
+    open_task(&mut window);
+    let reached = tab_to(&mut window, SHARE);
+    assert!(focused_name(&window).starts_with(SHARE), "Tab reaches the share: {reached:?}");
+    land.set(true);
+    window.idle(4);
+    let held = field_value(&window, SHARE);
+    assert!(!held.chars().any(|c| c.is_ascii_digit()), "nothing is put under the caret: {held}");
+    window.key(Key::Tab, Modifiers::NONE).idle(4);
+    let after = field_value(&window, SHARE);
+    assert!(after.contains("80"), "once the user leaves it, the default shows: {after}");
+    Ok(())
+}
+
+#[test]
 fn the_default_shown_is_not_taken_as_typed() -> Got<()> {
     let (_dir, mut window, shell, land) = unpolled_window()?;
     open_task(&mut window);

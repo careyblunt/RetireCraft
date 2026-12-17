@@ -44,6 +44,14 @@ pub(super) struct SearchView {
     share: Option<Id>,
 }
 
+/// Whether the focus is in the field `field` as the last pass drew it: on its edit, or on the control drawn over it.
+fn editing(ctx: &Context, field: Option<Id>) -> bool {
+    let Some(area) = field.and_then(|id| ctx.read_response(id)).map(|r| r.rect) else { return false };
+    ctx.memory(|m| m.focused())
+        .and_then(|id| ctx.read_response(id))
+        .is_some_and(|r| area.intersect(r.rect).area() > 0.0)
+}
+
 /// The key prefix the task's fields keep what is typed under: one per opening, so a task opened again never shows what
 /// was typed in the one before.
 fn prefix(task: &SearchTask) -> String {
@@ -112,7 +120,7 @@ pub(super) fn page(
         let draft = task.draft;
         // A share no result had said when the field was first drawn shows once one lands, while nothing is typed and
         // the field is not being typed in: what is typed is never replaced.
-        let editing = share.is_some_and(|id| ui.ctx().memory(|m| m.has_focus(id)));
+        let editing = editing(ui.ctx(), *share);
         if draft.rate.is_none() && default.is_some() && !editing {
             buffers.refill_empty_number(&key);
         }
@@ -144,10 +152,7 @@ pub(super) fn page(
             .required();
             let (committed, id) = number_field_at(ui, buffers, input);
             *share = id;
-            // The share shown, committed as it is, is not typed: the default stays a default, not a set share.
-            if let Some(Some(rate)) = committed
-                && Some(rate) != draft.rate.or(default)
-            {
+            if let Some(Some(rate)) = committed {
                 next.rate = Some(rate);
             }
             if let Some(scope) = choice(ui, tr("Spending the search scales"), draft.scope, &scope_entries()) {
