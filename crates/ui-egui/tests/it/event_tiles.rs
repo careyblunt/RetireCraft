@@ -802,7 +802,7 @@ fn each_tile_s_task_says_a_change_to_its_event_in_its_own_words() -> Got<()> {
         confirm(&mut model, &mut shell).map_err(|why| format!("{title} saves the change: {why}"))?;
         let said = model.take_said();
         let words = format!("Changed the {} {name}, in every plan.", changed_thing(preset));
-        assert!(said.iter().any(|s| *s == words), "{title} says {words}: {said:?}");
+        assert!(said.contains(&words), "{title} says {words}: {said:?}");
     }
     Ok(())
 }
