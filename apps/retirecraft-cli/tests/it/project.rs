@@ -77,6 +77,22 @@ fn the_table_has_a_row_for_every_tax_year_with_the_figures_and_the_disclaimer() 
 }
 
 #[test]
+fn the_table_sums_net_worth_s_parts_by_kind_and_json_gives_each_one() {
+    let root = data_root();
+    let json = run(&project(root.path(), &["--json", "--deterministic"]), b"");
+    let value: Value = serde_json::from_slice(&json.out).unwrap();
+    let first = &value["periods"][0];
+    assert!(
+        first["accounts"].as_array().is_some_and(|parts| parts.len() == value["accounts"].as_array().unwrap().len())
+    );
+    let table = String::from_utf8(run(&project(root.path(), &["--deterministic"]), b"").out).unwrap();
+    let header = table.lines().find(|line| line.starts_with("Tax year")).unwrap();
+    // The sample holds accounts and no property or debt, so only accounts have a column.
+    assert!(header.contains("Accounts"), "{header}");
+    assert!(!header.contains("Property") && !header.contains("Debts"), "{header}");
+}
+
+#[test]
 fn real_and_nominal_differ_and_cannot_be_asked_for_together() {
     let root = data_root();
     let real = run(&project(root.path(), &["--json", "--real"]), b"");

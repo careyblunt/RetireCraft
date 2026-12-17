@@ -15,6 +15,8 @@ mod households;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
+mod net_worth_parts;
+#[cfg(test)]
 mod packs;
 #[cfg(test)]
 mod project;

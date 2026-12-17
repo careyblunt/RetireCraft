@@ -11,6 +11,7 @@
 use retirecraft_core::historical::{self, BacktestResult, CohortStatus, HistoricalYear, History};
 use retirecraft_core::model::assumptions::{Resolved, RunKind, StrategyRates};
 use retirecraft_core::model::household::Household;
+use retirecraft_core::model::plan::Plan;
 use retirecraft_core::monte_carlo::{
     MonteCarloDiagnostics, MonteCarloResult, RunError, Spread, monte_carlo as run_monte_carlo,
 };
@@ -27,8 +28,8 @@ use serde_json::{Value, json};
 use crate::edit::parse;
 use crate::error::OpError;
 use crate::project::{
-    DEFAULT_PATHS, DEFAULT_SEED, FiguresOut, MAX_PATHS, MAX_SEED, Method, RunControl, disclaimer, figures_out, round,
-    run_kind,
+    DEFAULT_PATHS, DEFAULT_SEED, FiguresOut, MAX_PATHS, MAX_SEED, Method, Named, PartNames, RunControl, disclaimer,
+    figures_out, round, run_kind,
 };
 use crate::queries::{Figs, Need, Prepared, prepare_in};
 use crate::session::Session;
@@ -245,7 +246,7 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
     let p = period_of(&projection, tax_year)?;
     cancelled_before(control)?;
     let real = ctx.real_default(real);
-    let mut result = explain_period(ctx.pack(), &projection, p, real, ctx.digits)?;
+    let mut result = explain_period(ctx.pack(), ctx.run().plan(), &projection, p, real, ctx.digits)?;
     // A warning with no period is about the whole run, so it belongs to every year.
     let this_year = projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period));
     let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(this_year));
@@ -278,6 +279,7 @@ pub(crate) fn period_of(projection: &Projection, tax_year: i32) -> Result<&Perio
 /// list of these (#189).
 pub(crate) fn explain_period(
     pack: &dyn Jurisdiction,
+    plan: &Plan,
     projection: &Projection,
     p: &PeriodSnapshot,
     real: bool,
@@ -294,6 +296,13 @@ pub(crate) fn explain_period(
     };
     let by_account = |map: &std::collections::BTreeMap<String, f64>| -> Result<Vec<Value>, OpError> {
         map.iter().map(|(id, amount)| Ok(json!({"account": id, "amount": m.flow(p, *amount)?}))).collect()
+    };
+    // Each part of net worth at the year's end, by id and name, as `project`'s periods hold it (#534).
+    let names = PartNames::of(plan);
+    let parts = |map: &std::collections::BTreeMap<String, f64>, names: &[Named]| -> Result<Vec<Value>, OpError> {
+        map.iter()
+            .map(|(id, v)| Ok(json!({"id": id, "name": PartNames::name(names, id), "amount": m.balance(p, *v)?})))
+            .collect()
     };
     let lines = p
         .tax_lines
@@ -343,6 +352,9 @@ pub(crate) fn explain_period(
         "conversion": {"converted": m.flow(p, p.converted)?, "tax": m.flow(p, p.conversion_tax)?},
         "surplus": m.flow(p, p.surplus)?,
         "net_worth": m.balance(p, p.net_worth)?,
+        "accounts": parts(&p.balances, &names.accounts)?,
+        "properties": parts(&p.property, &names.properties)?,
+        "debts": parts(&p.liabilities, &names.debts)?,
         "events_active": p.events_active,
         "pack_state": pack_state,
         "pack_state_real": false,
