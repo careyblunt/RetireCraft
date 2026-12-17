@@ -140,10 +140,11 @@ fn the_folded_sections_are_opened_for_a_picture_that_asks_and_left_closed_for_on
 #[test]
 fn a_screen_with_a_date_field_and_no_folded_section_presses_nothing_and_says_so() {
     let _region = region_guard();
-    // Events has date pickers, whose buttons open and close too, but no folded section: they are not pressed.
-    // (Accounts has had one since #430 folded a workplace pension's relief method under "Advanced", and Home and
-    // debts since #432 folded a property's technical questions and its later rates.)
-    let launch = Launch { view: View::Events, folds: true, ..sample("uk-england-couple") };
+    // The task "Add or change an event", on a new event, has its dates' choices, which open and close too, but no
+    // folded section: they are not pressed. (Accounts has had one since #430 folded a workplace pension's relief method under "Advanced",
+    // Home and debts since #432 folded a property's technical questions and its later rates, and the Events hub since
+    // #510 folds "About this chart" under its table.)
+    let launch = Launch { view: View::Events, form: Some(Form::Event), folds: true, ..sample("uk-england-couple") };
     let (outcome, window) = scripted(launch);
     assert!(
         matches!(&outcome, Some(Err(message)) if message.contains("no folded section")),

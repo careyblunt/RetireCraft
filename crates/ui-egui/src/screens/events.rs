@@ -1,6 +1,7 @@
-//! The event editor's view model (docs/07 §5.9, §11.2 "Timeline", §11.7 C1): the household's shared events and the
-//! current scenario's own, the task "Add or change an event" ([`super::event_task`], #504), and the edits that override,
-//! detach and remove them. Plain Rust: no egui. The view turns what the user does into an [`EventsIntent`], and
+//! The Events hub's view model (docs/07 §5.9, §11.2 "Events", §11.7 C1, #510): the household's shared events and the
+//! current scenario's own, when each falls within the plan, the task "Add or change an event" ([`super::event_task`],
+//! #504), and the edits that override, detach and remove them. It keeps no event chosen: an event is chosen in its
+//! task's first question (docs/ui-style-guide.md §2). Plain Rust: no egui. The view turns what the user does into an [`EventsIntent`], and
 //! [`EventsModel::apply`] carries it out through the shell's one command path (C4, C5).
 //!
 //! **Shared and own.** A shared event is a fact every scenario holds; a change to it reaches every scenario. A scenario
@@ -18,12 +19,12 @@ use super::common::{
     warning_text,
 };
 use super::data::{
-    EffectData, EventCategory, EventData, EventEndData, EventRow, EventScope, EventsResult, FieldSet, Growth,
-    IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold, OfScenario, OverpaymentData,
-    PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment, SpendingClass,
-    StreamDirection, Who, args,
+    EffectData, EventCategory, EventData, EventEndData, EventRow, EventScope, EventSpan, EventsResult, FieldSet,
+    Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold, OfScenario,
+    OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent, Repayment,
+    SpendingClass, StreamDirection, TimelineResult, Who, args,
 };
-use super::event_task::{EventTask, EventTaskDraft, task_title};
+use super::event_task::{EventTask, EventTaskDraft, TILE_PRESETS, fits, task_title};
 use super::fields::pack_defaults;
 use super::home_debts::RepaymentKind;
 use super::override_task::{OverrideIntent, OverrideTask};
@@ -35,8 +36,9 @@ use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_ops::edit::LIST_KINDS;
 use retirecraft_ops::events::{LIST_EVENTS, REMOVE_EVENT};
-use retirecraft_ops::queries::LIST_MILESTONES;
+use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// Which event: where it lives and its id. A detached event has the shared event's id in the scenario's own list, so
@@ -501,11 +503,9 @@ pub enum EffectField {
     Loan,
 }
 
-/// Something the user asked of the event editor.
+/// Something the user asked of the Events hub and its tasks.
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventsIntent {
-    /// Show an event.
-    Select(EventKey),
     /// Something asked of the task "Change a shared event in this plan" (#507).
     Override(OverrideIntent),
     /// Ask to remove the event the task has chosen: its preview first.
@@ -542,7 +542,7 @@ pub enum EventsIntent {
     CloseTask,
 }
 
-/// The event editor's state.
+/// The Events hub's state: the events, and its tasks while one is open.
 #[derive(Default)]
 pub struct EventsModel {
     pub(super) stamp: Option<Stamp>,
@@ -551,9 +551,13 @@ pub struct EventsModel {
     pub(super) shared: Vec<EventData>,
     pub(super) rows: Vec<EventRow>,
     milestones: Vec<MilestoneData>,
+    /// When each event on in the plan falls within it, by id, as `list_timeline` works it out: an event on in the plan
+    /// with no span has no date within it.
+    spans: BTreeMap<String, EventSpan>,
+    /// The code of the error that kept when each event falls within the plan from being worked out, if one did.
+    spans_error: Option<String>,
     property_fields: FieldSet,
     error: Option<String>,
-    pub(super) selected: Option<EventKey>,
     pub(super) removal: Option<(PendingRemoval, EventKey)>,
     pub(super) problem: Option<String>,
     warnings: Vec<Said>,
@@ -566,9 +570,9 @@ pub struct EventsModel {
     pub(super) task_serial: u64,
     /// The household, the plan and the what-if mode the shell was at when last read.
     pub(super) shell_at: TaskPlace,
-    /// A request to open an event found the task open with something typed and kept it: its heading is to take the
-    /// focus once the screen is drawn.
-    pub(super) kept_task: bool,
+    /// A task was opened, or kept with something typed, by a request from outside the screen's own pass, such as the
+    /// Timeline's Open: its heading is to take the focus once the screen is drawn.
+    pub(super) heading_focus: bool,
     /// The task "Change a shared event in this plan", while it is open (#507).
     pub(super) over_task: Option<OverrideTask>,
 }
@@ -649,9 +653,23 @@ impl EventsModel {
                 .and_then(read::<Kinds>)
                 .map(|k| FieldSet { fields: k.property_fields })
                 .unwrap_or_default();
-        if !self.selected.as_ref().is_some_and(|key| self.row(key).is_some()) {
-            self.selected = self.rows.first().map(EventKey::of);
-        }
+        // When each event falls within the plan: one with no span there is listed apart, in "About this chart".
+        let spans = match self.scenario.as_deref() {
+            Some(scenario) => retirecraft_ops::call(
+                &reading.session,
+                LIST_TIMELINE,
+                args(&OfScenario { household: &household, scenario }),
+            )
+            .and_then(read::<TimelineResult>)
+            .map(|timeline| timeline.events)
+            // The hub says why in its own words, which depend on the plan's events (#510 review).
+            .map_err(|error| error.code().to_owned()),
+            None => Ok(BTreeMap::new()),
+        };
+        (self.spans, self.spans_error) = match spans {
+            Ok(spans) => (spans, None),
+            Err(why) => (BTreeMap::new(), Some(why)),
+        };
         self.reading = Some(reading);
         // The event chosen in the task changed or went elsewhere, as by Undo: the task closes, so its confirm does not
         // undo that change. A change to another event, or to this plan's override, leaves it open.
@@ -738,20 +756,13 @@ impl EventsModel {
         self.rows.iter().find(|r| EventKey::of(r) == *key)
     }
 
-    /// The event shown.
-    pub fn selected(&self) -> Option<&EventKey> {
-        self.selected.as_ref()
-    }
-
-    /// The row of the event shown.
-    pub fn selected_row(&self) -> Option<&EventRow> {
-        self.selected.as_ref().and_then(|key| self.row(key))
-    }
-
-    /// The event shown as its editor edits it: a shared event as stored, which every scenario shares; a scenario's own
-    /// as it is.
-    pub fn editable(&self) -> Option<&EventData> {
-        self.editable_of(self.selected.as_ref()?)
+    /// When each event on in the plan falls within it, by id: an event on in the plan with none has no date within it.
+    /// Or the code of the error that kept it from being worked out.
+    pub fn spans(&self) -> Result<&BTreeMap<String, EventSpan>, &str> {
+        match &self.spans_error {
+            Some(why) => Err(why),
+            None => Ok(&self.spans),
+        }
     }
 
     /// The event `key` names as it is edited: a shared event as stored, which every scenario shares, without this
@@ -811,13 +822,23 @@ impl EventsModel {
         names
     }
 
-    /// Shows the event with id `id` as the current scenario has it: its own copy when it has one, else the shared one.
-    /// `false` when the scenario has no event of that id. The task "Add or change an event", open with nothing typed,
-    /// gives way, so the event shows. One with something typed is kept, and what was typed with it, as a link to the task
-    /// keeps it: it says why, in the live region and at its top, and its heading takes the focus (docs/ui-style-guide.md
-    /// §4).
+    /// Opens the event with id `id` as the current scenario has it, its own copy when it has one, else the shared one, in
+    /// its task: the life-event tile's task when the event does just that tile's one thing, else "Add or change an
+    /// event", with the event chosen (#510). Its heading takes the focus once the screen is drawn. `false` when the
+    /// scenario has no event of that id, and nothing changes.
+    ///
+    /// A task with something typed is kept, and what was typed with it, as a link to the task keeps it: it says why, in
+    /// the live region and at its top, and its heading takes the focus (docs/ui-style-guide.md §4). One with nothing
+    /// typed gives way.
     pub fn open(&mut self, shell: &mut ShellModel, id: &str) -> bool {
         self.refresh(shell);
+        let found = self
+            .rows
+            .iter()
+            .filter(|r| r.event.id == id)
+            .max_by_key(|r| (r.enabled, r.scope == EventScope::Scenario))
+            .map(EventKey::of);
+        let Some(key) = found else { return false };
         let why = tr(
             "Change a shared event in this plan is still open with what was typed: save it or cancel it, then open the event.",
         );
@@ -833,41 +854,32 @@ impl EventsModel {
             );
             self.said.push(why.clone());
             task.kept = Some(why);
-            self.kept_task = true;
+            self.heading_focus = true;
             return true;
         }
-        if self.task.is_some() {
-            self.task = None;
+        let preset = self.preset_of(&key);
+        let place = self.shell_at.clone();
+        if let Some(task) = self.task_on(Some(key), preset, place) {
+            self.task = Some(task);
             self.removal = None;
             self.problem = None;
+            self.heading_focus = true;
         }
-        let found = self
-            .rows
-            .iter()
-            .filter(|r| r.event.id == id)
-            .max_by_key(|r| (r.enabled, r.scope == EventScope::Scenario))
-            .map(EventKey::of);
-        match found {
-            Some(key) => {
-                self.apply(shell, EventsIntent::Select(key));
-                true
-            }
-            None => false,
-        }
+        true
+    }
+
+    /// The preset of the life-event tile whose task offers event `key`, the first in the tiles' order: one whose event
+    /// does just that one thing. `None` for an event that does several things, or none: "Add or change an event" takes
+    /// it (#499).
+    pub fn preset_of(&self, key: &EventKey) -> Option<NewEffect> {
+        let event = self.editable_of(key)?;
+        TILE_PRESETS.iter().copied().flatten().find(|kind| fits(event, Some(*kind)))
     }
 
     /// Carries out what the user asked, through the shell for anything that changes the household.
     pub fn apply(&mut self, shell: &mut ShellModel, intent: EventsIntent) {
         self.refresh(shell);
         match intent {
-            EventsIntent::Select(key) => {
-                if self.selected.as_ref() != Some(&key) {
-                    self.selected = Some(key);
-                    self.problem = None;
-                    // The fields show the new event's values, not what was typed for the last one.
-                    self.revision += 1;
-                }
-            }
             EventsIntent::Override(intent) => self.apply_override(shell, intent),
             EventsIntent::AskRemove => self.ask_remove(),
             EventsIntent::ConfirmRemove => self.confirm_remove(shell),
@@ -1006,17 +1018,14 @@ impl EventsModel {
         };
         let outcome = commit(shell, self.reading.as_ref(), REMOVE_EVENT, args(&request), &done);
         if self.took(outcome) {
-            if self.selected.as_ref() == Some(&key) {
-                self.selected = None;
-            }
             self.task = None;
         }
     }
 
-    /// Whether a request to open an event kept the task with what was typed since this was last asked: its heading is to
-    /// take the focus.
-    pub(super) fn take_kept_task(&mut self) -> bool {
-        std::mem::take(&mut self.kept_task)
+    /// Whether a request from outside the screen's pass opened a task, or kept one with what was typed, since this was
+    /// last asked: its heading is to take the focus.
+    pub(super) fn take_heading_focus(&mut self) -> bool {
+        std::mem::take(&mut self.heading_focus)
     }
 }
 /// An event's group in words.

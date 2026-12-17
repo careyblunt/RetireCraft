@@ -25,10 +25,10 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The generic tile.
-const GENERIC: &str = "Add or change an event";
+pub const GENERIC: &str = "Add or change an event";
 
 /// Each life-event tile: its preset, its title, its task's heading and its confirm on a new event.
-const TILES: [(NewEffect, &str, &str, &str); 4] = [
+pub const TILES: [(NewEffect, &str, &str, &str); 4] = [
     (
         NewEffect::PaymentOut,
         "Add a one-off payment out",
@@ -51,14 +51,14 @@ const TILES: [(NewEffect, &str, &str, &str); 4] = [
 ];
 
 /// The tiles of a purchase, a sale and an early repayment (#506), as [`TILES`] gives the others.
-const PROPERTY_TILES: [(NewEffect, &str, &str, &str); 3] = [
+pub const PROPERTY_TILES: [(NewEffect, &str, &str, &str); 3] = [
     (NewEffect::BuyProperty, "Buy a property", "Events: buy a property", "Add the property purchase"),
     (NewEffect::SellProperty, "Sell a property", "Events: sell a property", "Add the property sale"),
     (NewEffect::Overpay, "Pay off a debt early", "Events: pay off a debt early", "Add the early repayment"),
 ];
 
 /// Every life-event tile, in the order the hub offers them.
-fn all_tiles() -> impl Iterator<Item = (NewEffect, &'static str, &'static str, &'static str)> {
+pub fn all_tiles() -> impl Iterator<Item = (NewEffect, &'static str, &'static str, &'static str)> {
     TILES.into_iter().chain(PROPERTY_TILES)
 }
 
@@ -66,7 +66,7 @@ fn all_tiles() -> impl Iterator<Item = (NewEffect, &'static str, &'static str, &
 const CASH: &str = "ellis-cash";
 
 /// One payment of `amount`, out or in, as stored.
-fn lump(direction: &str, amount: f64) -> Value {
+pub fn lump(direction: &str, amount: f64) -> Value {
     let account = if direction == "Income" { json!(CASH) } else { Value::Null };
     json!({ "LumpSum": {
         "direction": direction, "amount": amount, "real": true, "character": "Windfall", "account": account,
@@ -75,7 +75,7 @@ fn lump(direction: &str, amount: f64) -> Value {
 }
 
 /// An amount each year, spending or income, as stored.
-fn flow(direction: &str, amount: f64) -> Value {
+pub fn flow(direction: &str, amount: f64) -> Value {
     json!({ "Flow": {
         "direction": direction, "annual_amount": amount, "growth": { "Inflation": { "floor": null, "cap": null } },
         "class": "Essential", "character": "Earnings", "counterparty": null,
@@ -83,7 +83,7 @@ fn flow(direction: &str, amount: f64) -> Value {
 }
 
 /// A shared event `id` named `name`, from the plan's start for two years, doing `effects`.
-fn event_of(id: &str, name: &str, effects: Value) -> Value {
+pub fn event_of(id: &str, name: &str, effects: Value) -> Value {
     json!({
         "id": id, "name": name, "category": "Other", "about": null, "start": "PlanStart",
         "end": { "For": { "months": 24 } }, "effects": effects, "note": "",
@@ -91,7 +91,7 @@ fn event_of(id: &str, name: &str, effects: Value) -> Value {
 }
 
 /// One event of each life-event kind, one that does two things and one that does nothing.
-fn one_of_each() -> Vec<Value> {
+pub fn one_of_each() -> Vec<Value> {
     vec![
         event_of("wedding", "Wedding", json!([lump("Expense", 20_000.0)])),
         event_of("legacy", "Legacy", json!([lump("Income", 50_000.0)])),
@@ -129,7 +129,7 @@ fn repayment(debt: &str) -> Value {
 }
 
 /// [`one_of_each`] with a purchase of a flat with a loan, a sale of the family home and a repayment of the flat's loan.
-fn with_property_events() -> Vec<Value> {
+pub fn with_property_events() -> Vec<Value> {
     let mut events = one_of_each();
     events.push(event_of("buy", "Buy a flat", json!([purchase("flat", "Flat", "ellis", true)])));
     events.push(event_of("sell", "Sell the home", json!([sale("home")])));
@@ -152,7 +152,7 @@ fn fitting(preset: NewEffect) -> &'static [&'static str] {
 }
 
 /// The England sample with `events` added as shared events.
-fn shell_with(events: &[Value]) -> Got<(tempfile::TempDir, ShellModel)> {
+pub fn shell_with(events: &[Value]) -> Got<(tempfile::TempDir, ShellModel)> {
     let (dir, mut shell) = uk_shell()?;
     for event in events {
         shell.command(ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
@@ -162,7 +162,7 @@ fn shell_with(events: &[Value]) -> Got<(tempfile::TempDir, ShellModel)> {
 }
 
 /// The screen's model, read over `shell`.
-fn model_of(shell: &mut ShellModel) -> EventsModel {
+pub fn model_of(shell: &mut ShellModel) -> EventsModel {
     let mut model = EventsModel::default();
     model.refresh(shell);
     model
@@ -421,11 +421,10 @@ fn tiles_and_region(window: &Fixture) -> Got<(Vec<(String, Rect)>, Rect)> {
 }
 
 /// In this fixture's window of 1920×1080, every tile is drawn inside the screen's region, none is cut on the right, and
-/// they come in reading order: with the sample's events, none, and with one of each kind under the interim list.
+/// they come in reading order: with the sample's events, none, and with one of each kind.
 ///
-/// This does not show that the tiles fit the real app at 1920×1080: the fixture's rail is narrower than the app's, so
-/// its tiles fall into rows of four, where the app's fall into rows of two and its last tiles are below the fold. That
-/// fit is a known gap until the Events hub (#510) lays out its tiles.
+/// The fixture's rail is as wide as the real app's at 100% scaling (measured for #510), so its rows of four are the
+/// app's; that the whole hub is in view is tested in `events_hub`.
 #[test]
 fn the_tiles_sit_in_the_fixture_s_region_in_reading_order_and_none_is_cut_on_the_right() -> Got<()> {
     for (case, events) in [("the sample's events", Vec::new()), ("one event of each kind", one_of_each())] {

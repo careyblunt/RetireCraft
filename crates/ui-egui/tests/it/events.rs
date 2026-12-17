@@ -279,7 +279,8 @@ fn a_new_events_yearly_amount_keeps_how_it_grows_whether_it_is_essential_and_its
         d.end = Some(EventEndData::For { months: 12 });
     })?;
     confirm(&mut model, &mut shell)?;
-    let added: Option<EventData> = model.editable().cloned();
+    let added: Option<EventData> =
+        model.rows().iter().find(|r| r.event.name == "Help for Ellis").map(|r| r.event.clone());
     let effect = added.and_then(|e| e.effects.first().cloned());
     assert!(
         matches!(
@@ -985,41 +986,38 @@ fn ids(events: &[(String, String)]) -> Vec<String> {
     events.iter().map(|(id, _)| id.clone()).collect()
 }
 
-/// The start the event shown has: in this scenario, with `over`, else as it is stored.
-fn start_shown(model: &EventsModel, over: bool) -> Option<Boundary> {
+/// The start event `key` has: in this scenario, with `over`, else as it is stored. Moved from the hub's event shown,
+/// which the hub no longer keeps (#510): the event is named.
+fn start_shown(model: &EventsModel, key: &EventKey, over: bool) -> Option<Boundary> {
     if over {
-        return model.selected_row().and_then(|r| r.over.as_ref()).and_then(|o| o.start.clone());
+        return model.row(key).and_then(|r| r.over.as_ref()).and_then(|o| o.start.clone());
     }
-    model.editable().map(|e| e.start.clone())
+    model.editable_of(key).map(|e| e.start.clone())
 }
 
-/// Sets the start of the event shown to six months after the start of the event `id`: in this scenario, with `over`, through the task
-/// "Change a shared event in this plan" (#507), else for the event itself, through the task "Add or change an event".
-/// Whether it was taken.
-fn start_after(model: &mut EventsModel, shell: &mut ShellModel, id: &str, over: bool) -> Got<bool> {
+/// Sets the start of event `key` to six months after the start of the event `id`: in this scenario, with `over`, through
+/// the task "Change a shared event in this plan" (#507), else for the event itself, through the task "Add or change an
+/// event". Whether it was taken.
+fn start_after(model: &mut EventsModel, shell: &mut ShellModel, key: &EventKey, id: &str, over: bool) -> Got<bool> {
     // Six months on, so no start is the one already stored: a change in this plan to the shared start saves nothing.
     let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 6 };
     let taken = if over {
-        let key = model.selected().cloned().ok_or("an event is shown")?;
         over_on(model, shell, &key.id)?;
         over_edit(model, shell, |d| d.start = Some(start.clone()))?;
         let taken = over_confirm(model, shell).is_ok();
         model.apply(shell, OverrideIntent::Close.into());
-        model.apply(shell, EventsIntent::Select(key));
         model.refresh(shell);
         taken
     } else {
-        let key = model.selected().cloned().ok_or("an event is shown")?;
-        task_on(model, shell, &key)?;
+        task_on(model, shell, key)?;
         edit(model, shell, |d| d.start = start.clone())?;
         let taken = confirm(model, shell).is_ok();
         model.apply(shell, EventsIntent::CloseTask);
-        model.apply(shell, EventsIntent::Select(key));
         model.refresh(shell);
         taken
     };
-    if taken && start_shown(model, over) != Some(start) {
-        return Err(format!("{id} was taken but not kept: {:?}", start_shown(model, over)).into());
+    if taken && start_shown(model, key, over) != Some(start) {
+        return Err(format!("{id} was taken but not kept: {:?}", start_shown(model, key, over)).into());
     }
     Ok(taken)
 }
@@ -1041,15 +1039,14 @@ fn a_scenario_event_and_its_change_to_a_shared_one_follow_only_events_on_in_it_a
         (EventKey { scope: EventScope::Scenario, id: "own".to_owned() }, false),
         (EventKey { scope: EventScope::Household, id: "move".to_owned() }, true),
     ] {
-        model.apply(&mut shell, EventsIntent::Select(key.clone()));
         for id in &offered {
             // Each task refuses a start from the event itself, which its Starts never offers (#507: the override too).
             let own = *id == key.id;
-            let taken = start_after(&mut model, &mut shell, id, over)?;
+            let taken = start_after(&mut model, &mut shell, &key, id, over)?;
             assert_eq!(taken, !own, "{key:?} from {id}: {:?}", model.problem());
         }
         for id in &refused {
-            assert!(!start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id} is refused");
+            assert!(!start_after(&mut model, &mut shell, &key, id, over)?, "{key:?} from {id} is refused");
         }
     }
     Ok(())
@@ -1060,7 +1057,7 @@ fn a_shared_event_follows_only_shared_events_and_each_is_taken() -> Got<()> {
     let (_dir, mut shell) = with_anchors(false)?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Household, id: "move".to_owned() }));
+    let key = EventKey { scope: EventScope::Household, id: "move".to_owned() };
     let household = model.reading().map(|r| r.household.clone()).ok_or("the household is read")?;
     let anchors = Anchors::of(&model);
     let offered = ids(&anchors.for_shared(&household, Some("move")).events);
@@ -1070,10 +1067,10 @@ fn a_shared_event_follows_only_shared_events_and_each_is_taken() -> Got<()> {
     assert!(!offered.contains(&"own".to_owned()), "the scenario's own is not: {offered:?}");
     for id in &offered {
         // The task refuses a start from the event itself, which its Starts never offers.
-        let taken = start_after(&mut model, &mut shell, id, false)?;
+        let taken = start_after(&mut model, &mut shell, &key, id, false)?;
         assert_eq!(taken, id != "move", "from {id}: {:?}", model.problem());
     }
-    assert!(!start_after(&mut model, &mut shell, "own", false)?, "the scenario's own event is refused");
+    assert!(!start_after(&mut model, &mut shell, &key, "own", false)?, "the scenario's own event is refused");
     Ok(())
 }
 
@@ -1182,22 +1179,40 @@ pub fn value_shown(window: &Fixture, name: &str) -> Got<String> {
     Ok(window.tree().value_of(choice.node).unwrap_or_default().to_owned())
 }
 
-/// The Events screen over `shell`, showing the event `id` as the scenario has it, in its read-only line.
-fn editor_on(mut shell: ShellModel, id: &str) -> Got<Fixture> {
+/// The Events hub over `shell`, with "About this chart" under its table open, as a user opens it by keyboard.
+fn hub_on(shell: ShellModel) -> Got<Fixture> {
     let mut screen = EventsScreen::default();
-    if !screen.model.open(&mut shell, id) {
-        return Err(format!("{id} opens").into());
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let reached = tab_to(&mut window, "About this chart");
+    if !focused_name(&window).starts_with("About this chart") {
+        return Err(format!("Tab reaches the hub's fold: {reached:?}").into());
     }
-    Ok(measured_window(shell, move |ui, shell| screen.show(ui, shell)))
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    Ok(window)
 }
 
-/// The Events screen over `shell`, with the task open on the event `id` as the scenario lists it.
-fn task_window(mut shell: ShellModel, id: &str) -> Got<Fixture> {
-    let mut screen = EventsScreen::default();
-    if !screen.model.open(&mut shell, id) {
+/// The names of the window's labels.
+pub fn labels(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect()
+}
+
+/// The event `id` as the scenario lists it, opened as the Timeline opens it, and the task it opens on: its key.
+fn opened_key(model: &mut EventsModel, shell: &mut ShellModel, id: &str) -> Got<EventKey> {
+    if !model.open(shell, id) {
         return Err(format!("{id} opens").into());
     }
-    let key = screen.model.selected().cloned().ok_or("the event is picked")?;
+    Ok(model.event_task().and_then(|t| t.which.clone()).ok_or("the task is open on the event")?)
+}
+
+/// The Events screen over `shell`, with the task "Add or change an event" open on the event `id` as the scenario
+/// lists it.
+fn task_window(mut shell: ShellModel, id: &str) -> Got<Fixture> {
+    let mut screen = EventsScreen::default();
+    let key = opened_key(&mut screen.model, &mut shell, id)?;
     task_on(&mut screen.model, &mut shell, &key)?;
     Ok(measured_window(shell, move |ui, shell| screen.show(ui, shell)))
 }
@@ -1207,10 +1222,7 @@ fn task_screen(shell: &Rc<RefCell<ShellModel>>, id: &str) -> Got<Fixture> {
     let mut screen = EventsScreen::default();
     let key = {
         let mut held = shell.borrow_mut();
-        if !screen.model.open(&mut held, id) {
-            return Err(format!("{id} opens").into());
-        }
-        let key = screen.model.selected().cloned().ok_or("the event is picked")?;
+        let key = opened_key(&mut screen.model, &mut held, id)?;
         task_on(&mut screen.model, &mut held, &key)?;
         key
     };
@@ -1321,7 +1333,6 @@ fn dated_from_itself(key: &EventKey, point: Point, edge: EventEdge) -> Got<bool>
     let (_dir, mut shell) = with_own_ends()?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::Select(key.clone()));
     let at = |offset_months| Boundary::Event { id: key.id.clone(), edge, offset_months };
     let taken = match point {
         Point::Start | Point::End => {
@@ -1395,10 +1406,23 @@ fn a_shared_event_dated_from_one_the_scenario_switches_off_says_so_and_one_moved
                 && node.live() == Some(Live::Polite)
         })
     };
+    // Moved from the hub's line on the event shown (#510): the hub's "About this chart" says it of the event, which has
+    // no date in the plan, and its count line, outside the fold, counts it.
+    let lined = |window: &Fixture| {
+        labels(window).iter().any(|l| l.starts_with("Move abroad is dated from Long trip, switched off in"))
+    };
     let (_dir, shell) = with_anchors(false)?;
-    assert!(said(&editor_on(shell, "move")?), "the move starts from the trip, switched off here");
+    let window = hub_on(shell)?;
+    assert!(lined(&window), "the move starts from the trip, switched off here: {:?}", labels(&window));
+    // The plan's own event dated from the move has no date either, through it (#528 review): both are counted.
+    let through =
+        labels(&window).iter().any(|l| l.starts_with("Own plan is dated from Move abroad, which has no date"));
+    assert!(through, "the plan's own event dated from the move: {:?}", labels(&window));
+    let counted = labels(&window).iter().any(|l| l.starts_with("2 events with no date within the plan and"));
+    assert!(counted, "and the line outside the fold counts them: {:?}", labels(&window));
     let (_dir, shell) = with_own_ends()?;
-    assert!(!said(&editor_on(shell, "move")?), "the scenario moves it to start from the visit");
+    let window = hub_on(shell)?;
+    assert!(!lined(&window), "the scenario moves it to start from the visit: {:?}", labels(&window));
     // The task that changes it in this plan says so too, where "Happens in this plan" or "Reset" can bring it back (#507).
     let (_dir, shell) = with_anchors(false)?;
     assert!(said(&over_window(shell, "move")?), "the task: the move starts from the trip, switched off here");
@@ -1441,8 +1465,8 @@ fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle()
     let mut model = EventsModel::default();
     let mut shell = shell.borrow_mut();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Scenario, id: "own".to_owned() }));
-    let end = model.editable().and_then(|e| e.end.clone());
+    let own = EventKey { scope: EventScope::Scenario, id: "own".to_owned() };
+    let end = model.editable_of(&own).and_then(|e| e.end.clone());
     let own_start = Boundary::Event { id: "own".to_owned(), edge: EventEdge::Start, offset_months: 12 };
     assert_eq!(end, Some(EventEndData::Until(own_start)), "it follows its own start, not its own end");
     assert!(!a_cycle(&shell)?, "and the core finds no cycle");
@@ -1508,9 +1532,9 @@ fn nothing_is_offered_the_end_of_an_event_with_no_end_and_what_is_offered_is_tak
         let (_dir, mut shell) = with_open_event("Start", false)?;
         let mut model = EventsModel::default();
         model.refresh(&mut shell);
-        model.apply(&mut shell, EventsIntent::Select(EventKey { scope, id: id.to_owned() }));
+        let key = EventKey { scope, id: id.to_owned() };
         assert!(
-            start_after(&mut model, &mut shell, "gap", false)?,
+            start_after(&mut model, &mut shell, &key, "gap", false)?,
             "{id} from its start is taken: {:?}",
             model.problem()
         );
@@ -1570,8 +1594,8 @@ fn a_start_moved_by_keyboard_from_an_events_end_to_one_with_no_end_follows_its_s
     let mut model = EventsModel::default();
     let mut shell = shell.borrow_mut();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Scenario, id: "own".to_owned() }));
-    let start = model.editable().map(|e| e.start.clone());
+    let own = EventKey { scope: EventScope::Scenario, id: "own".to_owned() };
+    let start = model.editable_of(&own).map(|e| e.start.clone());
     let gap_start = Boundary::Event { id: "gap".to_owned(), edge: EventEdge::Start, offset_months: 0 };
     assert_eq!(start, Some(gap_start), "it follows the gap year's start, not the end it lacks");
     assert!(projects(&shell)?, "and the core can date it");

@@ -10,7 +10,7 @@ use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::egui::Ui;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{
-    Bind, ColumnAlign, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing,
+    Bind, ColumnAlign, ColumnSpec, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing,
 };
 use craft::ui::list::ListRow;
 use craft::ui::table::Table;
@@ -149,7 +149,7 @@ fn column(i: usize) -> ColumnKey {
 
 /// `data` as a read-only table shown as `options` say: one Tab stop, the arrow keys move along the rows, and each cell
 /// is a node with its column.
-pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
+pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) -> craft::egui::Id {
     let columns: Vec<ColumnSpec> = data
         .headers
         .iter()
@@ -188,7 +188,7 @@ pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
     }
     let striped = options.striped;
     let wraps = |i: usize| matches!(options.widths, Widths::Text { wrap } if wrap.contains(&i));
-    shown.show_items(ui, &Rows(rows), &mut |&at, icx| {
+    let out = shown.show_items(ui, &Rows(rows), &mut |&at, icx| {
         let cells = rows.get(at).map(Vec::as_slice).unwrap_or_default();
         let mut row =
             ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(striped && at % 2 == 1);
@@ -197,4 +197,5 @@ pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
         }
         row
     });
+    out.response().id
 }

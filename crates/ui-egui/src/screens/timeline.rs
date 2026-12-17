@@ -2,7 +2,7 @@
 //! from the plan's start to the last death, as one lane for each person and dependant with their ages, and one for the
 //! household. On it: events as bars or points, retirements and deaths, the pack's milestones, entitlement starts,
 //! annuity purchases, moves and the month each debt is cleared. Plain Rust: no egui. It only reads (`list_timeline`,
-//! `list_milestones`, `list_events`); an event is changed in the event editor ([`super::events`]).
+//! `list_milestones`, `list_events`); an event is changed in its task on Events ([`super::events`]).
 
 use super::common::{
     Reading, Stamp, read_household, scenario_names, shell_warning, stamp, warning_context, warning_text,
@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 /// What an entry of the timeline marks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MarkKind {
-    /// An event, by id: the event editor opens it.
+    /// An event, by id: its task on Events opens on it.
     Event(String),
     /// A person retires.
     Retirement,

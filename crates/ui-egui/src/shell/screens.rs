@@ -20,7 +20,7 @@ pub enum View {
     TaxYear,
     /// The timeline of dated entries.
     Timeline,
-    /// The event editor.
+    /// The Events hub: a table of the events, then its task tiles.
     Events,
     /// Accounts and their balances.
     Accounts,
@@ -52,7 +52,7 @@ pub enum Destination {
     Accounts,
     /// Expenses and the Spending rule.
     Spending,
-    /// The event editor.
+    /// The Events hub: a table of the events, then its task tiles.
     Events,
     /// The timeline.
     Timeline,

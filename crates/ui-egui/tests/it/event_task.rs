@@ -340,7 +340,7 @@ fn the_timeline_s_open_keeps_a_task_with_something_typed_says_why_and_focuses_it
     type_into(&mut window, "Name", "Sabbatical")?;
     shell.borrow_mut().model.apply(Intent::Show(View::Timeline));
     window.idle(4);
-    let open = "Open Course fees in the event editor";
+    let open = "Open Course fees on Events";
     let reached = tab_to(&mut window, open);
     assert!(focused_name(&window).starts_with(open), "Tab reaches Open: {reached:?}");
     let said = said_after(&mut window, 4, |window| {

@@ -12,6 +12,7 @@ mod empty;
 mod event_task;
 mod event_tiles;
 mod events;
+mod events_hub;
 mod expense_task;
 mod expenses_hub;
 mod figures;

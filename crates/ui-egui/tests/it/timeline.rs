@@ -1,4 +1,4 @@
-//! The Timeline and the event editor: their view models run headless over the England sample (docs/07 §11.7 C11), the
+//! The Timeline and the Events screen: their view models run headless over the England sample (docs/07 §11.7 C11), the
 //! typed results they read (C2), and what a keyboard and a screen reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
@@ -73,8 +73,8 @@ fn add_shared(model: &mut EventsModel, shell: &mut ShellModel, name: &str, age: 
         d.end = Some(EventEndData::For { months: 24 });
     })?;
     confirm(model, shell)?;
-    let key = model.selected().cloned().ok_or("the new event is shown")?;
-    Ok(key.id)
+    let added = model.rows().iter().find(|r| r.event.name == name).ok_or("the new event is listed")?;
+    Ok(added.event.id.clone())
 }
 
 /// The yearly amount of the first effect of event `id` as the current scenario has it, in scope `scope`.
@@ -235,7 +235,7 @@ fn detach_makes_a_scenario_copy_that_later_shared_edits_do_not_change() {
     model.refresh(&mut shell);
     let own = EventKey { scope: EventScope::Scenario, id: id.clone() };
     let shared = EventKey { scope: EventScope::Household, id: id.clone() };
-    assert_eq!(model.selected(), Some(&own), "the copy is shown");
+    assert!(model.row(&own).is_some_and(|r| r.enabled), "the copy is on in this plan");
     assert!(model.row(&shared).is_some_and(|r| !r.enabled), "the shared one is switched off here");
     let copied = amount_in(&model, EventScope::Scenario, &id);
 
@@ -252,6 +252,10 @@ fn detach_makes_a_scenario_copy_that_later_shared_edits_do_not_change() {
     confirm(&mut model, &mut shell).expect("the change is saved");
     assert_eq!(amount_in(&model, EventScope::Scenario, &id), copied, "the copy keeps what it had");
     assert!(copied.is_some_and(|a| a < 9_000.0));
+    // Opened from the Timeline, the event is the plan's copy, not the shared one it switches off.
+    assert!(model.open(&mut shell, &id), "the event opens");
+    let chosen = model.event_task().and_then(|t| t.which.clone());
+    assert_eq!(chosen.map(|k| k.scope), Some(EventScope::Scenario), "the copy is chosen");
 
     other_scenario(&mut shell).expect("the other scenario");
     model.refresh(&mut shell);
@@ -269,7 +273,7 @@ fn in_the_what_if_mode_an_event_edit_the_copy_refuses_is_not_held() {
     assert!(!shell.unsaved());
     assert!(!model.shared().is_empty(), "the screen shows the held edit");
 
-    let key = model.selected().cloned().expect("the event shown");
+    let key = model.rows().iter().find(|r| r.event.name == "Course fees").map(EventKey::of).expect("the event added");
     task_on(&mut model, &mut shell, &key).expect("the task opens on it");
     let nobody = Some(Who::Person("nobody".to_owned()));
     edit(&mut model, &mut shell, |d| d.about = nobody.clone()).expect("the draft");
@@ -339,15 +343,6 @@ fn no_duplicates(names: &[String]) -> Vec<String> {
     names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()
 }
 
-/// The names of the window's labels.
-fn labels(window: &Fixture) -> Vec<String> {
-    let tree = window.tree();
-    tree.with_role(Role::Node(AccessRole::Label))
-        .into_iter()
-        .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .collect()
-}
-
 #[test]
 fn the_timeline_names_its_chart_reads_out_each_entry_and_opens_an_event_in_the_editor() {
     let (_dir, mut window, shell) = window(View::Timeline).expect("the window opens");
@@ -376,13 +371,24 @@ fn the_timeline_names_its_chart_reads_out_each_entry_and_opens_an_event_in_the_e
     assert_ne!(value(&window), first, "a step to the next entry changes what is spoken");
     window.key(Key::ArrowLeft, Modifiers::NONE).idle(2);
 
-    let reached = tab_to(&mut window, "Open Course fees in the event editor");
+    let reached = tab_to(&mut window, "Open Course fees on Events");
     assert!(focused_name(&window).starts_with("Open Course fees"), "Tab reaches Open: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
-    let shown = labels(&window);
-    assert!(shown.iter().any(|l| l.starts_with("Course fees, from")), "with the event picked: {shown:?}");
-    assert!(window.by_label(SAVE).is_none(), "and no task opened on it");
+    // #510: Open opens the event's task with it chosen, the tile's task for spending each year it does just that.
+    let heading = "Events: add a period of extra spending";
+    assert_eq!(focused_name(&window), heading, "the task opens on it, its heading focused");
+    assert!(headings(&window).iter().any(|h| h == "Course fees"), "with the event chosen: {:?}", headings(&window));
+    assert!(window.by_label(SAVE).is_some(), "an event chosen saves its changes");
+}
+
+/// The names of the window's headings.
+fn headings(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Heading))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect()
 }
 
 /// Moved from #510: with two events, Open on the second's mark picks the second, not the first.
@@ -394,18 +400,20 @@ fn the_timeline_opens_the_event_whose_mark_was_chosen_when_there_are_two() -> Go
     // The readout's Open is for the entry it shows: step it to the second event's.
     tab_to(&mut window, "Entry shown");
     for _ in 0..40 {
-        if window.by_label("Open Gap year in the event editor").is_some() {
+        if window.by_label("Open Gap year on Events").is_some() {
             break;
         }
         window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
     }
-    let reached = tab_to(&mut window, "Open Gap year in the event editor");
+    let reached = tab_to(&mut window, "Open Gap year on Events");
     assert!(focused_name(&window).starts_with("Open Gap year"), "Tab reaches its Open: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
-    let shown = labels(&window);
-    assert!(shown.iter().any(|l| l.starts_with("Gap year, from")), "the second event is picked: {shown:?}");
-    assert!(!shown.iter().any(|l| l.starts_with("Course fees, from")), "not the first: {shown:?}");
+    // #510: its own task opens with it chosen, its fields titled with its name, not the first event's.
+    let shown = headings(&window);
+    assert!(shown.iter().any(|h| h == "Gap year"), "the second event is chosen: {shown:?}");
+    assert!(!shown.iter().any(|h| h == "Course fees"), "not the first: {shown:?}");
+    assert!(window.by_label(SAVE).is_some(), "an event chosen saves its changes");
     Ok(())
 }
 

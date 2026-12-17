@@ -432,7 +432,7 @@ fn row_key(key: &EventKey) -> String {
 
 /// What the first question says of an event beside its name: shared by every plan or this plan's own, and whether this
 /// plan switches a shared one off or changes it.
-fn kind_words(row: &EventRow) -> &'static str {
+pub(super) fn kind_words(row: &EventRow) -> &'static str {
     match (row.scope, row.enabled, row.overridden) {
         (EventScope::Scenario, _, _) => tr("this plan's own"),
         (EventScope::Household, false, _) => tr("shared by every plan, switched off in this plan"),
@@ -597,7 +597,7 @@ impl EventsModel {
     }
 
     /// The rows on in this plan dated from an event it switches off, each with the id of that event.
-    fn dated_from_off_rows(&self) -> Vec<(&EventRow, &str)> {
+    pub(super) fn dated_from_off_rows(&self) -> Vec<(&EventRow, &str)> {
         let on: Vec<&str> = self.rows.iter().filter(|r| r.enabled).map(|r| r.event.id.as_str()).collect();
         self.rows
             .iter()
@@ -699,7 +699,12 @@ impl EventsModel {
     }
 
     /// The task on event `which`, or on a new one, with `preset`, belonging to `place`.
-    fn task_on(&mut self, which: Option<EventKey>, preset: Option<NewEffect>, place: TaskPlace) -> Option<EventTask> {
+    pub(super) fn task_on(
+        &mut self,
+        which: Option<EventKey>,
+        preset: Option<NewEffect>,
+        place: TaskPlace,
+    ) -> Option<EventTask> {
         self.reading.as_ref()?;
         let stored = match &which {
             Some(key) => Some(self.editable_of(key)?.clone()),
@@ -888,7 +893,6 @@ impl EventsModel {
         let outcome = commit(shell, Some(&fresh), op, args(&request), &done);
         if self.took(outcome) {
             self.task = None;
-            self.selected = Some(key);
         }
     }
 

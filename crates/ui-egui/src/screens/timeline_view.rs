@@ -1,7 +1,7 @@
 //! The Timeline destination's views (docs/07 §11.2 "Timeline", §11.4, §11.7 C1, C7, C9): the timeline, a
 //! `retirecraft-charts` timeline in a picture named by its summary, with a slider that reads out each entry, the entry's
-//! "Open in the event editor", and a "Show as table" view of the same entries. The event editor an entry opens is the
-//! shell's own screen ([`super::events_view::EventsScreen`]): the timeline asks the shell for it.
+//! Open, which opens an event's task on Events, and a "Show as table" view of the same entries. The Events screen an
+//! entry opens is the shell's own ([`super::events_view::EventsScreen`]): the timeline asks the shell for it (#510).
 
 use super::fields::reading_notices;
 use super::needs::AddForm;
@@ -44,17 +44,17 @@ fn year_text(time: f64) -> String {
     if time.fract() == 0.0 { format!("{time:.0}") } else { decimal(time, 1) }
 }
 
-/// What the timeline asked for: an event in the editor, or the editor's new event form.
+/// What the timeline asked for: an event's task, or the task "Add or change an event" on a new one.
 enum Go {
-    /// The event of this id.
+    /// The task of the event of this id, with it chosen.
     Event(String),
-    /// The editor's new event form.
+    /// "Add or change an event", on a new event.
     Editor,
 }
 
 impl TimelineScreen {
-    /// Shows the timeline over the shell's household. The id of the event asked to be opened in the event editor, which
-    /// the shell then opens there and shows; "Add an event" asks the shell for the editor's new event form itself.
+    /// Shows the timeline over the shell's household. The id of the event asked to be opened, whose task the shell then
+    /// opens on Events, with it chosen, and shows; "Add an event" asks the shell for "Add or change an event" itself.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> Option<String> {
         self.model.refresh(shell);
         // A timeline with nothing dated has no control.
@@ -65,7 +65,7 @@ impl TimelineScreen {
         match shown.settle(|_, open| open.take()).flatten() {
             Some(Go::Event(id)) => Some(id),
             Some(Go::Editor) => {
-                // The editor opens on its new shared event form, as its own "Add a shared event" does.
+                // Events opens "Add or change an event" on a new event, as its tile does.
                 shell.ask_form(AddForm::Event);
                 None
             }
@@ -78,7 +78,7 @@ impl TimelineScreen {
         self.first
     }
 
-    /// The page; the event to open in the editor, or the new event form, when one was asked for.
+    /// The page; the event to open, or the task on a new event, when one was asked for.
     fn page(&mut self, ui: &mut Ui) -> Option<Go> {
         if let Some(reading) = self.model.reading() {
             reading_notices(ui, reading);
@@ -104,7 +104,7 @@ impl TimelineScreen {
                 .shade(Shade::Muted)
                 .show(ui);
             let add = flat::icon_button(tr("Add an event"), flat::ADD)
-                .description(tr("Opens the event editor on the form for a new shared event."))
+                .description(tr("Opens Add or change an event on Events, on a new event."))
                 .show(ui);
             self.first = self.first.or(Some(add.response.id));
             if add.clicks > 0 {
@@ -200,8 +200,10 @@ impl TimelineScreen {
         let mut open = None;
         if let Some(Placed { mark, .. }) = entries.get(index)
             && let MarkKind::Event(id) = &mark.kind
-            && flat::icon_button(trf("Open {event} in the event editor", &[("event", &mark.label)]), flat::OPEN)
-                .description(tr("Shows the event's dates and effects, where you can change them."))
+            && flat::icon_button(trf("Open {event} on Events", &[("event", &mark.label)]), flat::OPEN)
+                .description(tr(
+                    "Opens the event's task on Events, with it chosen, where its dates and effects can be changed.",
+                ))
                 .show(ui)
                 .clicks
                 > 0
@@ -209,7 +211,7 @@ impl TimelineScreen {
             open = Some(id.clone());
         }
         Text::new(tr(
-            "Dragging an event on the timeline to move it, and the first shortfall after a projection, are not built yet. Change an event's dates in the event editor.",
+            "Dragging an event on the timeline to move it, and the first shortfall after a projection, are not built yet. Change an event's dates in its task on Events.",
         ))
         .shade(Shade::Muted)
         .show(ui);
