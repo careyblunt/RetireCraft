@@ -68,6 +68,15 @@ impl InPlan {
     pub fn resettable(&self) -> bool {
         self.over.is_some() && !self.detached
     }
+
+    /// Whether the plan's override `over` leaves the shared event as stored: it happens, with the shared start, end and
+    /// amounts. Saved, such an override changes nothing, so the plan has the shared event again instead.
+    pub fn as_shared(&self, over: &EventOverrideData) -> bool {
+        over.enabled.is_none_or(|on| on)
+            && over.start.as_ref().is_none_or(|start| *start == self.shared.start)
+            && over.end.as_ref().is_none_or(|end| Some(end) == self.shared.end.as_ref())
+            && over.scale.is_none_or(|scale| (scale - 1.0).abs() < f64::EPSILON)
+    }
 }
 
 /// Something the user asked of the task "Change a shared event in this plan".
@@ -229,12 +238,14 @@ impl EventsModel {
     }
 
     /// The status of the task's tile (docs/ui-style-guide.md §3): how many shared events this plan changes, "Nothing
-    /// yet" when it changes none, or, with no shared event, what it needs first.
+    /// yet" when it changes none, or, with no shared event, what it needs first. One the plan has made its own is not
+    /// counted: the first question says so of it.
     pub fn override_tile_status(&self) -> TileStatus {
         if self.shared.is_empty() {
             return TileStatus::Needs(tr("Needs a shared event first").to_owned());
         }
-        match self.shared_rows().filter(|r| r.overridden).count() {
+        let own = |id: &str| self.rows.iter().any(|r| r.scope == EventScope::Scenario && r.event.id == id);
+        match self.shared_rows().filter(|r| r.overridden && !own(&r.event.id)).count() {
             0 => TileStatus::Nothing,
             n => TileStatus::Count(trn(
                 count(n),
@@ -457,7 +468,9 @@ impl EventsModel {
     }
 
     /// Confirms the task: saves the draft as the plan's override through one `set_event_override` (AGENTS.md rule 14).
-    /// A draft as it was when the event was chosen saves nothing, and says so. On success the task closes; on a refusal
+    /// A draft as it was when the event was chosen saves nothing, and says so. A draft that leaves the shared event as
+    /// stored, such as one switched back on, drops the override through one `clear_event_override` instead, so the plan
+    /// has the shared event again. On success the task closes; on a refusal
     /// it stays open with its draft, and says why beside the part it is about.
     fn confirm_override(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.over_task.clone() else { return };
@@ -474,6 +487,16 @@ impl EventsModel {
             self.close_override();
             self.said.push(tr("Nothing was changed.").to_owned());
             return;
+        }
+        if let Some(stored) = task.stored.as_ref().filter(|s| s.as_shared(&task.draft)) {
+            if stored.resettable() {
+                return self.clear_in_plan(shell, &fresh, &scenario, id);
+            }
+            if stored.over.is_none() {
+                self.close_override();
+                self.said.push(tr("Nothing was changed.").to_owned());
+                return;
+            }
         }
         if let Some((field, why)) = self.override_points(&task, &id, (&shared, &rows)) {
             return self.refuse_override(field, why);
@@ -501,12 +524,18 @@ impl EventsModel {
             let why = tr("This plan has the shared event as it is, so there is nothing to reset.");
             return self.refuse_override(OverrideField::Whole, why.to_owned());
         }
+        self.clear_in_plan(shell, &fresh, &scenario, id);
+    }
+
+    /// Drops the plan's override of the shared event `id` through `clear_event_override`, as read in `fresh`; on success
+    /// the task closes.
+    fn clear_in_plan(&mut self, shell: &mut ShellModel, fresh: &Reading, scenario: &str, id: String) {
         let name = self.override_name(&id);
         let done =
             trf("{name} in {plan} is the shared event again.", &[("name", &name), ("plan", &self.scenario_name())]);
         let household = fresh.household.id.clone();
-        let request = OfEvent { household: &household, scenario: &scenario, event: &id };
-        let outcome = commit(shell, Some(&fresh), CLEAR_EVENT_OVERRIDE, args(&request), &done);
+        let request = OfEvent { household: &household, scenario, event: &id };
+        let outcome = commit(shell, Some(fresh), CLEAR_EVENT_OVERRIDE, args(&request), &done);
         if self.took(outcome) {
             self.over_task = None;
             self.selected = Some(EventKey { scope: EventScope::Household, id });
@@ -574,8 +603,8 @@ mod tests {
         })
     }
 
-    /// A shell over the England sample with the shared event "fees", and a model over it with the task open on it and
-    /// its amounts in this plan halved.
+    /// A shell over the England sample with the shared event "fees", its amounts in the plan at three quarters, and a
+    /// model over it with the task open on it and its amounts in this plan halved.
     fn typed_task() -> Got<(tempfile::TempDir, ShellModel, EventsModel)> {
         crate::i18n::set_lang(craft::i18n::Lang::EN);
         let dir = tempfile::tempdir()?;
@@ -586,6 +615,9 @@ mod tests {
         let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
         shell.apply(Intent::Open(Source::Stored(id.to_owned())));
         shell.command(ADD_EVENT, json!({ "household": id, "scope": "household", "event": fees("") }))?;
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+        let over = json!({ "household": id, "scenario": scenario, "event": "fees", "override": { "scale": 0.75 } });
+        shell.command(SET_EVENT_OVERRIDE, over)?;
         let mut model = EventsModel::default();
         model.refresh(&mut shell);
         model.apply(&mut shell, OverrideIntent::Open.into());
@@ -615,19 +647,20 @@ mod tests {
         );
         assert!(shell.what_if_edits().is_empty(), "nothing is held in the what-if copy");
         shell.apply(Intent::SetWhatIf(false));
-        assert_eq!(held(&shell), None, "nor saved");
+        assert_eq!(held(&shell).and_then(|o| o.scale), Some(0.75), "nor saved");
         Ok(())
     }
 
     #[test]
     fn a_confirm_reset_or_detach_after_the_event_changed_unread_is_refused_and_the_change_made_stands() -> Got<()> {
-        for intent in [OverrideIntent::Confirm, OverrideIntent::Detach] {
+        for intent in [OverrideIntent::Confirm, OverrideIntent::Reset, OverrideIntent::Detach] {
             let (_dir, mut shell, mut model) = typed_task()?;
             let id = sample::UK_ENGLAND_COUPLE;
             shell.command(UPDATE_EVENT, json!({ "household": id, "scope": "household", "event": fees("Changed") }))?;
             let generation = shell.generation();
             match intent {
                 OverrideIntent::Confirm => model.confirm_override(&mut shell),
+                OverrideIntent::Reset => model.reset_override(&mut shell),
                 _ => model.detach_override(&mut shell),
             }
             let problem = model.override_task().and_then(|t| t.problem.clone());

@@ -5,7 +5,7 @@
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell};
 use crate::events::{
-    TILE, event, field_value, opened, press, put, shared, task_on, type_into, window_with, with_anchors,
+    TILE, event, field_value, opened, pick, press, put, shared, task_on, type_into, window_with, with_anchors,
 };
 use crate::income::{control_names, shared_names};
 use crate::uk::measured_window;
@@ -217,6 +217,39 @@ fn the_tile_counts_the_shared_events_changed_and_needs_one_first() -> Got<()> {
 }
 
 #[test]
+fn the_first_question_says_which_are_switched_off_or_made_this_plan_s_own_and_the_tile_counts_only_changed_ones()
+-> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    for event in [event("fees", &[5_000.0]), gap_year()] {
+        shell.command(ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    }
+    set_elsewhere(&mut shell, "gap", json!({ "enabled": false }))?;
+    let mut model = model_of(&mut shell);
+    over_on(&mut model, &mut shell, "fees")?;
+    run(&mut model, &mut shell, OverrideIntent::Detach)?;
+    let mut model = model_of(&mut shell);
+    let detail = |id: &str| model.override_items().into_iter().find(|i| i.key == id).map(|i| i.detail);
+    assert_eq!(detail("gap").as_deref(), Some("switched off in this plan"));
+    assert_eq!(detail("fees").as_deref(), Some("made this plan's own"));
+    let status = model.override_tile_status();
+    assert!(matches!(&status, TileStatus::Count(n) if n.contains('1')), "only the one switched off: {status:?}");
+    // Switched back on, the event is as every plan shares it, through one command, and the tile counts none.
+    over_on(&mut model, &mut shell, "gap")?;
+    over_edit(&mut model, &mut shell, |d| d.enabled = None)?;
+    let generation = shell.generation();
+    model.take_said();
+    over_confirm(&mut model, &mut shell)?;
+    assert_eq!(shell.generation(), generation + 1, "one edit");
+    assert_eq!(override_of(&shell, "gap")?, None, "the plan has no change to it left");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("is the shared event again")), "and says so: {said:?}");
+    let detail = model.override_items().into_iter().find(|i| i.key == "gap").map(|i| i.detail);
+    assert_eq!(detail.as_deref(), Some("as every plan shares it"));
+    assert_eq!(model.override_tile_status(), TileStatus::Nothing, "with none changed");
+    Ok(())
+}
+
+#[test]
 fn with_no_shared_event_the_task_says_where_to_add_one_and_its_link_opens_the_event_task() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     shell.apply(Intent::Show(View::Events));
@@ -313,7 +346,8 @@ fn a_start_in_this_plan_from_the_event_itself_or_from_one_switched_off_is_refuse
         over_on(&mut model, &mut shell, "move")?;
         let set = match point {
             "itself" => at("move", EventEdge::Start),
-            "switched off" => at("trip", EventEdge::Start),
+            // Six months after the trip's start, not the shared start, which would change nothing.
+            "switched off" => Boundary::Event { id: "trip".to_owned(), edge: EventEdge::Start, offset_months: 6 },
             _ => at("move", EventEdge::End),
         };
         over_edit(&mut model, &mut shell, |d| {
@@ -327,13 +361,127 @@ fn a_start_in_this_plan_from_the_event_itself_or_from_one_switched_off_is_refuse
         let task = model.override_task().ok_or("the task stays open")?;
         let field = if start { OverrideField::Start } else { OverrideField::End };
         assert!(matches!(&task.problem, Some((f, _)) if *f == field), "{point}: beside it: {:?}", task.problem);
-        let kept = if start { task.draft.start.clone() } else { None };
-        assert!(!start || kept == Some(set), "{point}: with what was typed");
+        let kept = match (start, &task.draft.end) {
+            (true, _) => task.draft.start.clone(),
+            (false, Some(EventEndData::Until(point))) => Some(point.clone()),
+            (false, _) => None,
+        };
+        assert_eq!(kept, Some(set), "{point}: with what was typed");
         assert_eq!(shell.generation(), generation, "{point}: and nothing saved");
         // Typing takes the refusal away.
         over_edit(&mut model, &mut shell, |d| d.scale = Some(0.5))?;
         assert!(model.override_task().is_some_and(|t| t.problem.is_none()), "{point}: typing takes it away");
     }
+    Ok(())
+}
+
+/// Only a point the task changes is checked: a stored start from an event the plan has since switched off stays as it is
+/// while the amounts change.
+#[test]
+fn a_stored_start_from_an_event_switched_off_is_left_as_it_is_when_only_the_amounts_change() -> Got<()> {
+    let mut household = crate::events::anchored(false)?;
+    let from_trip = json!({ "Event": { "id": "trip", "edge": "Start", "offset_months": 6 } });
+    let overrides = household.pointer_mut("/scenarios/0/event_overrides").and_then(Value::as_object_mut);
+    overrides.ok_or("the overrides")?.insert("move".to_owned(), json!({ "start": from_trip }));
+    let (_dir, mut shell) = opened(household)?;
+    let mut model = model_of(&mut shell);
+    over_on(&mut model, &mut shell, "move")?;
+    let generation = shell.generation();
+    over_edit(&mut model, &mut shell, |d| d.scale = Some(0.5))?;
+    over_confirm(&mut model, &mut shell)?;
+    assert_eq!(shell.generation(), generation + 1, "the confirm saves");
+    let held = override_of(&shell, "move")?.ok_or("the plan has an override")?;
+    assert_eq!(held.pointer("/scale").and_then(Value::as_f64), Some(0.5), "{held}");
+    assert_eq!(held.pointer("/start/Event/id"), Some(&json!("trip")), "the stored start stands: {held}");
+    Ok(())
+}
+
+#[test]
+fn a_start_chosen_as_relative_to_an_event_but_no_event_yet_keeps_the_task_from_saving() -> Got<()> {
+    let (_dir, mut window, shell) = two_shared()?;
+    window.window(craft::egui::vec2(1280.0, 1600.0)).idle(4);
+    open_by_tile(&mut window);
+    press(&mut window, "Course fees")?;
+    let generation = shell.borrow().model.generation();
+    pick(&mut window, "Starts in this plan", "Relative to another event")?;
+    let said = said_after(&mut window, 4, |window| {
+        if let Some(save) = window.by_label(SAVE) {
+            window.click(&save).idle(4);
+        }
+    });
+    assert!(task_open(&window), "the task stays open");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing is saved");
+    assert!(said.iter().any(|s| s.starts_with("A field still waits for its value")), "it says why: {said:?}");
+    assert!(!said.iter().any(|s| s == "Nothing was changed."), "not that nothing changed: {said:?}");
+    let kept = field_value(&window, "Starts in this plan");
+    assert_eq!(kept.as_deref(), Some("Relative to another event"), "the half-chosen point is kept");
+    Ok(())
+}
+
+#[test]
+fn cancel_back_and_escape_ask_first_after_typing_and_escape_closes_at_once_with_nothing_typed() -> Got<()> {
+    let (_dir, mut window, shell) = window_with(event("fees", &[5_000.0]))?;
+    let generation = shell.borrow().model.generation();
+    open_by_tile(&mut window);
+    type_into(&mut window, "Amounts in this plan", "25")?;
+    for leave in ["Cancel", "Back to Events", "Escape"] {
+        if leave == "Escape" {
+            window.key(Key::Escape, Modifiers::NONE).idle(4);
+        } else {
+            let reached = tab_to(&mut window, leave);
+            assert!(focused_name(&window).starts_with(leave), "Tab reaches {leave}: {reached:?}");
+            window.key(Key::Enter, Modifiers::NONE).idle(4);
+        }
+        assert!(window.by_label("Keep editing").is_some(), "{leave} after typing asks first");
+        press(&mut window, "Keep editing")?;
+        assert!(task_open(&window) && shows(&window, "25"), "{leave}: Keep editing keeps what was typed");
+    }
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    press(&mut window, "Discard")?;
+    assert!(!task_open(&window), "Discard closes the task");
+    window.idle(4);
+    // Opened again, nothing is typed: Escape closes it at once, and the focus goes back to the tile.
+    open_by_tile(&mut window);
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window) && window.by_label("Keep editing").is_none(), "Escape closes it without asking");
+    assert!(focused_name(&window).starts_with(OVER_TILE), "the tile takes the focus: {}", focused_name(&window));
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed throughout");
+    Ok(())
+}
+
+#[test]
+fn escape_on_the_reset_or_make_own_question_closes_only_the_question() -> Got<()> {
+    for (button, keep) in [("Reset to the shared event", "Keep editing"), ("Make this plan's own", "Keep it shared")] {
+        let (_dir, mut window, shell) = window_with(event("fees", &[5_000.0]))?;
+        set_elsewhere(&mut shell.borrow_mut().model, "fees", json!({ "scale": 0.5 }))?;
+        shell.borrow_mut().model.take_toasts();
+        window.idle(3);
+        let generation = shell.borrow().model.generation();
+        open_by_tile(&mut window);
+        type_into(&mut window, "Amounts in this plan", "25")?;
+        tab_to(&mut window, button);
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(window.by_label(keep).is_some(), "{button}: the question is asked");
+        window.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(window.by_label(keep).is_none(), "{button}: Escape closes the question");
+        assert!(window.by_label("Discard").is_none(), "{button}: without asking about the task");
+        assert!(task_open(&window) && shows(&window, "25"), "{button}: the task stays open with what was typed");
+        assert_eq!(shell.borrow().model.generation(), generation, "{button}: nothing was changed");
+    }
+    Ok(())
+}
+
+/// What was refused belongs to the task: opening it again takes it away (#514 review, R7).
+#[test]
+fn opening_the_task_takes_away_what_was_last_refused() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = model_of(&mut shell);
+    over_on(&mut model, &mut shell, "move")?;
+    assert!(run(&mut model, &mut shell, OverrideIntent::Detach).is_err(), "the detach is refused");
+    assert!(model.problem().is_some(), "by the core");
+    model.apply(&mut shell, OverrideIntent::Open.into());
+    assert!(model.override_task().is_some(), "the task opens");
+    assert!(model.problem().is_none(), "without it");
     Ok(())
 }
 

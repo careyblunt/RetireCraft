@@ -185,7 +185,7 @@ impl EventsScreen {
             if stored.detached {
                 // The plan holds its own copy, which the event task changes: the shared one stays off here.
                 Text::new(trf(
-                    "{plan} has its own copy of {name}, so the shared event stays off there. Change the copy with Add or change an event.",
+                    "{plan} has its own copy of {name}, so the shared event stays off there. To change the copy, use Add or change an event; to have the shared event again, remove the copy there, then reset it here.",
                     &[("plan", &plan), ("name", &name)],
                 ))
                 .show(ui);
