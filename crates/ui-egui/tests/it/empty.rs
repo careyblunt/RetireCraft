@@ -11,6 +11,8 @@ use retirecraft_store::Store;
 use retirecraft_ui::format::money;
 use retirecraft_ui::i18n::{set_lang, tr, trf};
 use retirecraft_ui::screens::compare::result_name;
+use retirecraft_ui::screens::data::SpendingClass;
+use retirecraft_ui::screens::spending::{SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::{Destination, Intent, Shell, ShellModel, Source, View, key_overrides};
@@ -106,14 +108,22 @@ fn add_account(model: &mut ShellModel) {
     command(model, edit::ADD_ACCOUNT, json!({ "household": ID, "account": account }));
 }
 
-/// Living costs in the plan.
+/// Living costs in the plan, added as a user adds them: in the Spending screen's "Add or change an expense" task, on a
+/// new expense, its fields typed and the expense confirmed (#501).
 fn add_expense(model: &mut ShellModel) {
-    let stream = json!({
-        "id": "living", "name": "Living costs", "owner": null, "direction": "Expense", "annual_amount": 20000.0,
-        "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
-        "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Essential",
-    });
-    command(model, scenarios::ADD_STREAM, json!({ "household": ID, "scenario": "plan", "stream": stream }));
+    let mut spending = SpendingModel::default();
+    spending.refresh(model);
+    spending.apply(model, SpendingIntent::OpenExpenseTask);
+    let opened = spending.expense_task().map(|t| t.draft.clone());
+    assert!(opened.is_some(), "the expense task opens");
+    let Some(mut draft) = opened else { return };
+    draft.name = "Living costs".to_owned();
+    draft.amount = Some(20_000.0);
+    draft.class = SpendingClass::Essential;
+    spending.apply(model, SpendingIntent::EditExpense(draft));
+    spending.apply(model, SpendingIntent::ConfirmExpense);
+    let refused = spending.expense_task().and_then(|t| t.problem.clone());
+    assert!(spending.expense_task().is_none(), "the expense is added: {refused:?} {:?}", spending.problem());
 }
 
 /// The household as made, with `edit` applied, on `view` in a window, drawn once the runs the view starts have landed.
@@ -200,10 +210,11 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
     Some(match view {
         View::Overview | View::Uncertainty | View::CashFlow | View::TaxYear => (&[NEEDS], means),
         View::Withdrawals => (&[NEEDS, "No conversions: no money is moved between accounts."], means),
-        // Spending's own need is added on the screen itself, with its "Add an expense".
+        // Spending's own need is added on the screen itself, in the expense task its tile opens, which says there is
+        // nothing yet; the lines under it that there is no spending of either kind (#501).
         View::Spending => (
-            &[NEEDS, "No essential expenses.", "No discretionary expenses."],
-            &["Add an expense", "Add an account", "Add income"],
+            &[NEEDS, "Nothing yet", "No essential expenses.", "No discretionary expenses."],
+            &["Add or change an expense", "Add an account", "Add income"],
         ),
         // A pension income is added in the account task, whose tile says there is nothing yet (#461).
         // The hub's chart says there is nothing to chart, the account tile that there is nothing yet, and the
@@ -342,7 +353,8 @@ fn a_plan_missing_one_thing_shows_its_results_under_what_it_still_needs() {
 #[test]
 fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
     for (from, button, to, form, first) in [
-        (View::Overview, "Add spending", View::Spending, "Add the expense", "Name"),
+        // The expense task opens on a new expense, its heading taking the focus (#501).
+        (View::Overview, "Add spending", View::Spending, "Add the expense", "Spending: add or change an expense"),
         // The account task opens on a new account, its heading taking the focus (#474).
         (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Accounts: add or change an account"),
         // The income task opens on a new income, its heading taking the focus (#455).

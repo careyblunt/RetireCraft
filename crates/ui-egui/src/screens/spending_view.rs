@@ -2,26 +2,30 @@
 //! shell's [`SpendingRun`], and turns what the user does into [`SpendingIntent`]s, which it hands to the model once the
 //! pass has drawn, and into the run's settings. It changes nothing itself.
 //!
+//! The expenses are a tile, "Add or change an expense", whose task takes the screen's place while it is open
+//! ([`super::expense_task_view`], docs/ui-style-guide.md §3 and §4, #501), with a line for each kind of spending under
+//! it until the Expenses hub's chart replaces them (#508). The rule's editor, the cuts and the sustainable spending
+//! follow, as before.
+//!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::common::{Names, boundary_words};
-use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
+use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
+use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Ctx, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice,
-    choice_at, field_key, form, number_field, questions_fold, reading_notices, removal_question, required_text_field,
-    series_chart_with, text_field_at, what_if_notice,
+    Buffers, ChartKind, ChartNotes, Held, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key,
+    form, number_field, questions_fold, reading_notices, removal_question, series_chart_with, what_if_notice,
 };
-use super::income::IncomeModel;
-use super::income_view::{growth_field, owner_entries};
 use super::needs::{self, AddForm, Need};
 use super::spending::{
-    ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
+    MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
 };
 use super::spending_run::{
     Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
 };
+use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, tile_grid};
 use crate::chart::{TableData, TableOptions, table};
-use crate::flat::{self, flat};
+use crate::flat;
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
@@ -29,14 +33,16 @@ use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{ShellModel, View};
+use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use std::collections::BTreeMap;
 
@@ -45,49 +51,54 @@ use std::collections::BTreeMap;
 pub struct SpendingScreen {
     /// The view model.
     pub model: SpendingModel,
-    buffers: Buffers,
-    /// Whether the add form is open, so the focus goes back to its button when it closes.
-    adding: bool,
-    /// Where the focus goes once the next pass has drawn: a question or a form closed, or a form opened.
+    pub(super) buffers: Buffers,
+    /// Where the focus goes once the next pass has drawn: a question or a task closed.
     focus_back: Option<Back>,
-    /// Choices of an expense's fields that need a value, held by their field's key until it is typed.
-    held: BTreeMap<String, Held>,
+    /// Choices of the task's fields that need a value, held by their field's key until it is typed.
+    pub(super) held: BTreeMap<String, Held>,
     /// The view model's revision the held choices were made under.
     seen: u64,
     /// The screen's first control, as the last pass drew it: where F6 puts the focus.
     first: Option<Id>,
+    /// The frame of the task screen while it is open: its heading's focus and its question before a discard.
+    pub(super) frame: TaskFrame,
+    /// The expense chosen in the task's first question while something was typed for the one before, as the intent
+    /// that chooses it: it waits for the discard question's answer.
+    switching: Option<SpendingIntent>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    pub(super) focus_choice: bool,
 }
 
-/// The control the focus goes to when a question or a form closes, or a form opens (C9).
+/// The control the focus goes to when a question or a task closes (C9, docs/ui-style-guide.md §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Back {
-    /// The remove button of the expense shown, or the add button when that expense is gone.
+    /// The task's remove button, or the tile when the expense it was on is gone.
     Remove,
-    /// The add button.
-    Add,
-    /// The first field of the add form that has just opened.
-    Form,
+    /// The button of the "Add or change an expense" tile.
+    Tile,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes to.
 #[derive(Default)]
-struct Drawn {
-    intents: Vec<SpendingIntent>,
-    add: Option<Id>,
-    remove_button: Option<Id>,
-    first_field: Option<Id>,
+pub(super) struct Drawn {
+    pub(super) intents: Vec<SpendingIntent>,
+    /// The button of the "Add or change an expense" tile.
+    tile: Option<Id>,
+    /// The task's remove button, while an expense is chosen.
+    pub(super) remove_button: Option<Id>,
+    /// What the task screen's frame drew and was asked, while the task is open.
+    pub(super) frame: Option<FrameDrawn>,
     /// New settings for the run.
     settings: Option<Settings>,
     /// The run is to run again.
     run_again: bool,
     /// The screen's first control.
-    first: Option<Id>,
+    pub(super) first: Option<Id>,
     /// The form a button of what the plan still needs asked for.
     go: Option<AddForm>,
 }
 
-/// The key prefix of the new expense form's fields.
-const NEW: &str = "+";
 /// The key prefix of the rule editor's fields.
 const RULE: &str = "!";
 /// The key prefix of the run's settings.
@@ -96,23 +107,30 @@ const SETTINGS: &str = "?";
 const CUTS: &str = "#";
 /// The key the chart of paths cut by tax year keeps its readout under.
 const PATHS_CUT: &str = "%";
+/// The key of the Spending screen's tile grid.
+const TILES: &str = "retirecraft.spending.tiles";
+/// The icon of the "Add or change an expense" tile: the rail's Spending icon.
+const EXPENSE_ICON: IconId = IconId::new("droplet");
 
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
 fn source(what_if: bool) -> &'static str {
     if what_if { tr("what-if copy, not saved") } else { tr("the household's own") }
 }
 
-fn class_entries() -> Vec<Entry<SpendingClass>> {
-    vec![
-        Entry::new(SpendingClass::Essential, tr("Essential: never cut")),
-        Entry::new(SpendingClass::Discretionary, tr("Discretionary: a guardrail may cut it")),
-    ]
-}
-
 impl SpendingScreen {
     /// Shows the screen over the shell's household and run, and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.open_task();
         self.model.refresh(shell);
+        // The plan, the household or the what-if mode changed under the open task, or its expense changed elsewhere,
+        // which closed it: its tile takes the focus.
+        if let Some(was) = task_was
+            && self.open_task().is_none()
+        {
+            self.forget(&was);
+            self.switching = None;
+            self.focus_back = Some(Back::Tile);
+        }
         self.buffers.sync(self.model.revision());
         if self.seen != self.model.revision() {
             // The fields show the values in force again: nothing waits for a value.
@@ -134,35 +152,41 @@ impl SpendingScreen {
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        // A button elsewhere asked for the form: the task opens on a new expense, as its tile opens it (#392).
         if pass::real(&ctx) && shell.take_form(AddForm::Expense) {
-            drawn.intents.push(SpendingIntent::OpenAdd);
+            drawn.intents.push(SpendingIntent::OpenExpenseTask);
         }
         self.first = drawn.first;
-        // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
-        // first field, since the add button that opened it is no longer drawn (C9). A measuring pass skips focus
-        // requests, so the focus waits for a pass that makes them, as the announcements do.
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
+        let rtl = Env::of(ui).view().direction().is_rtl();
+        self.settle_task(&ctx, rtl, shell, &mut drawn);
+        // A question or a task closed last pass: the focus goes back to the control that opened it, as this pass drew
+        // it, or to the tile when the expense it was on is gone (C9). A measuring pass skips focus requests, so the
+        // focus waits for a pass that makes them, as the announcements do.
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
-            Back::Remove => drawn.remove_button.or(drawn.add),
-            Back::Add => drawn.add,
-            Back::Form => drawn.first_field,
+            Back::Remove => drawn.remove_button.or(drawn.tile),
+            Back::Tile => drawn.tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
-        let opens_form = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::OpenAdd));
-        if opens_form {
-            self.adding = true;
-        }
-        if drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Select(_))) {
-            self.held.clear();
-        }
-        let keeps = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove));
-        let removes = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmRemove));
-        let closes_form = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CloseAdd | SpendingIntent::Add));
+        let task_before = self.open_task();
+        let opens_task = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::OpenExpenseTask));
+        let confirms_task = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmExpense));
+        let closes_dialog =
+            drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
+        }
+        let task_closed = task_before.is_some() && self.open_task().is_none();
+        self.after_task(task_before, opens_task, confirms_task);
+        // A removal answered goes back to its remove button. One that closed the task, the expense gone, leaves the
+        // focus to the tile, as `after_task` set it.
+        if closes_dialog && !task_closed {
+            self.focus_back = Some(Back::Remove);
         }
         if let Some(settings) = drawn.settings {
             shell.set_spending_settings(settings);
@@ -173,25 +197,98 @@ impl SpendingScreen {
         if let Some(form) = drawn.go {
             shell.ask_form(form);
         }
-        if keeps {
-            self.focus_back = Some(Back::Remove);
-        }
-        if removes {
-            // Not the next expense's Remove button, which Enter would press again: the add button, which is always
-            // drawn.
-            self.focus_back = Some(Back::Add);
-        }
-        if opens_form && self.model.new_item().is_some() {
-            self.focus_back = Some(Back::Form);
-        }
-        if closes_form && self.model.new_item().is_none() && std::mem::take(&mut self.adding) {
-            self.held.retain(|key, _| !key.starts_with(NEW));
-            self.focus_back = Some(Back::Add);
-        }
         // A measuring pass drops what is announced in it, so the words wait for a pass that says them.
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// The key prefix the open task's fields keep what is typed under.
+    fn open_task(&self) -> Option<String> {
+        self.model.expense_task().map(expense_prefix)
+    }
+
+    /// Drops what was typed, and the choices held, under `prefix`.
+    fn forget(&mut self, prefix: &str) {
+        self.buffers.forget(prefix);
+        self.held.retain(|key, _| !key.starts_with(prefix));
+    }
+
+    /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
+    /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
+    fn settle_task(&mut self, ctx: &craft::egui::Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
+        let Some(frame_drawn) = drawn.frame.take() else { return };
+        let Some(task) = self.model.expense_task() else { return };
+        // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
+        // field in the same pass.
+        let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
+            SpendingIntent::EditExpense(draft) => Some(task.differs(draft)),
+            _ => None,
+        });
+        let typed = edited.unwrap_or_else(|| task.changed());
+        // Another expense chosen while something is typed for this one asks first (docs/ui-style-guide.md §4).
+        let chosen = drawn.intents.iter().position(|i| matches!(i, SpendingIntent::ChooseExpense(_)));
+        if typed && let Some(at) = chosen {
+            self.switching = Some(drawn.intents.remove(at));
+            self.frame.ask_switch(ctx);
+        }
+        // Escape belongs to a question open over the task, or to the warnings panel while it is open.
+        let others = self.model.removal().is_some() || shell.panel();
+        let escaped = !others && self.frame.escape(ctx, rtl);
+        match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
+            Some(TaskEnd::Confirm) => drawn.intents.push(SpendingIntent::ConfirmExpense),
+            Some(TaskEnd::Leave) => drawn.intents.push(SpendingIntent::CloseExpenseTask),
+            Some(TaskEnd::Switch) => {
+                if let Some(choose) = self.switching.take() {
+                    drawn.intents.push(choose);
+                }
+            }
+            // The choice is put back: it was never changed, and it takes the focus again.
+            Some(TaskEnd::Stay) => {
+                self.switching = None;
+                self.focus_choice = true;
+            }
+            None => {}
+        }
+    }
+
+    /// What opening, confirming or closing the task leaves for the view: an opened task's heading takes the focus and
+    /// its fields show its draft; a closed one gives the focus back to its tile; a refused confirm says its problem beside
+    /// its field.
+    fn after_task(&mut self, before: Option<String>, opened: bool, confirmed: bool) {
+        let now = self.open_task();
+        // Opened, or kept with something typed over a request for it: its heading takes the focus and is said.
+        if opened && now.is_some() {
+            self.frame.open();
+        }
+        match (&before, &now) {
+            // Closed: confirmed, removed or left. Its tile takes the focus back.
+            (Some(was), None) => {
+                self.forget(was);
+                self.focus_back = Some(Back::Tile);
+            }
+            // Asked for again with something typed: the task is kept as it was, what was typed with it.
+            (Some(was), Some(prefix))
+                if opened && was == prefix && self.model.expense_task().is_some_and(|t| t.changed()) => {}
+            // Opened, or another expense chosen: the fields show the draft, not what was typed for the one before.
+            (was, Some(prefix)) if was.as_ref() != Some(prefix) || opened => {
+                if let Some(was) = was.clone() {
+                    self.forget(&was);
+                }
+                let prefix = prefix.clone();
+                self.forget(&prefix);
+            }
+            _ => {}
+        }
+        if !confirmed {
+            return;
+        }
+        if let Some(task) = self.model.expense_task().cloned()
+            && let Some((field, why)) = &task.problem
+            && let Some(key) = expense_alert_key(&expense_prefix(&task), *field)
+        {
+            self.buffers.alert(&key, why.clone());
         }
     }
 
@@ -207,6 +304,12 @@ impl SpendingScreen {
             return;
         }
         let Some(reading) = self.model.reading() else { return };
+        // The task screen, while it is open, takes the screen's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.expense_task().cloned() {
+            self.expense_task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         if self.model.scenario().is_none() {
             Text::new(tr("The household has no scenario, so it has no spending to show.")).show(ui);
@@ -223,22 +326,7 @@ impl SpendingScreen {
         if let Some(run) = run {
             run_status(ui, run, out);
         }
-        self.expense_lists(ui, out);
-        match self.model.new_item().cloned() {
-            Some(draft) => self.add_form(ui, &draft, out),
-            None => {
-                if let Some(stream) = self.model.selected().cloned() {
-                    self.expense_detail(ui, &stream, out);
-                }
-            }
-        }
-        if let Some(removal) = self.model.removal().cloned() {
-            match removal_question(ui, &removal, tr("Remove the expense")) {
-                Some(true) => out.intents.push(SpendingIntent::ConfirmRemove),
-                Some(false) => out.intents.push(SpendingIntent::CancelRemove),
-                None => {}
-            }
-        }
+        self.expenses(ui, out);
         self.rule_editor(ui, out);
         if needs::no_spending(needs) {
             outline::heading(ui, tr("Spending cuts and sustainable spending"));
@@ -246,7 +334,7 @@ impl SpendingScreen {
                 out.go = needs::show(ui, needs, View::Spending);
             } else {
                 Text::new(tr(
-                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add an expense to add some.",
+                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add or change an expense to add some.",
                 ))
                 .show(ui);
             }
@@ -267,8 +355,21 @@ impl SpendingScreen {
         figures_and_disclaimer(ui, &results.figures, &results.disclaimer);
     }
 
-    /// The expenses, grouped as essential or discretionary, with the add button.
-    fn expense_lists(&mut self, ui: &mut Ui, out: &mut Drawn) {
+    /// The question before a removal, while one is asked (C5).
+    fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
+        if let Some(removal) = self.model.removal().cloned() {
+            match removal_question(ui, &removal, tr("Remove the expense")) {
+                Some(true) => out.intents.push(SpendingIntent::ConfirmRemove),
+                Some(false) => out.intents.push(SpendingIntent::CancelRemove),
+                None => {}
+            }
+        }
+    }
+
+    /// The expenses: the "Add or change an expense" tile (docs/ui-style-guide.md §3), in the place of the list and the
+    /// add button it replaces, then a read-only line for each kind of spending, counting its expenses and adding them up,
+    /// so what the plan spends is still seen. The Expenses hub's chart replaces those lines (#508).
+    fn expenses(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         let what_if = model.reading().is_some_and(|r| r.what_if.is_some());
         let heading = trf(
@@ -276,169 +377,22 @@ impl SpendingScreen {
             &[("scenario", &model.scenario_name()), ("source", source(what_if))],
         );
         outline::heading(ui, heading);
+        let tile = TaskTile {
+            icon: EXPENSE_ICON,
+            title: tr("Add or change an expense").to_owned(),
+            description: tr("Adds an expense to the plan, or changes or removes one.").to_owned(),
+            status: model.expense_tile_status(),
+        };
+        let shown = tile_grid(ui, TILES, &[tile], None);
+        out.tile = shown.buttons.first().copied().flatten();
+        out.first = out.first.or(out.tile);
+        if shown.pressed.is_some() {
+            out.intents.push(SpendingIntent::OpenExpenseTask);
+        }
+        for class in [SpendingClass::Essential, SpendingClass::Discretionary] {
+            Text::new(model.class_summary(class)).show(ui);
+        }
         Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
-        let currency = model.currency().to_owned();
-        for (class, title, empty) in [
-            (SpendingClass::Essential, tr("Essential: never cut"), tr("No essential expenses.")),
-            (
-                SpendingClass::Discretionary,
-                tr("Discretionary: a guardrail may cut these"),
-                tr("No discretionary expenses."),
-            ),
-        ] {
-            outline::heading(ui, title);
-            let expenses = model.expenses_of(class);
-            if expenses.is_empty() {
-                Text::new(empty).shade(Shade::Muted).show(ui);
-            }
-            for stream in expenses {
-                let label = trf(
-                    "{name}: {amount} a year, {growth}, paid by {owner}",
-                    &[
-                        ("name", &stream.name),
-                        ("amount", &money(&currency, stream.annual_amount, Style::NoMinor)),
-                        ("growth", &IncomeModel::growth_text(&stream.growth)),
-                        ("owner", &model.owner_name(stream.owner.as_deref())),
-                    ],
-                );
-                let on = model.selected_id() == Some(stream.id.as_str());
-                let toggle = flat(ui, |ui| {
-                    ToggleButton::new(label, Bind::given(on))
-                        .icon(flat::ROW_CLOSED)
-                        .on_icon(flat::ROW_OPEN)
-                        .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
-                        .show(ui)
-                });
-                out.first = out.first.or(Some(toggle.edit.response.id));
-                if toggle.clicks > 0 {
-                    out.intents.push(SpendingIntent::Select(stream.id.clone()));
-                }
-            }
-        }
-        if model.new_item().is_none() {
-            let add = flat::icon_button(tr("Add an expense"), flat::ADD).show(ui);
-            out.add = Some(add.response.id);
-            out.first = out.first.or(out.add);
-            if add.clicks > 0 {
-                out.intents.push(SpendingIntent::OpenAdd);
-            }
-        }
-    }
-
-    fn add_form(&mut self, ui: &mut Ui, draft: &ExpenseDraft, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        let mut cx =
-            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
-        let prefix = field_key(NEW, 1);
-        let (intents, first) = form(ui, 3, tr("New expense"), |ui| {
-            let mut intents = Vec::new();
-            let mut next = draft.clone();
-            let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
-            if let Some(name) = name {
-                next.name = name;
-            }
-            if let Some(owner) = choice(ui, tr("Paid by"), draft.owner.clone(), &owner_entries(cx.people)) {
-                next.owner = owner;
-            }
-            let amount_key = field_key(&prefix, 2);
-            let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(&currency))
-                .range(Some(0.0), None)
-                .help(tr("In the money of the plan's start."));
-            if let Some(amount) = number_field(ui, cx.buffers, input) {
-                next.amount = amount;
-            }
-            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &draft.start) {
-                next.start = start;
-            }
-            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &draft.end) {
-                next.end = end;
-            }
-            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &draft.growth) {
-                next.growth = growth;
-            }
-            if let Some(class) = choice(ui, tr("Kind of spending"), draft.class, &class_entries()) {
-                next.class = class;
-            }
-            if next != *draft {
-                intents.push(SpendingIntent::EditNew(next));
-            }
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if flat::icon_button(tr("Add the expense"), flat::CONFIRM).show(ui).clicks > 0 {
-                    intents.push(SpendingIntent::Add);
-                }
-                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
-                    intents.push(SpendingIntent::CloseAdd);
-                }
-            });
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
-        // With no expense and the form open, no toggle or add button is drawn: the form's first field leads.
-        out.first = out.first.or(first);
-    }
-
-    fn expense_detail(&mut self, ui: &mut Ui, stream: &StreamItem, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        // Keyed by the expense's id, so two expenses never share what is typed.
-        let prefix = format!("${}", stream.id);
-        let mut cx =
-            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
-        let changed = form(ui, 2, &stream.name, |ui| {
-            let mut next = stream.clone();
-            if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
-                next.name = name;
-            }
-            if let Some(owner) = choice(ui, tr("Paid by"), stream.owner.clone(), &owner_entries(cx.people)) {
-                next.owner = owner;
-            }
-            let amount_key = field_key(&prefix, 2);
-            let input = NumberInput::new(
-                tr("Yearly amount"),
-                &amount_key,
-                Some(stream.annual_amount),
-                Number::Money(&currency),
-            )
-            .range(Some(0.0), None)
-            .help(tr("In the money of the plan's start."))
-            .required();
-            if let Some(Some(amount)) = number_field(ui, cx.buffers, input) {
-                next.annual_amount = amount;
-            }
-            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &stream.start) {
-                next.start = start;
-            }
-            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &stream.end) {
-                next.end = end;
-            }
-            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &stream.growth) {
-                next.growth = growth;
-            }
-            if let Some(class) = choice(ui, tr("Kind of spending"), stream.class, &class_entries()) {
-                next.class = class;
-            }
-            (next != *stream).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(SpendingIntent::UpdateStream(next));
-        }
-        // Each expense's button is its own control, so nothing that returns the focus to the one that asked lands on
-        // the next expense's button once this one is removed.
-        let remove = ui
-            .push_id(&stream.id, |ui| {
-                flat::icon_button(tr("Remove the expense…"), flat::REMOVE)
-                    .description(tr("Shows what removing it would change, and asks before anything is removed."))
-                    .show(ui)
-            })
-            .inner;
-        out.remove_button = Some(remove.response.id);
-        if remove.clicks > 0 {
-            out.intents.push(SpendingIntent::AskRemove(stream.id.clone()));
-        }
     }
 
     /// The spending rule's editor: none, or a guardrail with its measure, trigger, release, cut and restore.

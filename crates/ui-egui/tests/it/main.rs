@@ -11,6 +11,7 @@ mod debt_task;
 mod empty;
 mod event_task;
 mod events;
+mod expense_task;
 mod figures;
 mod home_debts;
 mod household;
