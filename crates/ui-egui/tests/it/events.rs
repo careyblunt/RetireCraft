@@ -974,11 +974,12 @@ fn start_shown(model: &EventsModel, over: bool) -> Option<Boundary> {
     model.editable().map(|e| e.start.clone())
 }
 
-/// Sets the start of the event shown to the start of the event `id`: in this scenario, with `over`, through the task
+/// Sets the start of the event shown to six months after the start of the event `id`: in this scenario, with `over`, through the task
 /// "Change a shared event in this plan" (#507), else for the event itself, through the task "Add or change an event".
 /// Whether it was taken.
 fn start_after(model: &mut EventsModel, shell: &mut ShellModel, id: &str, over: bool) -> Got<bool> {
-    let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 0 };
+    // Six months on, so no start is the one already stored: a change in this plan to the shared start saves nothing.
+    let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 6 };
     let taken = if over {
         let key = model.selected().cloned().ok_or("an event is shown")?;
         over_on(model, shell, &key.id)?;
