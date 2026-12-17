@@ -2,6 +2,7 @@
 //! typed results they read (C2), and what a keyboard and a screen reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::events::{SAVE, TILE, add_new, confirm, edit, press, task_on};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -15,7 +16,8 @@ use retirecraft_ui::screens::data::{
     Boundary, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult, TimelineResult,
     Who,
 };
-use retirecraft_ui::screens::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect};
+use retirecraft_ui::screens::event_task::EffectSlot;
+use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
 use retirecraft_ui::sentences::{Context, Raised, sentence};
@@ -56,22 +58,19 @@ fn timeline_model(shell: &mut ShellModel) -> TimelineModel {
     model
 }
 
-/// Adds a shared spending event through the editor's form, about Ellis, from Ellis's age `age`, for two years.
+/// Adds a shared spending event through the task, about Ellis, from Ellis's age `age`, for two years.
 fn add_shared(model: &mut EventsModel, shell: &mut ShellModel, name: &str, age: u8, amount: f64) -> Got<String> {
-    model.apply(shell, EventsIntent::OpenAdd(EventScope::Household));
-    let mut draft: EventDraft = model.new_event().cloned().ok_or("the form opens with a draft")?;
-    draft.name = name.to_owned();
-    draft.about = Some(Who::Person(ELLIS.to_owned()));
-    draft.start = Boundary::AtAge(Who::Person(ELLIS.to_owned()), age);
-    draft.end = Some(EventEndData::For { months: 24 });
-    draft.effect = NewEffect::Spending;
-    draft.amount = Some(amount);
-    model.apply(shell, EventsIntent::EditNew(draft));
-    model.apply(shell, EventsIntent::Add);
-    if let Some(problem) = model.problem() {
-        return Err(problem.to_owned().into());
-    }
-    model.refresh(shell);
+    model.apply(shell, EventsIntent::OpenTask(None));
+    let mut spending = EffectDraft::new(NewEffect::Spending);
+    spending.amount = Some(amount);
+    add_new(model, shell, spending)?;
+    edit(model, shell, |d| {
+        d.name = name.to_owned();
+        d.about = Some(Who::Person(ELLIS.to_owned()));
+        d.start = Boundary::AtAge(Who::Person(ELLIS.to_owned()), age);
+        d.end = Some(EventEndData::For { months: 24 });
+    })?;
+    confirm(model, shell)?;
     let key = model.selected().cloned().ok_or("the new event is shown")?;
     Ok(key.id)
 }
@@ -168,14 +167,17 @@ fn an_event_added_in_the_editor_is_a_bar_in_its_persons_lane_at_the_age_it_start
 fn removing_an_event_previews_first_and_only_the_confirm_removes_it() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = events_model(&mut shell);
-    add_shared(&mut model, &mut shell, "Course fees", 62, 5_000.0).expect("the event is added");
+    let id = add_shared(&mut model, &mut shell, "Course fees", 62, 5_000.0).expect("the event is added");
     let generation = shell.generation();
+    let key = EventKey { scope: EventScope::Household, id };
+    task_on(&mut model, &mut shell, &key).expect("the task opens on it");
     model.apply(&mut shell, EventsIntent::AskRemove);
     assert!(model.removal().is_some_and(|r| r.name == "Course fees"), "the preview is shown");
     assert_eq!(shell.generation(), generation, "the preview changed nothing");
     model.apply(&mut shell, EventsIntent::ConfirmRemove);
     model.refresh(&mut shell);
     assert!(model.rows().is_empty() && model.shared().is_empty(), "the confirm removes it");
+    assert!(model.event_task().is_none(), "and closes the task on it");
 }
 
 #[test]
@@ -231,15 +233,17 @@ fn detach_makes_a_scenario_copy_that_later_shared_edits_do_not_change() {
     assert!(model.row(&shared).is_some_and(|r| !r.enabled), "the shared one is switched off here");
     let copied = amount_in(&model, EventScope::Scenario, &id);
 
-    // A later change to the shared event.
-    model.apply(&mut shell, EventsIntent::Select(shared));
-    let mut changed = model.editable().cloned().expect("the shared event as stored");
-    if let Some(EffectData::Flow { annual_amount, .. }) = changed.effects.first_mut() {
-        *annual_amount = 9_000.0;
-    }
-    model.apply(&mut shell, EventsIntent::Update(changed));
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
+    // A later change to the shared event, through the task.
+    task_on(&mut model, &mut shell, &shared).expect("the task opens on the shared event");
+    edit(&mut model, &mut shell, |d| {
+        if let Some(EffectSlot::Set(EffectData::Flow { annual_amount, .. })) =
+            d.effects.first_mut().map(|e| &mut e.effect)
+        {
+            *annual_amount = 9_000.0;
+        }
+    })
+    .expect("the draft");
+    confirm(&mut model, &mut shell).expect("the change is saved");
     assert_eq!(amount_in(&model, EventScope::Scenario, &id), copied, "the copy keeps what it had");
     assert!(copied.is_some_and(|a| a < 9_000.0));
 
@@ -259,41 +263,53 @@ fn in_the_what_if_mode_an_event_edit_the_copy_refuses_is_not_held() {
     assert!(!shell.unsaved());
     assert!(!model.shared().is_empty(), "the screen shows the held edit");
 
-    let mut refused = model.editable().cloned().expect("the event shown");
-    refused.about = Some(Who::Person("nobody".to_owned()));
+    let key = model.selected().cloned().expect("the event shown");
+    task_on(&mut model, &mut shell, &key).expect("the task opens on it");
+    let nobody = Some(Who::Person("nobody".to_owned()));
+    edit(&mut model, &mut shell, |d| d.about = nobody.clone()).expect("the draft");
     model.take_said();
     shell.take_toasts();
-    model.apply(&mut shell, EventsIntent::Update(refused));
+    assert!(confirm(&mut model, &mut shell).is_err(), "the confirm is refused");
     assert_eq!(shell.what_if_edits().len(), 1, "the refused edit is not held");
     let toasts = shell.take_toasts();
     assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "toasted once: {toasts:?}");
-    assert!(model.problem().is_some(), "the screen says why");
+    let task = model.event_task().cloned().expect("the task stays open");
+    assert!(task.problem.is_some() || model.problem().is_some(), "the screen says why");
     assert!(model.take_said().is_empty(), "nothing is announced as done");
+    assert_eq!(task.draft.about, nobody, "and the task keeps what was typed");
 }
 
 #[test]
 fn a_new_event_without_what_it_needs_is_not_added_and_the_screen_says_why() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = events_model(&mut shell);
-    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
-    let mut draft = model.new_event().cloned().expect("a draft");
-    draft.name = "Part-time work".to_owned();
-    draft.effect = NewEffect::Income;
-    draft.amount = Some(12_000.0);
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
+    let mut income = EffectDraft::new(NewEffect::Income);
+    income.amount = Some(12_000.0);
+    add_new(&mut model, &mut shell, income).expect("the effect is added to the draft");
     // An amount each year with no end.
-    model.apply(&mut shell, EventsIntent::EditNew(draft));
-    model.apply(&mut shell, EventsIntent::Add);
-    assert!(model.problem().is_some() && model.new_event().is_some(), "the form stays open and says why");
+    edit(&mut model, &mut shell, |d| d.name = "Part-time work".to_owned()).expect("the draft");
+    assert!(confirm(&mut model, &mut shell).is_err(), "the task stays open");
+    let problem = model.event_task().and_then(|t| t.problem.clone());
+    assert!(problem.is_some(), "and says why: {problem:?}");
     assert!(!shell.unsaved(), "nothing was added");
 }
 
 /// The shell over the England sample with a shared event about Ellis from the plan's start, showing `view`, in a window
 /// drawn for a few frames.
 fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_of(view, &[spending("fees", 9000.0)])
+}
+
+/// The shell over the England sample with the shared events `events` added, showing `view`, in a window drawn for a
+/// few frames. The toasts so far are taken unshown: an open toast takes Escape first.
+fn window_of(view: View, events: &[Value]) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
-    let event = json!({ "household": UK, "scope": "household", "event": spending("fees", 9000.0) });
-    model.command(events::ADD_EVENT, event)?;
+    for event in events {
+        model.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    }
     model.apply(Intent::Show(view));
+    model.take_toasts();
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
@@ -315,6 +331,15 @@ fn control_names(window: &Fixture) -> Vec<String> {
 fn no_duplicates(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()
+}
+
+/// The names of the window's labels.
+fn labels(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect()
 }
 
 #[test]
@@ -348,16 +373,46 @@ fn the_timeline_names_its_chart_reads_out_each_entry_and_opens_an_event_in_the_e
     let reached = tab_to(&mut window, "Open Course fees in the event editor");
     assert!(focused_name(&window).starts_with("Open Course fees"), "Tab reaches Open: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert_eq!(shell.borrow().model.view(), View::Events, "the event editor is shown");
-    assert!(window.by_label("Remove the event…").is_some(), "with the event open");
+    assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
+    let shown = labels(&window);
+    assert!(shown.iter().any(|l| l.starts_with("Course fees, from")), "with the event picked: {shown:?}");
+    assert!(window.by_label(SAVE).is_none(), "and no task opened on it");
+}
+
+/// Moved from #510: with two events, Open on the second's mark picks the second, not the first.
+#[test]
+fn the_timeline_opens_the_event_whose_mark_was_chosen_when_there_are_two() -> Got<()> {
+    let mut gap = spending("gap", 3_000.0);
+    gap["name"] = json!("Gap year");
+    let (_dir, mut window, shell) = window_of(View::Timeline, &[spending("fees", 9000.0), gap])?;
+    // The readout's Open is for the entry it shows: step it to the second event's.
+    tab_to(&mut window, "Entry shown");
+    for _ in 0..40 {
+        if window.by_label("Open Gap year in the event editor").is_some() {
+            break;
+        }
+        window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    }
+    let reached = tab_to(&mut window, "Open Gap year in the event editor");
+    assert!(focused_name(&window).starts_with("Open Gap year"), "Tab reaches its Open: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
+    let shown = labels(&window);
+    assert!(shown.iter().any(|l| l.starts_with("Gap year, from")), "the second event is picked: {shown:?}");
+    assert!(!shown.iter().any(|l| l.starts_with("Course fees, from")), "not the first: {shown:?}");
+    Ok(())
 }
 
 #[test]
-fn the_event_editor_asks_the_removal_question_twice_and_gives_the_focus_back() {
-    let (_dir, mut window, shell) = window(View::Events).expect("the window opens");
+fn the_event_task_asks_the_removal_question_twice_and_gives_the_focus_back() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Events)?;
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    assert!(window.by_label("Add a shared event").is_some() && window.by_label("Reset").is_some());
+    assert!(window.by_label(TILE).is_some() && window.by_label("Reset").is_some());
     assert_eq!(no_duplicates(&control_names(&window)), Vec::<String>::new(), "no two controls share a name");
+    press(&mut window, TILE)?;
+    press(&mut window, "Course fees")?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");
+    assert_eq!(no_duplicates(&control_names(&window)), Vec::<String>::new(), "nor in the open task");
 
     let reached = tab_to(&mut window, "Remove the event");
     assert!(focused_name(&window).starts_with("Remove the event"), "Tab reaches Remove: {reached:?}");
@@ -366,6 +421,7 @@ fn the_event_editor_asks_the_removal_question_twice_and_gives_the_focus_back() {
     window.key(Key::Escape, Modifiers::NONE).idle(4);
     assert!(window.by_label("Keep it").is_none(), "Escape keeps the event and closes the question");
     assert!(focused_name(&window).starts_with("Remove the event"), "after Escape: {}", focused_name(&window));
+    assert!(window.by_label(SAVE).is_some(), "and leaves the task open");
 
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     let keep = window.by_label("Keep it");
@@ -378,41 +434,42 @@ fn the_event_editor_asks_the_removal_question_twice_and_gives_the_focus_back() {
     let events = call(shell.borrow().model.session(), events::LIST_EVENTS, json!({ "household": UK }));
     let left = events.ok().and_then(|e| e.get("events").and_then(Value::as_array).map(Vec::len));
     assert_eq!(left, Some(1), "nothing was removed");
-}
-
-#[test]
-fn the_new_event_form_takes_the_focus_when_the_editor_is_measured_before_it_is_drawn() -> Got<()> {
-    let (_dir, shell) = uk_shell()?;
-    let mut screen = EventsScreen::default();
-    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add a shared event", "New event: Name");
     Ok(())
 }
 
 #[test]
-fn the_keyboard_opens_the_new_event_form_and_cancel_gives_the_focus_back() {
+fn the_event_task_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = EventsScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, TILE, "Events: add or change an event");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_opens_the_event_task_and_cancel_gives_the_focus_back() {
     let (_dir, mut window, _shell) = window(View::Events).expect("the window opens");
-    let reached = tab_to(&mut window, "Add a shared event");
-    assert!(focused_name(&window).starts_with("Add a shared event"), "Tab reaches the add button: {reached:?}");
+    let reached = tab_to(&mut window, TILE);
+    assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
-    assert!(window.by_label("Add the event").is_some(), "Enter opens the form");
+    assert!(window.by_label("Add the event").is_some(), "Enter opens the task on a new event");
     assert!(
-        focused_name(&window).starts_with("New event: Name"),
-        "the focus is on the form's name: {}",
+        focused_name(&window).starts_with("Events: add or change an event"),
+        "the focus is on the task's heading: {}",
         focused_name(&window)
     );
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the event").is_none(), "Cancel closes the form");
-    assert!(focused_name(&window).starts_with("Add a shared event"), "the focus goes back: {}", focused_name(&window));
+    assert!(window.by_label("Add the event").is_none(), "Cancel closes the task");
+    assert!(focused_name(&window).starts_with(TILE), "the focus goes back: {}", focused_name(&window));
 }
 
 #[test]
 fn adding_an_event_with_no_name_is_announced_as_well_as_shown() {
     let (_dir, mut window, _shell) = window(View::Events).expect("the window opens");
-    tab_to(&mut window, "Add a shared event");
+    tab_to(&mut window, TILE);
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     let reached = tab_to(&mut window, "Add the event");
     assert!(focused_name(&window).starts_with("Add the event"), "Tab reaches Add: {reached:?}");
@@ -423,7 +480,7 @@ fn adding_an_event_with_no_name_is_announced_as_well_as_shown() {
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
     }
-    assert!(window.by_label("Add the event").is_some(), "the form stays open");
+    assert!(window.by_label("Add the event").is_some(), "the task stays open");
     assert!(said.iter().any(|s| s.contains("Give the event a name")), "the problem is announced: {said:?}");
 }
 
@@ -431,14 +488,14 @@ fn adding_an_event_with_no_name_is_announced_as_well_as_shown() {
 fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut events = events_model(&mut shell);
-    events.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
-    let mut draft = events.new_event().cloned().expect("a draft");
-    draft.name = "Part-time work".to_owned();
-    draft.start = Boundary::Date(Month { year: 2028, month: 3 });
-    draft.end = Some(EventEndData::For { months: 36 });
-    events.apply(&mut shell, EventsIntent::EditNew(draft));
-    events.apply(&mut shell, EventsIntent::Add);
-    assert!(events.problem().is_none(), "{:?}", events.problem());
+    events.apply(&mut shell, EventsIntent::OpenTask(None));
+    edit(&mut events, &mut shell, |d| {
+        d.name = "Part-time work".to_owned();
+        d.start = Boundary::Date(Month { year: 2028, month: 3 });
+        d.end = Some(EventEndData::For { months: 36 });
+    })
+    .expect("the draft");
+    confirm(&mut events, &mut shell).expect("the event is added");
     let timeline = timeline_model(&mut shell);
     let entries = timeline.entries();
     let placed = entries.iter().find(|p| p.mark.label == "Part-time work").expect("on the timeline");

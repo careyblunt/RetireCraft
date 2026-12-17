@@ -1,7 +1,7 @@
 //! The event editor's view model (docs/07 §5.9, §11.2 "Timeline", §11.7 C1): the household's shared events and the
-//! current scenario's own, a draft for a new event, and the edits that change, override, detach and remove them. Plain
-//! Rust: no egui. The view turns what the user does into an [`EventsIntent`], and [`EventsModel::apply`] carries it out
-//! through the shell's one command path (C4, C5).
+//! current scenario's own, the task "Add or change an event" ([`super::event_task`], #504), and the edits that override,
+//! detach and remove them. Plain Rust: no egui. The view turns what the user does into an [`EventsIntent`], and
+//! [`EventsModel::apply`] carries it out through the shell's one command path (C4, C5).
 //!
 //! **Shared and own.** A shared event is a fact every scenario holds; a change to it reaches every scenario. A scenario
 //! changes a shared event only through its override (switched off, a moved start or end, its amounts scaled), or by
@@ -17,24 +17,23 @@ use super::common::{
     Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, owners_of, read_household, scenario_names, stamp,
     warning_text,
 };
+use super::data::{
+    EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow, EventScope, EventsResult,
+    FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfEvent, OfHousehold,
+    OfScenario, OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, RemovalPreview, RemoveEvent,
+    Repayment, SetOverride, SpendingClass, StreamDirection, Who, args,
+};
+use super::event_task::{EventTask, EventTaskDraft};
 use super::fields::pack_defaults;
 use super::home_debts::RepaymentKind;
-
-use super::data::{
-    Boundary, EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow, EventScope,
-    EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfEvent,
-    OfHousehold, OfScenario, OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, PutEvent,
-    RemovalPreview, RemoveEvent, Repayment, SetOverride, SpendingClass, StreamDirection, Who, args,
-};
+use super::task::TaskPlace;
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_ops::edit::LIST_KINDS;
-use retirecraft_ops::events::{
-    ADD_EVENT, CLEAR_EVENT_OVERRIDE, DETACH_EVENT, LIST_EVENTS, REMOVE_EVENT, SET_EVENT_OVERRIDE, UPDATE_EVENT,
-};
+use retirecraft_ops::events::{CLEAR_EVENT_OVERRIDE, DETACH_EVENT, LIST_EVENTS, REMOVE_EVENT, SET_EVENT_OVERRIDE};
 use retirecraft_ops::queries::LIST_MILESTONES;
 use serde_json::{Map, Value};
 use std::sync::LazyLock;
@@ -105,6 +104,21 @@ impl NewEffect {
         NewEffect::SellProperty,
         NewEffect::BuyProperty,
     ];
+
+    /// What `effect` does, as the form names it: a yearly amount by its direction, a one-off amount by its direction.
+    pub fn of(effect: &EffectData) -> NewEffect {
+        match effect {
+            EffectData::Flow { direction: StreamDirection::Expense, .. } => NewEffect::Spending,
+            EffectData::Flow { direction: StreamDirection::Income, .. } => NewEffect::Income,
+            EffectData::LumpSum { direction: StreamDirection::Expense, .. } => NewEffect::PaymentOut,
+            EffectData::LumpSum { direction: StreamDirection::Income, .. } => NewEffect::MoneyIn,
+            EffectData::ScaleStream { .. } => NewEffect::ScaleStream,
+            EffectData::ScaleContribution { .. } => NewEffect::ScaleContribution,
+            EffectData::Overpay { .. } => NewEffect::Overpay,
+            EffectData::SellProperty { .. } => NewEffect::SellProperty,
+            EffectData::BuyProperty { .. } => NewEffect::BuyProperty,
+        }
+    }
 
     /// Whether it is an amount each year, which needs an end.
     pub fn yearly(self) -> bool {
@@ -299,54 +313,65 @@ impl EffectDraft {
         }
     }
 
-    /// The effect the draft makes, none for [`NewEffect::Nothing`]; or what the draft still needs, in words.
-    /// `has_end` says whether the event it goes on has an end, which an amount each year needs; `planning` gives a
-    /// purchase its owners, pack facts and new ids.
+    /// The effect the draft makes, none for [`NewEffect::Nothing`]; or what the draft still needs, in words, and the
+    /// field it is about. `has_end` says whether the event it goes on has an end, which an amount each year needs;
+    /// `planning` gives a purchase its owners, pack facts and new ids.
     ///
     /// # Errors
     /// The draft lacks something its kind needs: an amount, an end and a typed fixed rate for a yearly amount, an
     /// account, a stream, a factor, a debt, a property, a share, costs, a name, or a loan's amount, rate and repayment.
-    pub fn effect(&self, has_end: bool, planning: &Planning) -> Result<Option<EffectData>, String> {
+    pub fn effect(&self, has_end: bool, planning: &Planning) -> Result<Option<EffectData>, (EffectField, String)> {
         match self.kind {
             NewEffect::Nothing => return Ok(None),
             NewEffect::ScaleStream => {
                 return Ok(Some(EffectData::ScaleStream {
-                    stream: pick(&self.stream, tr("Choose the stream it multiplies."))?,
-                    factor: need(self.factor, tr("Type what it multiplies by."))?,
+                    stream: pick(&self.stream, EffectField::Stream, tr("Choose the stream it multiplies."))?,
+                    factor: need(self.factor, EffectField::Factor, tr("Type what it multiplies by."))?,
                 }));
             }
             NewEffect::ScaleContribution => {
                 return Ok(Some(EffectData::ScaleContribution {
-                    account: pick(&self.account, tr("Choose the account whose contributions it multiplies."))?,
-                    factor: need(self.factor, tr("Type what it multiplies by."))?,
+                    account: pick(
+                        &self.account,
+                        EffectField::Account,
+                        tr("Choose the account whose contributions it multiplies."),
+                    )?,
+                    factor: need(self.factor, EffectField::Factor, tr("Type what it multiplies by."))?,
                 }));
             }
             NewEffect::Overpay => {
-                let liability = pick(&self.liability, tr("Choose the debt it pays."))?;
+                let liability = pick(&self.liability, EffectField::Debt, tr("Choose the debt it pays."))?;
                 let amount = if self.clear_in_full {
                     OverpaymentData::ClearInFull
                 } else {
-                    OverpaymentData::Fixed(need(self.amount, tr("Type the amount."))?)
+                    OverpaymentData::Fixed(need(self.amount, EffectField::Amount, tr("Type the amount."))?)
                 };
                 return Ok(Some(EffectData::Overpay { liability, amount, from: self.account.clone() }));
             }
             NewEffect::SellProperty => {
                 return Ok(Some(EffectData::SellProperty {
-                    property: pick(&self.property, tr("Choose the property it sells."))?,
-                    share: need(self.share, tr("Type the share sold."))?,
-                    costs: need(self.costs, tr("Type the selling costs, 0 for none."))?,
-                    proceeds_to: pick(&self.account, tr("Choose the account the proceeds go to."))?,
+                    property: pick(&self.property, EffectField::Property, tr("Choose the property it sells."))?,
+                    share: need(self.share, EffectField::Share, tr("Type the share sold."))?,
+                    costs: need(self.costs, EffectField::Costs, tr("Type the selling costs, 0 for none."))?,
+                    proceeds_to: pick(
+                        &self.account,
+                        EffectField::Account,
+                        tr("Choose the account the proceeds go to."),
+                    )?,
                 }));
             }
             NewEffect::BuyProperty => return self.purchase(planning).map(Some),
             NewEffect::Spending | NewEffect::Income | NewEffect::PaymentOut | NewEffect::MoneyIn => {}
         }
-        let amount = need(self.amount, tr("Type the amount."))?;
+        let amount = need(self.amount, EffectField::Amount, tr("Type the amount."))?;
         if self.kind.yearly() && !has_end {
-            return Err(tr("An amount each year needs an end: choose when the event ends.").to_owned());
+            return Err((
+                EffectField::End,
+                tr("An amount each year needs an end: choose when the event ends.").to_owned(),
+            ));
         }
         if self.kind.yearly() && self.rate_pending {
-            return Err(tr("Type the yearly rate.").to_owned());
+            return Err((EffectField::Rate, tr("Type the yearly rate.").to_owned()));
         }
         let character = if self.kind.characters().contains(&self.character) {
             self.character
@@ -381,22 +406,24 @@ impl EffectDraft {
             NewEffect::PaymentOut => lump(StreamDirection::Expense, self.account.clone()),
             NewEffect::MoneyIn => match &self.account {
                 Some(account) => lump(StreamDirection::Income, Some(account.clone())),
-                None => return Err(tr("Choose the account the money goes to.").to_owned()),
+                None => {
+                    return Err((EffectField::Account, tr("Choose the account the money goes to.").to_owned()));
+                }
             },
         }))
     }
 
     /// The purchase the draft makes, with new ids for the property and its loan.
-    fn purchase(&self, planning: &Planning) -> Result<EffectData, String> {
+    fn purchase(&self, planning: &Planning) -> Result<EffectData, (EffectField, String)> {
         let name = self.name.trim();
         if name.is_empty() {
-            return Err(tr("Name the property it buys.").to_owned());
+            return Err((EffectField::Name, tr("Name the property it buys.").to_owned()));
         }
-        let price = need(self.amount, tr("Type the price."))?;
+        let price = need(self.amount, EffectField::Amount, tr("Type the price."))?;
         if self.rate_pending {
-            return Err(tr("Type the yearly rate.").to_owned());
+            return Err((EffectField::Rate, tr("Type the yearly rate.").to_owned()));
         }
-        let costs = need(self.costs, tr("Type the buying costs, 0 for none."))?;
+        let costs = need(self.costs, EffectField::Costs, tr("Type the buying costs, 0 for none."))?;
         let taken: Vec<&str> = planning.properties.iter().map(String::as_str).collect();
         let owners = match &self.owner {
             Some(person) => vec![(person.clone(), 1.0)],
@@ -409,7 +436,10 @@ impl EffectDraft {
                 let debts: Vec<&str> = planning.debts.iter().map(String::as_str).collect();
                 let built = loan.build(|| new_id(&loan.name, &debts));
                 Some(built.ok_or_else(|| {
-                    tr("Give the loan its name, amount, interest rate and how it is repaid.").to_owned()
+                    (
+                        EffectField::Loan,
+                        tr("Give the loan its name, amount, interest rate and how it is repaid.").to_owned(),
+                    )
                 })?)
             }
             None => None,
@@ -431,136 +461,43 @@ impl EffectDraft {
     }
 }
 
-/// A value a draft needs, or `why` it can't be made.
-fn need(value: Option<f64>, why: &str) -> Result<f64, String> {
-    value.ok_or_else(|| why.to_owned())
+/// A value a draft needs, or `why` it can't be made, said beside `field`.
+fn need(value: Option<f64>, field: EffectField, why: &str) -> Result<f64, (EffectField, String)> {
+    value.ok_or_else(|| (field, why.to_owned()))
 }
 
-/// A choice a draft needs, or `why` it can't be made.
-fn pick(value: &Option<String>, why: &str) -> Result<String, String> {
-    value.clone().ok_or_else(|| why.to_owned())
+/// A choice a draft needs, or `why` it can't be made, said beside `field`.
+fn pick(value: &Option<String>, field: EffectField, why: &str) -> Result<String, (EffectField, String)> {
+    value.clone().ok_or_else(|| (field, why.to_owned()))
 }
 
-/// A new event, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EventDraft {
-    /// Shared by every scenario, or the current scenario's own.
-    pub scope: EventScope,
-    /// Its name.
-    pub name: String,
-    /// Its group.
-    pub category: EventCategory,
-    /// The person or dependant it is about.
-    pub about: Option<Who>,
-    /// When it starts.
-    pub start: Boundary,
-    /// When it ends; `None` for a single moment.
-    pub end: Option<EventEndData>,
-    /// What it does first. More effects are added once the event is.
-    pub effect: NewEffect,
-    /// The amount: yearly for spending or income, once for a payment or money in.
-    pub amount: Option<f64>,
-    /// What money in is, for tax.
-    pub character: IncomeCharacter,
-    /// Whether a one-off amount is in today's money, raised with prices to its date.
-    pub real: bool,
-    /// The account money in goes to, or a payment comes from.
-    pub account: Option<String>,
-    /// How a yearly amount grows.
-    pub growth: Growth,
-    /// Whether a fixed yearly rate is picked and not typed yet.
-    pub rate_pending: bool,
-    /// Whether a guardrail may cut yearly spending.
-    pub class: SpendingClass,
-    /// The person or dependant who pays or receives the amount.
-    pub counterparty: Option<Who>,
-    /// What the other kinds of effect hold: a scaling's stream and factor, an overpayment, a sale or a purchase. Its
-    /// fields that mirror the ones above are not read.
-    pub rest: Box<EffectDraft>,
-    /// A note.
-    pub note: String,
-}
-
-impl EventDraft {
-    /// A draft of an event living in `scope`, starting at the start of the plan, a single moment that does nothing.
-    pub fn new(scope: EventScope) -> EventDraft {
-        let effect = EffectDraft::new(NewEffect::Nothing);
-        EventDraft {
-            scope,
-            name: String::new(),
-            category: EventCategory::Other,
-            about: None,
-            start: Boundary::PlanStart,
-            end: None,
-            effect: effect.kind,
-            amount: effect.amount,
-            character: effect.character,
-            real: effect.real,
-            account: effect.account.clone(),
-            growth: effect.growth.clone(),
-            rate_pending: effect.rate_pending,
-            class: effect.class,
-            counterparty: effect.counterparty.clone(),
-            rest: Box::new(effect),
-            note: String::new(),
-        }
-    }
-
-    /// What the draft's effect is, as the effect form holds it.
-    pub fn effect_draft(&self) -> EffectDraft {
-        EffectDraft {
-            kind: self.effect,
-            amount: self.amount,
-            character: self.character,
-            real: self.real,
-            account: self.account.clone(),
-            growth: self.growth.clone(),
-            rate_pending: self.rate_pending,
-            class: self.class,
-            counterparty: self.counterparty.clone(),
-            ..(*self.rest).clone()
-        }
-    }
-
-    /// The draft with its effect as `effect` holds it.
-    #[must_use]
-    pub fn with_effect(&self, effect: EffectDraft) -> EventDraft {
-        EventDraft {
-            effect: effect.kind,
-            amount: effect.amount,
-            character: effect.character,
-            real: effect.real,
-            account: effect.account.clone(),
-            growth: effect.growth.clone(),
-            rate_pending: effect.rate_pending,
-            class: effect.class,
-            counterparty: effect.counterparty.clone(),
-            rest: Box::new(effect),
-            ..self.clone()
-        }
-    }
-
-    /// The event the draft makes, with the id `id`; or what the draft still needs, in words.
-    ///
-    /// # Errors
-    /// The draft has no name, no amount for its effect, no end or no typed fixed rate for a yearly amount, or no account
-    /// for money in.
-    pub fn event(&self, id: String, planning: &Planning) -> Result<EventData, String> {
-        if self.name.trim().is_empty() {
-            return Err(tr("Give the event a name.").to_owned());
-        }
-        let effects = self.effect_draft().effect(self.end.is_some(), planning)?.into_iter().collect();
-        Ok(EventData {
-            id,
-            name: self.name.trim().to_owned(),
-            category: self.category,
-            about: self.about.clone(),
-            start: self.start.clone(),
-            end: self.end.clone(),
-            effects,
-            note: self.note.clone(),
-        })
-    }
+/// Which field of an effect's draft a problem is about, so it is said beside that field (docs/ui-style-guide.md §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectField {
+    /// The amount, or a purchase's price.
+    Amount,
+    /// The event's end, which an amount each year needs.
+    End,
+    /// A fixed yearly rate picked and not typed.
+    Rate,
+    /// The account money goes to or comes from.
+    Account,
+    /// The stream a scaling multiplies.
+    Stream,
+    /// What a scaling multiplies by.
+    Factor,
+    /// The debt an overpayment pays.
+    Debt,
+    /// The property a sale sells.
+    Property,
+    /// The share of it sold.
+    Share,
+    /// The costs of a sale or a purchase.
+    Costs,
+    /// The name of the property a purchase buys.
+    Name,
+    /// The loan a purchase starts.
+    Loan,
 }
 
 /// Something the user asked of the event editor.
@@ -568,104 +505,88 @@ impl EventDraft {
 pub enum EventsIntent {
     /// Show an event.
     Select(EventKey),
-    /// Open the form for a new event living in a scope.
-    OpenAdd(EventScope),
-    /// Close the form, dropping its draft.
-    CloseAdd,
-    /// The new event's draft changed.
-    EditNew(EventDraft),
-    /// Add the new event.
-    Add,
-    /// A setting of the event shown was committed: the whole event as it is to be. For a shared event this is the
-    /// event as stored, which every scenario shares.
-    Update(EventData),
     /// The current scenario's override of the shared event shown, whole, as it is to be.
     SetOverride(EventOverrideData),
     /// Drop the current scenario's override of the shared event shown.
     ClearOverride,
     /// Make the shared event shown the current scenario's own.
     Detach,
-    /// Ask to remove the event shown: its preview first.
+    /// Ask to remove the event the task has chosen: its preview first.
     AskRemove,
     /// Remove it, as the preview said.
     ConfirmRemove,
     /// Keep it.
     CancelRemove,
-    /// Open the form for a new effect on the event shown.
-    OpenAddEffect,
-    /// The new effect's draft changed.
-    EditEffect(Box<EffectDraft>),
-    /// Add the new effect to the event shown, after its others.
-    AddEffect,
-    /// Close the new effect's form, dropping its draft.
-    CloseAddEffect,
-    /// Move an effect of the event shown, by its place in the list: to the place before it when `earlier`, else to the
-    /// place after it. The core takes an event's one-time effects of the same month in this order.
-    MoveEffect {
-        /// Its place, from 0.
-        index: usize,
+    /// Open the task "Add or change an event" on a new one, its effect of the kind given already chosen when there is
+    /// one (#504). A task with something typed is kept.
+    OpenTask(Option<NewEffect>),
+    /// Choose in the task the event to change, or a new one.
+    ChooseEvent(Option<EventKey>),
+    /// The task's draft changed.
+    EditTask(Box<EventTaskDraft>),
+    /// Add an effect to the task's draft, after its others: nothing is saved until the task is confirmed.
+    AddTaskEffect,
+    /// Move an effect of the task's draft, by its key: before the effect above it when `earlier`, else after the one
+    /// below it.
+    MoveTaskEffect {
+        /// Its key.
+        key: u64,
         /// Earlier, or later.
         earlier: bool,
     },
-    /// Ask to remove an effect of the event shown, by its place in the list: what it would change first.
-    AskRemoveEffect(usize),
-    /// Remove it, as asked.
-    ConfirmRemoveEffect,
-    /// Keep it.
-    CancelRemoveEffect,
-}
-
-/// The removal of an effect, waiting for its confirmation (C5): which effect, and what else removing it changes. An
-/// effect is removed by sending the event without it, which no operation previews, so the editor says what follows
-/// from the event itself.
-#[derive(Clone, Debug, PartialEq)]
-pub struct EffectRemoval {
-    /// The event it is on.
-    pub key: EventKey,
-    /// The event's name.
-    pub event: String,
-    /// The effect's place in the list, from 0.
-    pub index: usize,
-    /// The effect, as it was when asked.
-    pub effect: EffectData,
-    /// The whole event, as it was when asked: what the question says follows from it.
-    pub asked_of: EventData,
-    /// What else removing it changes, in words.
-    pub changes: Vec<String>,
-    /// Which question this is, counted by the screen: each asks afresh.
-    pub serial: u64,
+    /// Take an effect off the task's draft, by its key.
+    RemoveTaskEffect(u64),
+    /// Whether a field of the task waits for a value before it changes the draft, such as a fixed rate picked and not
+    /// typed: that counts as typed, and the confirm refuses while it waits.
+    HoldTask(bool),
+    /// Confirm the task.
+    ConfirmTask,
+    /// Close the task, dropping its draft.
+    CloseTask,
 }
 
 /// The event editor's state.
 #[derive(Default)]
 pub struct EventsModel {
-    stamp: Option<Stamp>,
-    reading: Option<Reading>,
-    scenario: Option<String>,
-    shared: Vec<EventData>,
-    rows: Vec<EventRow>,
+    pub(super) stamp: Option<Stamp>,
+    pub(super) reading: Option<Reading>,
+    pub(super) scenario: Option<String>,
+    pub(super) shared: Vec<EventData>,
+    pub(super) rows: Vec<EventRow>,
     milestones: Vec<MilestoneData>,
     property_fields: FieldSet,
     error: Option<String>,
-    selected: Option<EventKey>,
-    new: Option<EventDraft>,
-    removal: Option<(PendingRemoval, EventKey)>,
-    new_effect: Option<(EventKey, EffectDraft)>,
-    effect_removal: Option<EffectRemoval>,
-    problem: Option<String>,
+    pub(super) selected: Option<EventKey>,
+    pub(super) removal: Option<(PendingRemoval, EventKey)>,
+    pub(super) problem: Option<String>,
     warnings: Vec<Said>,
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     revision: u64,
     asked: u64,
+    /// The task "Add or change an event", while it is open (#504).
+    pub(super) task: Option<EventTask>,
+    /// Moves on each time a task's draft starts afresh.
+    pub(super) task_serial: u64,
+    /// The household, the plan and the what-if mode the shell was at when last read.
+    pub(super) shell_at: TaskPlace,
 }
 
 impl EventsModel {
     /// Reads the events again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);
-        if now.is_none() || now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now.is_none() || (now == self.stamp && here == self.shell_at) {
             return;
         }
+        // The task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is saved into neither (docs/ui-style-guide.md §4).
+        if let Some(said) = self.task.as_ref().and_then(|task| task.closes(&here)) {
+            self.said.push(said.to_owned());
+            self.task = None;
+            self.removal = None;
+        }
+        self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
         self.scenario = shell.scenario().map(str::to_owned);
@@ -728,6 +649,15 @@ impl EventsModel {
             self.selected = self.rows.first().map(EventKey::of);
         }
         self.reading = Some(reading);
+        // The event chosen in the task changed or went elsewhere, as by Undo: the task closes, so its confirm does not
+        // undo that change. A change to another event, or to this plan's override, leaves it open.
+        let chosen = self.task.as_ref().and_then(|t| t.which.clone());
+        let now = chosen.and_then(|key| self.editable_of(&key).cloned());
+        if let Some(said) = self.task.as_ref().and_then(|t| t.changed_elsewhere(now.as_ref())) {
+            self.said.push(said.to_owned());
+            self.task = None;
+            self.removal = None;
+        }
     }
 
     /// What was read, if it was.
@@ -813,34 +743,21 @@ impl EventsModel {
     /// The event shown as its editor edits it: a shared event as stored, which every scenario shares; a scenario's own
     /// as it is.
     pub fn editable(&self) -> Option<&EventData> {
-        let key = self.selected.as_ref()?;
+        self.editable_of(self.selected.as_ref()?)
+    }
+
+    /// The event `key` names as it is edited: a shared event as stored, which every scenario shares, without this
+    /// scenario's override; a scenario's own as it is.
+    pub fn editable_of(&self, key: &EventKey) -> Option<&EventData> {
         match key.scope {
             EventScope::Household => self.shared.iter().find(|e| e.id == key.id),
             EventScope::Scenario => self.row(key).map(|r| &r.event),
         }
     }
 
-    /// The form open for a new event.
-    pub fn new_event(&self) -> Option<&EventDraft> {
-        self.new.as_ref()
-    }
-
     /// The removal waiting for its confirmation.
     pub fn removal(&self) -> Option<&PendingRemoval> {
         self.removal.as_ref().map(|(removal, _)| removal)
-    }
-
-    /// The form open for a new effect on the event shown.
-    pub fn new_effect(&self) -> Option<&EffectDraft> {
-        match &self.new_effect {
-            Some((key, draft)) if self.selected.as_ref() == Some(key) => Some(draft),
-            _ => None,
-        }
-    }
-
-    /// The removal of an effect of the event shown, waiting for its confirmation.
-    pub fn effect_removal(&self) -> Option<&EffectRemoval> {
-        self.effect_removal.as_ref().filter(|r| self.selected.as_ref() == Some(&r.key))
     }
 
     /// A problem with a draft or an edit, while it stands.
@@ -887,9 +804,14 @@ impl EventsModel {
     }
 
     /// Shows the event with id `id` as the current scenario has it: its own copy when it has one, else the shared one.
-    /// `false` when the scenario has no event of that id.
+    /// `false` when the scenario has no event of that id. The task "Add or change an event", open with nothing typed,
+    /// gives way, so the event shows; one with something typed is kept, and what was typed with it.
     pub fn open(&mut self, shell: &mut ShellModel, id: &str) -> bool {
         self.refresh(shell);
+        if self.task.as_ref().is_some_and(|t| !t.changed()) {
+            self.task = None;
+            self.removal = None;
+        }
         let found = self
             .rows
             .iter()
@@ -912,24 +834,11 @@ impl EventsModel {
             EventsIntent::Select(key) => {
                 if self.selected.as_ref() != Some(&key) {
                     self.selected = Some(key);
-                    self.new_effect = None;
-                    self.effect_removal = None;
                     self.problem = None;
                     // The fields show the new event's values, not what was typed for the last one.
                     self.revision += 1;
                 }
             }
-            EventsIntent::OpenAdd(scope) => {
-                self.new = Some(EventDraft::new(scope));
-                self.problem = None;
-            }
-            EventsIntent::CloseAdd => {
-                self.new = None;
-                self.problem = None;
-            }
-            EventsIntent::EditNew(draft) => self.new = Some(draft),
-            EventsIntent::Add => self.add(shell),
-            EventsIntent::Update(event) => self.update(shell, &event),
             EventsIntent::SetOverride(over) => self.set_override(shell, &over),
             EventsIntent::ClearOverride => self.clear_override(shell),
             EventsIntent::Detach => self.detach(shell),
@@ -940,30 +849,18 @@ impl EventsModel {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
-            EventsIntent::OpenAddEffect => {
-                if let (Some(key), Some(event)) = (self.selected.clone(), self.editable()) {
-                    let kind = if event.end.is_some() { NewEffect::Spending } else { NewEffect::PaymentOut };
-                    self.new_effect = Some((key, EffectDraft::new(kind)));
-                    self.problem = None;
-                }
-            }
-            EventsIntent::EditEffect(draft) => {
-                if let Some((_, held)) = &mut self.new_effect {
-                    *held = *draft;
-                }
-            }
-            EventsIntent::AddEffect => self.add_effect(shell),
-            EventsIntent::CloseAddEffect => {
-                self.new_effect = None;
+            EventsIntent::OpenTask(preset) => self.open_task(preset),
+            EventsIntent::ChooseEvent(which) => self.choose_event(which),
+            EventsIntent::EditTask(draft) => self.edit_task(*draft),
+            EventsIntent::AddTaskEffect => self.add_task_effect(),
+            EventsIntent::MoveTaskEffect { key, earlier } => self.move_task_effect(key, earlier),
+            EventsIntent::RemoveTaskEffect(key) => self.remove_task_effect(key),
+            EventsIntent::HoldTask(held) => self.hold_task(held),
+            EventsIntent::ConfirmTask => self.confirm_task(shell),
+            EventsIntent::CloseTask => {
+                self.task = None;
+                self.removal = None;
                 self.problem = None;
-            }
-            EventsIntent::MoveEffect { index, earlier } => self.move_effect(shell, index, earlier),
-            EventsIntent::AskRemoveEffect(index) => self.ask_remove_effect(index),
-            EventsIntent::ConfirmRemoveEffect => self.confirm_remove_effect(shell),
-            EventsIntent::CancelRemoveEffect => {
-                if self.effect_removal.take().is_some() {
-                    self.said.push(tr("Nothing was removed.").to_owned());
-                }
             }
         }
     }
@@ -974,19 +871,19 @@ impl EventsModel {
     }
 
     /// The scenario a scope's edit names: the current one for a scenario's own event, none for a shared one.
-    fn scope_scenario(&self, scope: EventScope) -> Result<Option<String>, String> {
+    pub(super) fn scope_scenario(&self, scope: EventScope) -> Result<Option<String>, String> {
         match (scope, &self.scenario) {
             (EventScope::Household, _) => Ok(None),
             (EventScope::Scenario, Some(id)) => Ok(Some(id.clone())),
             (EventScope::Scenario, None) => {
-                Err(tr("The household has no scenario, so an event can't be made a scenario's own.").to_owned())
+                Err(tr("The household has no plan, so an event can't be made a plan's own.").to_owned())
             }
         }
     }
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
@@ -1007,187 +904,9 @@ impl EventsModel {
 
     /// Shows why a draft or an edit was not sent, and announces it, since nothing else does: the shell toasts only a
     /// refusal of an operation it was sent (rule 21).
-    fn refuse(&mut self, why: String) {
+    pub(super) fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
-    }
-
-    fn add(&mut self, shell: &mut ShellModel) {
-        let Some(draft) = self.new.clone() else { return };
-        let scenario = match self.scope_scenario(draft.scope) {
-            Ok(scenario) => scenario,
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        let mut taken: Vec<&str> = self.shared.iter().map(|e| e.id.as_str()).collect();
-        taken.extend(self.rows.iter().map(|r| r.event.id.as_str()));
-        let id = new_id(&draft.name, &taken);
-        let event = match draft.event(id, &self.planning()) {
-            Ok(event) => event,
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        let household = self.household();
-        let done = match draft.scope {
-            EventScope::Household => trf("Added the shared event {name}.", &[("name", &event.name)]),
-            EventScope::Scenario => trf(
-                "Added the event {name} to {scenario} only.",
-                &[("name", &event.name), ("scenario", &self.scenario_name())],
-            ),
-        };
-        let request =
-            PutEvent { household: &household, scope: draft.scope, scenario: scenario.as_deref(), event: &event };
-        let outcome = commit(shell, self.reading.as_ref(), ADD_EVENT, args(&request), &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(EventKey { scope: draft.scope, id: event.id });
-        }
-    }
-
-    fn update(&mut self, shell: &mut ShellModel, event: &EventData) {
-        let Some(key) = self.selected.clone() else { return };
-        if self.editable() == Some(event) {
-            return;
-        }
-        let done = match key.scope {
-            EventScope::Household => {
-                trf("Changed the shared event {name} in every scenario.", &[("name", &event.name)])
-            }
-            EventScope::Scenario => trf(
-                "Changed the event {name} in {scenario}.",
-                &[("name", &event.name), ("scenario", &self.scenario_name())],
-            ),
-        };
-        self.put(shell, &key, event, &done);
-    }
-
-    /// Sends the whole event `event`, which lives where `key` says, as it is to be; `done` says what that did. Whether
-    /// it was taken.
-    fn put(&mut self, shell: &mut ShellModel, key: &EventKey, event: &EventData, done: &str) -> bool {
-        let scenario = match self.scope_scenario(key.scope) {
-            Ok(scenario) => scenario,
-            Err(why) => {
-                self.refuse(why);
-                return false;
-            }
-        };
-        let household = self.household();
-        let request = PutEvent { household: &household, scope: key.scope, scenario: scenario.as_deref(), event };
-        let outcome = commit(shell, self.reading.as_ref(), UPDATE_EVENT, args(&request), done);
-        self.took(outcome)
-    }
-
-    fn add_effect(&mut self, shell: &mut ShellModel) {
-        let Some((key, draft)) = self.new_effect.clone() else { return };
-        if self.selected.as_ref() != Some(&key) {
-            return;
-        }
-        let Some(mut event) = self.editable().cloned() else { return };
-        let effect = match draft.effect(event.end.is_some(), &self.planning()) {
-            Ok(Some(effect)) => effect,
-            Ok(None) => {
-                self.refuse(tr("Choose what the effect does.").to_owned());
-                return;
-            }
-            Err(why) => {
-                self.refuse(why);
-                return;
-            }
-        };
-        event.effects.push(effect);
-        let scenario = self.scenario_name();
-        let done = match key.scope {
-            EventScope::Household => {
-                trf("Added an effect to the shared event {name} in every scenario.", &[("name", &event.name)])
-            }
-            EventScope::Scenario => trf(
-                "Added an effect to the event {name} in {scenario}.",
-                &[("name", &event.name), ("scenario", &scenario)],
-            ),
-        };
-        if self.put(shell, &key, &event, &done) {
-            self.new_effect = None;
-        }
-    }
-
-    fn move_effect(&mut self, shell: &mut ShellModel, index: usize, earlier: bool) {
-        let Some(key) = self.selected.clone() else { return };
-        let Some(mut event) = self.editable().cloned() else { return };
-        let to = if earlier { index.checked_sub(1) } else { index.checked_add(1) };
-        let Some(to) = to.filter(|to| *to < event.effects.len() && index < event.effects.len()) else { return };
-        event.effects.swap(index, to);
-        let (from_n, to_n) = ((index + 1).to_string(), (to + 1).to_string());
-        let scenario = self.scenario_name();
-        let done = match key.scope {
-            EventScope::Household => trf(
-                "Effect {from} of the shared event {name} is now effect {to}, in every scenario.",
-                &[("from", &from_n), ("name", &event.name), ("to", &to_n)],
-            ),
-            EventScope::Scenario => trf(
-                "Effect {from} of the event {name} is now effect {to}, in {scenario}.",
-                &[("from", &from_n), ("name", &event.name), ("to", &to_n), ("scenario", &scenario)],
-            ),
-        };
-        self.put(shell, &key, &event, &done);
-    }
-
-    /// Asks to remove effect `index` of the event shown: nothing changes until it is confirmed (C5).
-    fn ask_remove_effect(&mut self, index: usize) {
-        let Some(key) = self.selected.clone() else { return };
-        let Some(event) = self.editable().cloned() else { return };
-        let Some(effect) = event.effects.get(index).cloned() else { return };
-        let asked_of = event.clone();
-        let mut changes = Vec::new();
-        if key.scope == EventScope::Household {
-            changes.push(tr("The event is shared: the effect goes in every scenario that has it.").to_owned());
-        }
-        if event.effects.len() == 1 {
-            changes.push(trf(
-                "{name} then does nothing: it stays a date other things can be anchored to.",
-                &[("name", &event.name)],
-            ));
-        }
-        if let EffectData::BuyProperty { property, loan, .. } = &effect {
-            changes.push(trf("{property} is no longer bought.", &[("property", &property.name)]));
-            if let Some(loan) = loan {
-                changes.push(trf("The loan {loan} no longer starts.", &[("loan", &loan.name)]));
-            }
-        }
-        self.asked += 1;
-        self.effect_removal =
-            Some(EffectRemoval { key, event: event.name, index, effect, asked_of, changes, serial: self.asked });
-        self.problem = None;
-    }
-
-    fn confirm_remove_effect(&mut self, shell: &mut ShellModel) {
-        let Some(removal) = self.effect_removal.take() else { return };
-        if self.selected.as_ref() != Some(&removal.key) {
-            return;
-        }
-        let Some(mut event) = self.editable().cloned() else { return };
-        // The question's words came from the whole event: any change since, not only to this effect, asks again.
-        if event != removal.asked_of {
-            self.refuse(tr("The event changed since you asked. Nothing was removed: ask again.").to_owned());
-            return;
-        }
-        event.effects.remove(removal.index);
-        let n = (removal.index + 1).to_string();
-        let scenario = self.scenario_name();
-        let done = match removal.key.scope {
-            EventScope::Household => trf(
-                "Removed effect {n} from the shared event {name} in every scenario.",
-                &[("n", &n), ("name", &event.name)],
-            ),
-            EventScope::Scenario => trf(
-                "Removed effect {n} from the event {name} in {scenario}.",
-                &[("n", &n), ("name", &event.name), ("scenario", &scenario)],
-            ),
-        };
-        self.put(shell, &removal.key, &event, &done);
     }
 
     /// The shared event shown and the current scenario, for an override or a detach; else why there are none.
@@ -1261,10 +980,11 @@ impl EventsModel {
         }
     }
 
-    /// Previews the removal of the event shown in the session the screen reads (the copy, in the what-if mode), so
-    /// nothing changes until it is confirmed (C5).
+    /// Previews the removal of the event the task has chosen in the session the screen reads (the copy, in the what-if
+    /// mode), so nothing changes until it is confirmed (C5).
     fn ask_remove(&mut self) {
-        let (Some(reading), Some(key)) = (&self.reading, self.selected.clone()) else { return };
+        let Some(key) = self.task.as_ref().and_then(|t| t.which.clone()) else { return };
+        let Some(reading) = &self.reading else { return };
         let scenario = match self.scope_scenario(key.scope) {
             Ok(scenario) => scenario,
             Err(why) => {
@@ -1272,7 +992,8 @@ impl EventsModel {
                 return;
             }
         };
-        let name = self.editable().map_or_else(|| key.id.clone(), |e| e.name.clone());
+        // Named as the task's first question names it, "(2)" telling two of one name apart.
+        let name = self.task_item_name(&key);
         let request = RemoveEvent {
             household: &reading.household.id,
             scope: key.scope,
@@ -1301,6 +1022,7 @@ impl EventsModel {
         }
     }
 
+    /// Removes the event asked about, as its preview said; the task closes once it is removed.
     fn confirm_remove(&mut self, shell: &mut ShellModel) {
         let Some((removal, key)) = self.removal.take() else { return };
         let scenario = match self.scope_scenario(key.scope) {
@@ -1321,11 +1043,13 @@ impl EventsModel {
         };
         let outcome = commit(shell, self.reading.as_ref(), REMOVE_EVENT, args(&request), &done);
         if self.took(outcome) {
-            self.selected = None;
+            if self.selected.as_ref() == Some(&key) {
+                self.selected = None;
+            }
+            self.task = None;
         }
     }
 }
-
 /// An event's group in words.
 pub fn category_name(category: EventCategory) -> &'static str {
     match category {

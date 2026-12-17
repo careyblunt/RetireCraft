@@ -229,7 +229,8 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             &["Nothing yet", "Needs a pension pot first"],
             &["Add or change an income", "Add or change an annuity purchase"],
         ),
-        View::Events => (&["No events yet."], &["Add a shared event"]),
+        // An event is added in its task: the tile says there is none (#504).
+        View::Events => (&["No events yet.", "Nothing yet"], &["Add or change an event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.
         View::Scenarios => {
@@ -346,7 +347,8 @@ fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
         (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Accounts: add or change an account"),
         // The income task opens on a new income, its heading taking the focus (#455).
         (View::Uncertainty, "Add income", View::Income, "Add the income", "Income: add or change an income"),
-        (View::Timeline, "Add an event", View::Events, "Add the event", "New event: Name"),
+        // The event task opens on a new event, its heading taking the focus (#504).
+        (View::Timeline, "Add an event", View::Events, "Add the event", "Events: add or change an event"),
     ] {
         let (_dir, mut window, shell) = shown(from).expect("the empty household in a data folder");
         let found = window.by_label(tr(button));

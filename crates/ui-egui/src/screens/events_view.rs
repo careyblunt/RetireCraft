@@ -1,19 +1,21 @@
-//! The event editor's view (docs/07 §5.9, §11.2 "Timeline", §11.7 C1, C5, C7, C9): the events of the current scenario,
-//! the form for a new one, the editor of the event shown with its dates, anchors and effects, and for a shared event the
-//! scenario's override, "Reset" and "Make this scenario's own". It reads the [`EventsModel`] and turns what the user
-//! does into [`EventsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
+//! The Events screen's view (docs/07 §5.9, §11.2 "Timeline", §11.7 C1, C5, C7, C9): the events of the current scenario,
+//! the tile of the task "Add or change an event", the event picked, in a line, and for a shared one the scenario's
+//! override, "Reset" and "Make this scenario's own". It reads the [`EventsModel`] and turns what the user does into
+//! [`EventsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The form's pieces, which other screens share, are in [`super::event_fields`].
+//! **Interim, until the Events hub (#510).** The list with its picked event, its line and its override section stays as
+//! it was; the task's tile stands where the two add buttons were. Adding an event and changing its fields and effects
+//! is the task's (#504), in [`super::event_task_view`]; the form's pieces are in [`super::event_fields`].
 
-use super::common::{PendingRemoval, boundary_words, owners_text, people_names};
-use super::data::{Boundary, EffectData, EventData, EventEndData, EventRow, EventScope};
+use super::common::boundary_words;
+use super::data::{Boundary, EventData, EventEndData, EventRow, EventScope};
 use super::event_fields::{
-    Anchors, EVENT_FORM_LEVEL, EditorState, EventOut, InScenario, detached, draft_fields, effect_words, event_fields,
-    named, override_fields,
+    Anchors, EditorState, InScenario, TaskFieldsOut, detached, effect_words, named, override_fields,
 };
-use super::events::{EventDraft, EventKey, EventsIntent, EventsModel};
+use super::events::{EventKey, EventsIntent, EventsModel};
 use super::fields::{field_key, form, reading_notices, removal_question};
 use super::needs::AddForm;
+use super::task::{FrameDrawn, TaskFrame};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -27,61 +29,64 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::Politeness;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 
-/// The event editor: its view model and what its view keeps between passes.
+/// The Events screen: its view model and what its view keeps between passes.
 #[derive(Default)]
 pub struct EventsScreen {
     /// The view model.
     pub model: EventsModel,
-    state: EditorState,
-    /// The add form open now, whose add button the focus goes back to when it closes.
-    adding: Option<EventScope>,
+    pub(super) state: EditorState,
     /// Where the focus goes back to once the next pass has drawn.
-    focus_back: Option<Back>,
+    pub(super) focus_back: Option<Back>,
     /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
     /// strip over a destination of one view.
     first: Option<Id>,
+    /// The frame of the task screen, while the task is open: its heading's focus and its question before a discard.
+    pub(super) frame: TaskFrame,
+    /// The event chosen in the task's first question while something was typed for the one before, as the intent that
+    /// chooses it: it waits for the discard question's answer.
+    pub(super) switching: Option<EventsIntent>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    pub(super) focus_choice: bool,
 }
 
-/// The control the focus goes back to when a question or a form closes (C9).
+/// The control the focus goes back to when a question or the task closes, or goes to when a control it was on is gone
+/// (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Back {
-    /// The remove button of the event shown, or the first add button when no event is left to show.
-    Remove,
-    /// The add button of a form.
-    Add(EventScope),
-    /// The first field of the new event form, just opened: the add button that opened it is no longer drawn.
-    Form,
-    /// The "Add an effect" button of the event shown.
+pub(super) enum Back {
+    /// The task's tile: the task has just closed (docs/ui-style-guide.md §4).
+    Tile,
+    /// The task's Remove, or, when its event is gone, the tile.
+    TaskRemove,
+    /// The task's "Add an effect": the effect whose remove button had the focus is gone.
     AddEffect,
-    /// The first field of the new effect form, just opened.
-    EffectForm,
-    /// The remove button of an effect, by its place, or "Add an effect" when it is gone.
-    RemoveEffect(usize),
-    /// The move button of an effect just moved, by its new place: the same way when it can go further, else the other.
-    Moved(usize, bool),
+    /// The first control of the effect keyed so: it has just been added.
+    EffectFirst(u64),
+    /// The move button of the effect keyed so, just moved: the same way when it can go further, else the other.
+    Moved(u64, bool),
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
 #[derive(Default)]
-struct Drawn {
-    intents: Vec<EventsIntent>,
-    add_shared: Option<Id>,
-    add_own: Option<Id>,
-    remove_button: Option<Id>,
-    /// The first field of the new event form.
-    first_field: Option<Id>,
+pub(super) struct Drawn {
+    pub(super) intents: Vec<EventsIntent>,
+    /// The button of the task's tile.
+    pub(super) tile: Option<Id>,
     /// The first control of the screen: the first event of the list.
     first: Option<Id>,
-    /// What the event's fields drew.
-    event: EventOut,
+    /// The task's Remove, for an event chosen.
+    pub(super) task_remove: Option<Id>,
+    /// What the task screen's frame drew and was asked, while the task is open.
+    pub(super) frame: Option<FrameDrawn>,
+    /// What the task's fields drew.
+    pub(super) fields: TaskFieldsOut,
 }
 
-/// The key prefix of the new event form's fields.
-const NEW: &str = "+";
-
-/// The key prefix of the fields of the event `key` names; its new effect's fields are under it and "+".
+/// The key prefix of the override fields of the event `key` names.
 fn event_prefix(key: &EventKey) -> String {
     match key.scope {
         EventScope::Household => format!("#{}", key.id),
@@ -100,14 +105,22 @@ fn status(row: &EventRow) -> &'static str {
 }
 
 impl EventsScreen {
-    /// Shows the event editor over the shell's household and carries out what the user asked in it.
     /// The screen's first control, as the last pass drew it: where F6 puts the focus.
     pub fn first_control(&self) -> Option<Id> {
         self.first
     }
 
+    /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.task_prefix();
         self.model.refresh(shell);
+        // The plan, the household or the event changed under the open task, which closed it: its tile takes the focus.
+        if let Some(was) = &task_was
+            && self.task_prefix().is_none()
+        {
+            self.forget_task(was);
+            self.focus_back = Some(Back::Tile);
+        }
         self.state.sync(self.model.revision());
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -116,25 +129,34 @@ impl EventsScreen {
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        // A button elsewhere asked for a new event: the task opens on a new one, as the tile opens it (#392, #504).
         if pass::real(&ctx) && shell.take_form(AddForm::Event) {
-            drawn.intents.push(EventsIntent::OpenAdd(EventScope::Household));
+            drawn.intents.push(EventsIntent::OpenTask(None));
         }
-        // With no event listed, the first control is an add button, or the new event form's first field.
-        self.first = drawn.first.or(drawn.add_shared).or(drawn.first_field);
-        // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to an add button when the event it was on is gone. A form opened last pass: the focus goes to its
-        // first field, since the add buttons are no longer drawn (C9). A measuring run leaves it for the real run, which
-        // makes the request (#212).
+        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(drawn.first).or(drawn.tile);
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
+        let rtl = Env::of(ui).view().direction().is_rtl();
+        self.settle_task(&ctx, rtl, shell, &mut drawn);
+        // A question or the task closed last pass, or an effect was added, moved or taken off: the focus goes to the
+        // control that stands for it, as this pass drew it (C9). A measuring run leaves it for the real run, which makes
+        // the request (#212).
+        let fields = &drawn.fields;
+        // An effect's control never takes the focus out of the discard question asked over the task: moved out, the
+        // question would close. Keep editing puts the focus back itself.
+        if self.frame.asking() && !matches!(self.focus_back, None | Some(Back::Tile | Back::TaskRemove)) {
+            self.focus_back = None;
+        }
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
-            Back::Remove => drawn.remove_button.or(drawn.add_shared),
-            Back::Add(EventScope::Household) => drawn.add_shared,
-            Back::Add(EventScope::Scenario) => drawn.add_own,
-            Back::Form => drawn.first_field,
-            Back::AddEffect => drawn.event.add_effect,
-            Back::EffectForm => drawn.event.effect_first,
-            Back::RemoveEffect(i) => drawn.event.effect_buttons.get(i).and_then(|b| b[2]).or(drawn.event.add_effect),
-            Back::Moved(i, earlier) => drawn.event.effect_buttons.get(i).and_then(|b| {
+            Back::Tile => drawn.tile,
+            Back::TaskRemove => drawn.task_remove.or(drawn.tile),
+            Back::AddEffect => fields.add_effect,
+            Back::EffectFirst(key) => {
+                fields.effect_first.iter().find(|(k, _)| *k == key).map(|(_, id)| *id).or(fields.add_effect)
+            }
+            Back::Moved(key, earlier) => fields.effect_buttons.iter().find(|(k, _)| *k == key).and_then(|(_, b)| {
                 let (same, other) = if earlier { (b[0], b[1]) } else { (b[1], b[0]) };
                 same.or(other).or(b[2])
             }),
@@ -142,78 +164,52 @@ impl EventsScreen {
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
-        let mut opens_form = false;
-        for intent in &drawn.intents {
-            if let EventsIntent::OpenAdd(scope) = intent {
-                self.adding = Some(*scope);
-                opens_form = true;
-            }
-        }
-        let closes_dialog =
-            drawn.intents.iter().any(|i| matches!(i, EventsIntent::CancelRemove | EventsIntent::ConfirmRemove));
-        let closes_form = drawn.intents.iter().any(|i| matches!(i, EventsIntent::CloseAdd | EventsIntent::Add));
-        let opens_effect = drawn.intents.iter().any(|i| matches!(i, EventsIntent::OpenAddEffect));
-        let closes_effect =
-            drawn.intents.iter().any(|i| matches!(i, EventsIntent::CloseAddEffect | EventsIntent::AddEffect));
-        let mut effect_back = None;
-        for intent in &drawn.intents {
-            match intent {
-                EventsIntent::CancelRemoveEffect => {
-                    effect_back = self.model.effect_removal().map(|r| Back::RemoveEffect(r.index));
-                }
-                EventsIntent::ConfirmRemoveEffect => effect_back = Some(Back::AddEffect),
-                EventsIntent::MoveEffect { index, earlier } => {
-                    let to = if *earlier { index.saturating_sub(1) } else { index + 1 };
-                    effect_back = Some(Back::Moved(to, *earlier));
-                }
-                _ => {}
-            }
-        }
-        // A form that opens or closes drops what was typed into it before, which its new draft doesn't hold.
-        let shown_prefix = self.model.selected_row().map(|row| event_prefix(&EventKey::of(row)));
-        for intent in &drawn.intents {
-            match intent {
-                EventsIntent::OpenAdd(_) | EventsIntent::CloseAdd => self.state.forget(NEW),
-                EventsIntent::OpenAddEffect | EventsIntent::CloseAddEffect => {
-                    if let Some(prefix) = &shown_prefix {
-                        self.state.forget(&format!("{prefix}+"));
-                    }
-                }
-                _ => {}
-            }
-        }
-        for intent in drawn.intents {
-            self.model.apply(shell, intent);
-        }
-        if effect_back.is_some() {
-            self.focus_back = effect_back;
-        }
-        if opens_effect && self.model.new_effect().is_some() {
-            self.focus_back = Some(Back::EffectForm);
-        }
-        if closes_effect && self.model.new_effect().is_none() {
-            self.focus_back = Some(Back::AddEffect);
-        }
-        if closes_dialog {
-            self.focus_back = Some(Back::Remove);
-        }
-        if opens_form && self.model.new_event().is_some() {
-            self.focus_back = Some(Back::Form);
-        }
-        if closes_form
-            && self.model.new_event().is_none()
-            && let Some(adding) = self.adding.take()
-        {
-            self.focus_back = Some(Back::Add(adding));
-        }
+        self.apply_drawn(shell, drawn);
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
     }
 
+    /// Hands what the pass drew to the model, and sets where the focus goes once the next pass has drawn.
+    fn apply_drawn(&mut self, shell: &mut ShellModel, drawn: Drawn) {
+        let closes_dialog =
+            drawn.intents.iter().any(|i| matches!(i, EventsIntent::CancelRemove | EventsIntent::ConfirmRemove));
+        let opens_task = drawn.intents.iter().any(|i| matches!(i, EventsIntent::OpenTask(_)));
+        let confirms_task = drawn.intents.iter().any(|i| matches!(i, EventsIntent::ConfirmTask));
+        let adds_effect = drawn.intents.iter().any(|i| matches!(i, EventsIntent::AddTaskEffect));
+        let mut effect_back = None;
+        for intent in &drawn.intents {
+            match intent {
+                EventsIntent::RemoveTaskEffect(_) => effect_back = Some(Back::AddEffect),
+                EventsIntent::MoveTaskEffect { key, earlier } => effect_back = Some(Back::Moved(*key, *earlier)),
+                _ => {}
+            }
+        }
+        let task_before = self.task_prefix();
+        for intent in drawn.intents {
+            self.model.apply(shell, intent);
+        }
+        self.after_task(task_before.as_deref(), opens_task, confirms_task);
+        if let Some(task) = self.model.event_task() {
+            if adds_effect && let Some(last) = task.draft.effects.last() {
+                effect_back = Some(Back::EffectFirst(last.key));
+            }
+            if effect_back.is_some() && !self.frame.asking() {
+                self.focus_back = effect_back;
+            }
+        }
+        // A removal answered in the task goes back to its Remove. One that closed the task, its event gone, leaves the
+        // focus to the tile, as `after_task` set it.
+        if closes_dialog && task_before.is_some() && self.task_prefix().is_some() {
+            self.focus_back = Some(Back::TaskRemove);
+        }
+    }
+
     fn page(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        if let Some(reading) = self.model.reading() {
+        if let Some(reading) = self.model.reading()
+            && self.model.event_task().is_none()
+        {
             reading_notices(ui, reading);
         }
         if let Some(error) = self.model.error() {
@@ -221,6 +217,12 @@ impl EventsScreen {
             return;
         }
         if self.model.reading().is_none() {
+            return;
+        }
+        // The task screen, while it is open, takes the screen's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.event_task().cloned() {
+            self.task_page(ui, &task, out);
+            self.removal_question(ui, out);
             return;
         }
         if let Some(problem) = self.model.problem() {
@@ -231,34 +233,16 @@ impl EventsScreen {
         }
         let anchors = Anchors::of(&self.model);
         self.list(ui, &anchors, out);
-        if let Some(draft) = self.model.new_event().cloned() {
-            self.add_form(ui, &draft, &anchors, out);
-        }
+        self.tiles(ui, out);
         self.detail(ui, &anchors, out);
+    }
+
+    /// The question before the event chosen in the task is removed, while one is asked (C5).
+    fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
             match removal_question(ui, &removal, tr("Remove the event")) {
                 Some(true) => out.intents.push(EventsIntent::ConfirmRemove),
                 Some(false) => out.intents.push(EventsIntent::CancelRemove),
-                None => {}
-            }
-        }
-        if let Some(removal) = self.model.effect_removal().cloned() {
-            let words = effect_words(&removal.effect, &anchors, self.model.currency());
-            let n = (removal.index + 1).to_string();
-            let question = PendingRemoval {
-                op: retirecraft_ops::events::UPDATE_EVENT,
-                id: removal.key.id.clone(),
-                name: trf(
-                    "effect {n} of {event} ({effect})",
-                    &[("n", &n), ("event", &removal.event), ("effect", &words)],
-                ),
-                changes: removal.changes.clone(),
-                warnings: Vec::new(),
-                serial: removal.serial,
-            };
-            match removal_question(ui, &question, tr("Remove the effect")) {
-                Some(true) => out.intents.push(EventsIntent::ConfirmRemoveEffect),
-                Some(false) => out.intents.push(EventsIntent::CancelRemoveEffect),
                 None => {}
             }
         }
@@ -291,7 +275,7 @@ impl EventsScreen {
                 ToggleButton::new(label, Bind::given(on))
                     .icon(flat::ROW_CLOSED)
                     .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows this event's dates and effects, and lets you change them."))
+                    .description(tr("Shows what this event does, and for a shared one this scenario's changes to it."))
                     .show(ui)
             });
             out.first = out.first.or(Some(shown.edit.response.id));
@@ -299,92 +283,27 @@ impl EventsScreen {
                 out.intents.push(EventsIntent::Select(key));
             }
         }
-        if model.new_event().is_none() {
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                let add = flat::icon_button(tr("Add a shared event"), flat::ADD)
-                    .description(tr("Adds an event every scenario shares."))
-                    .show(ui);
-                out.add_shared = Some(add.response.id);
-                if add.clicks > 0 {
-                    out.intents.push(EventsIntent::OpenAdd(EventScope::Household));
-                }
-                if model.scenario().is_some() {
-                    let own = flat::icon_button(
-                        trf("Add an event to {scenario} only", &[("scenario", &scenario)]),
-                        flat::ADD,
-                    )
-                    .description(tr("Adds an event that only this scenario has."))
-                    .show(ui);
-                    out.add_own = Some(own.response.id);
-                    if own.clicks > 0 {
-                        out.intents.push(EventsIntent::OpenAdd(EventScope::Scenario));
-                    }
-                }
-            });
-        }
     }
 
-    fn add_form(&mut self, ui: &mut Ui, draft: &EventDraft, anchors: &Anchors, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let shared = self.model.reading().filter(|_| draft.scope == EventScope::Household);
-        let anchors = &match shared {
-            Some(reading) => anchors.for_shared(&reading.household, None),
-            None => anchors.clone(),
-        };
-        let heading = match draft.scope {
-            EventScope::Household => tr("New shared event").to_owned(),
-            EventScope::Scenario => trf("New event for {scenario} only", &[("scenario", &self.model.scenario_name())]),
-        };
-        let state = &mut self.state;
-        let (intents, first) = form(ui, 3, &heading, |ui| {
-            let mut intents = Vec::new();
-            let (next, first) = draft_fields(ui, draft, NEW, anchors, &currency, state);
-            if let Some(next) = next {
-                intents.push(EventsIntent::EditNew(next));
-            }
-            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if flat::icon_button(tr("Add the event"), flat::CONFIRM).show(ui).clicks > 0 {
-                    intents.push(EventsIntent::Add);
-                }
-                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
-                    intents.push(EventsIntent::CloseAdd);
-                }
-            });
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
-    }
-
+    /// The event picked: a line of what it does, read only, since the task changes it; whether it can be dated in this
+    /// scenario; and for a shared one, this scenario's override.
     fn detail(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
         let (Some(row), Some(event)) = (self.model.selected_row().cloned(), self.model.editable().cloned()) else {
             return;
         };
         let currency = self.model.currency().to_owned();
         let scenario = self.model.scenario_name();
-        let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let shared = row.scope == EventScope::Household;
-        // A shared event follows shared events only; its change in this scenario, like a scenario's own event, follows
-        // the events on in the scenario (#337).
-        let in_scenario = anchors;
-        let anchors = &match self.model.reading().filter(|_| shared) {
-            Some(reading) => anchors.for_shared(&reading.household, Some(&event.id)),
-            None => anchors.clone(),
-        };
-        // Keyed apart from a scenario's own copy of the same id, so the two never share what is typed.
-        let prefix = event_prefix(&EventKey::of(&row));
-        let heading = if shared {
-            trf("{name}, shared by every scenario", &[("name", &event.name)])
+        let effects = if event.effects.is_empty() {
+            tr("it does nothing: it is a date that other things can be anchored to").to_owned()
         } else {
-            trf("{name}, {scenario}'s own", &[("name", &event.name), ("scenario", &scenario)])
+            event.effects.iter().map(|e| effect_words(e, anchors, &currency)).collect::<Vec<_>>().join("; ")
         };
-        if shared {
-            Text::new(tr(
-                "Changes here reach every scenario. To change it in this scenario only, use the section below.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-        }
+        Text::new(trf(
+            "{name}, from {start}: {effects}.",
+            &[("name", &event.name), ("start", &boundary_words(&event.start, &anchors.names)), ("effects", &effects)],
+        ))
+        .show(ui);
         if shared && row.enabled {
             // Dated, in this scenario, from an event it switches off, the event can't be dated here (#357).
             let over = row.over.as_ref();
@@ -394,11 +313,11 @@ impl EventsScreen {
                 _ => None,
             };
             let off = [Some(start), until].into_iter().flatten().find_map(|point| match point {
-                Boundary::Event { id, .. } if !in_scenario.events.iter().any(|(on, _)| on == id) => Some(id),
+                Boundary::Event { id, .. } if !anchors.events.iter().any(|(on, _)| on == id) => Some(id),
                 _ => None,
             });
             if let Some(id) = off {
-                let name = named(&in_scenario.shared_events, id);
+                let name = named(&anchors.shared_events, id);
                 let says = trf(
                     "{event} is switched off in {scenario}, so this event can't be dated there.",
                     &[("event", &name), ("scenario", &scenario)],
@@ -406,31 +325,9 @@ impl EventsScreen {
                 Notice::new(Tone::Warn, says).announce(Politeness::Polite).show(ui);
             }
         }
-        let state = &mut self.state;
-        let new_effect = self.model.new_effect().cloned();
-        let mut drawn = form(ui, EVENT_FORM_LEVEL, &heading, |ui| {
-            event_fields(ui, &event, new_effect.as_ref(), &prefix, anchors, &currency, state)
-        });
-        out.intents.append(&mut drawn.intents);
-        out.event = drawn;
-        if let Some(EffectData::BuyProperty { property, .. }) =
-            event.effects.iter().find(|e| matches!(e, EffectData::BuyProperty { .. }))
-        {
-            Text::new(trf(
-                "{property} is owned by {owners}.",
-                &[("property", &property.name), ("owners", &owners_text(&property.owners, &people))],
-            ))
-            .show(ui);
-        }
         if shared {
-            self.override_section(ui, &row, &event, in_scenario, &prefix, out);
-        }
-        let remove = flat::icon_button(tr("Remove the event…"), flat::REMOVE)
-            .description(tr("Shows what removing it would change, and asks before anything is removed."))
-            .show(ui);
-        out.remove_button = Some(remove.response.id);
-        if remove.clicks > 0 {
-            out.intents.push(EventsIntent::AskRemove);
+            let prefix = event_prefix(&EventKey::of(&row));
+            self.override_section(ui, &row, &event, anchors, &prefix, out);
         }
     }
 
@@ -451,7 +348,6 @@ impl EventsScreen {
         let scenario = self.model.scenario_name();
         let heading = trf("{name} in {scenario} only", &[("name", &shared.name), ("scenario", &scenario)]);
         let state = &mut self.state;
-        // Keyed apart from the event's own fields, which use numbers below 90.
         let key = field_key(prefix, 90);
         let there = InScenario { enabled: row.enabled, detached: detached(self.model.rows(), &shared.id) };
         let changed = form(ui, 3, &heading, |ui| override_fields(ui, shared, &over, there, &key, anchors, state));

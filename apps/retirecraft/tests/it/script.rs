@@ -68,14 +68,14 @@ fn every_form_opens_on_a_sample_and_its_controls_are_in_the_tree() {
 }
 
 #[test]
-fn the_new_effect_form_adds_an_event_first_when_there_is_none() {
+fn the_new_effect_task_adds_an_event_first_when_there_is_none() {
     let _region = region_guard();
     let (outcome, window) =
         scripted(Launch { form: Some(Form::Effect), view: View::Events, ..sample("uk-england-couple") });
     assert_eq!(outcome, Some(Ok(())));
     assert!(
-        has(&window, "Add the effect") && has(&window, "New effect: What it does"),
-        "the form's controls are shown"
+        has(&window, "Save the changes") && has(&window, "What it does") && has(&window, "Remove effect 1"),
+        "the task is open on the event added, with a new effect in what is typed"
     );
 }
 
@@ -144,8 +144,8 @@ fn a_screen_with_a_date_field_and_no_folded_section_presses_nothing_and_says_so(
 #[test]
 fn a_section_below_the_fold_is_scrolled_into_view() {
     let _region = region_guard();
-    // The bottom of the event editor, once a form and an event fill it, is below the fold of a 1280×720 window.
-    let wanted = "Remove the event…";
+    // The bottom of the event task, once an event and a new effect fill it, is below the fold of a 1280×720 window.
+    let wanted = "Note";
     let launch = Launch { form: Some(Form::Effect), view: View::Events, ..sample("uk-england-couple") };
     let (_, before) = scripted(launch.clone());
     let below = before.by_label(wanted).map(|target| target.rect.top());

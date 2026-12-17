@@ -1,20 +1,25 @@
-//! The event editor's effects: added, changed, moved and removed through its view model over the England sample (docs/07
-//! §5.9, §11.7 C5, C11), and what a keyboard and a screen reader reach in them (C9, rule 21).
+//! The event task's effects: added, changed, moved and removed in what is typed, and saved by its confirm, through its
+//! view model over the England sample (docs/07 §5.9, §11.7 C5, C11, #504), and what a keyboard and a screen reader reach
+//! in them (C9, rule 21). Moved from the event editor's inline forms, which the task replaced.
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
+use crate::uk::measured_window;
 use craft::egui::accesskit::{Live, Role as AccessRole};
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, edit, events, households};
+use retirecraft_ops::{Session, call, edit, events};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse,
-    SpendingClass, StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, Growth, Kinds, PropertyUse, SpendingClass,
+    StreamDirection, Who,
 };
-use retirecraft_ui::screens::event_fields::{Anchors, EditorState, event_fields};
-use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
+use retirecraft_ui::screens::event_fields::Anchors;
+use retirecraft_ui::screens::event_task::{EffectSlot, EventField, EventTaskDraft};
+use retirecraft_ui::screens::events::{
+    EffectDraft, EffectField, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect,
+};
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::home_debts::RepaymentKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -25,9 +30,13 @@ use std::rc::Rc;
 
 /// The England sample's first person.
 const ELLIS: &str = "ellis";
+/// The tile that opens the task.
+pub const TILE: &str = "Add or change an event";
+/// The task's confirm for an event chosen.
+pub const SAVE: &str = "Save the changes";
 
 /// A shared event about Ellis from the plan's start, for two years, with spending of each amount in `amounts` a year.
-fn event(id: &str, amounts: &[f64]) -> Value {
+pub fn event(id: &str, amounts: &[f64]) -> Value {
     let effects: Vec<Value> = amounts
         .iter()
         .map(|amount| {
@@ -44,22 +53,89 @@ fn event(id: &str, amounts: &[f64]) -> Value {
     })
 }
 
-/// The England sample with the shared event `id` spending each of `amounts`, and the editor over it showing that event.
+/// Sets `key` in the object `value` to `to`.
+pub fn put(value: &mut Value, key: &str, to: Value) {
+    if let Some(map) = value.as_object_mut() {
+        map.insert(key.to_owned(), to);
+    }
+}
+
+/// The shared event `id`.
+pub fn shared(id: &str) -> EventKey {
+    EventKey { scope: EventScope::Household, id: id.to_owned() }
+}
+
+/// The England sample with the shared event `id` spending each of `amounts`, and the screen's model over it with the
+/// task open on that event.
 fn with_event(id: &str, amounts: &[f64]) -> Got<(tempfile::TempDir, ShellModel, EventsModel)> {
     let (dir, mut shell) = uk_shell()?;
     shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event(id, amounts) }))?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Household, id: id.to_owned() }));
-    if model.editable().is_none() {
-        return Err("the event is shown".into());
-    }
+    task_on(&mut model, &mut shell, &shared(id))?;
     Ok((dir, shell, model))
 }
 
-/// The yearly amounts of the shared event's effects as stored, in order.
-fn amounts(model: &EventsModel) -> Vec<f64> {
-    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+/// Opens the task, as its tile does, and chooses the event `key` in its first question.
+pub fn task_on(model: &mut EventsModel, shell: &mut ShellModel, key: &EventKey) -> Got<()> {
+    model.apply(shell, EventsIntent::OpenTask(None));
+    model.apply(shell, EventsIntent::ChooseEvent(Some(key.clone())));
+    match model.event_task().and_then(|t| t.which.as_ref()) {
+        Some(which) if which == key => Ok(()),
+        _ => Err(format!("the task is open on {key:?}").into()),
+    }
+}
+
+/// The task's draft, while it is open.
+pub fn draft(model: &EventsModel) -> Got<EventTaskDraft> {
+    Ok(model.event_task().map(|t| t.draft.clone()).ok_or("the task is open")?)
+}
+
+/// Changes the task's draft as `change` does, as its fields do.
+pub fn edit(model: &mut EventsModel, shell: &mut ShellModel, change: impl FnOnce(&mut EventTaskDraft)) -> Got<()> {
+    let mut next = draft(model)?;
+    change(&mut next);
+    model.apply(shell, EventsIntent::EditTask(Box::new(next)));
+    Ok(())
+}
+
+/// Adds the new effect `effect` after the draft's others, as "Add an effect" and its fields do; its key.
+pub fn add_new(model: &mut EventsModel, shell: &mut ShellModel, effect: EffectDraft) -> Got<u64> {
+    model.apply(shell, EventsIntent::AddTaskEffect);
+    let mut next = draft(model)?;
+    let last = next.effects.last_mut().ok_or("an effect was added")?;
+    last.effect = EffectSlot::New(effect);
+    let key = last.key;
+    model.apply(shell, EventsIntent::EditTask(Box::new(next)));
+    Ok(key)
+}
+
+/// Confirms the task: `Ok` once it has closed, its change saved, else why it was refused, the task kept open.
+pub fn confirm(model: &mut EventsModel, shell: &mut ShellModel) -> Result<(), String> {
+    model.apply(shell, EventsIntent::ConfirmTask);
+    match model.event_task() {
+        None => {
+            model.refresh(shell);
+            Ok(())
+        }
+        Some(task) => Err(task
+            .problem
+            .as_ref()
+            .map(|(_, why)| why.clone())
+            .or_else(|| model.problem().map(str::to_owned))
+            .unwrap_or_else(|| "the confirm was refused".to_owned())),
+    }
+}
+
+/// The effects of the shared event `id` as stored, read afresh.
+fn stored_effects(shell: &mut ShellModel, id: &str) -> Vec<EffectData> {
+    let mut model = EventsModel::default();
+    model.refresh(shell);
+    model.shared().iter().find(|e| e.id == id).map(|e| e.effects.clone()).unwrap_or_default()
+}
+
+/// The yearly or one-off amounts of `effects`, in order.
+fn amounts_of(effects: &[EffectData]) -> Vec<f64> {
     effects
         .iter()
         .filter_map(|e| match e {
@@ -70,26 +146,34 @@ fn amounts(model: &EventsModel) -> Vec<f64> {
         .collect()
 }
 
+/// The amounts of the shared event `id`'s effects as stored, in order.
+fn amounts(shell: &mut ShellModel, id: &str) -> Vec<f64> {
+    amounts_of(&stored_effects(shell, id))
+}
+
 #[test]
-fn an_effect_added_to_an_event_goes_after_its_others_and_one_missing_its_amount_is_not() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
-    model.apply(&mut shell, EventsIntent::OpenAddEffect);
-    let draft = model.new_effect().cloned().expect("the form opens with a draft");
+fn an_effect_added_to_an_event_goes_after_its_others_and_one_missing_its_amount_is_not() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0])?;
+    model.apply(&mut shell, EventsIntent::AddTaskEffect);
+    let key = draft(&model)?.effects.last().map(|e| e.key).ok_or("an effect was added")?;
 
-    // No amount yet: nothing is sent, and the screen says why.
+    // No amount yet: nothing is sent, and the task says why beside the amount.
     let generation = shell.generation();
-    model.apply(&mut shell, EventsIntent::AddEffect);
+    let refused = confirm(&mut model, &mut shell);
     assert_eq!(shell.generation(), generation, "nothing was sent");
-    assert!(model.problem().is_some() && model.new_effect().is_some(), "the form stays open and says why");
+    assert!(refused.is_err(), "the task stays open");
+    let problem = model.event_task().and_then(|t| t.problem.clone());
+    assert!(matches!(problem, Some((EventField::Effect(k, EffectField::Amount), _)) if k == key), "{problem:?}");
 
-    let mut draft = draft.with_kind(NewEffect::PaymentOut);
-    draft.amount = Some(1_200.0);
-    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
-    model.apply(&mut shell, EventsIntent::AddEffect);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
-    assert!(model.new_effect().is_none(), "the form closes");
-    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let mut payment = EffectDraft::new(NewEffect::PaymentOut);
+    payment.amount = Some(1_200.0);
+    edit(&mut model, &mut shell, |d| {
+        if let Some(last) = d.effects.last_mut() {
+            last.effect = EffectSlot::New(payment);
+        }
+    })?;
+    confirm(&mut model, &mut shell)?;
+    let effects = stored_effects(&mut shell, "fees");
     assert_eq!(effects.len(), 2, "the event has one more effect: {effects:?}");
     assert!(
         matches!(&effects[0], EffectData::Flow { annual_amount, .. } if *annual_amount == 5_000.0),
@@ -99,75 +183,99 @@ fn an_effect_added_to_an_event_goes_after_its_others_and_one_missing_its_amount_
         matches!(&effects[1], EffectData::LumpSum { amount, direction: StreamDirection::Expense, .. } if *amount == 1_200.0),
         "the new one is last"
     );
+    Ok(())
 }
 
 #[test]
-fn removing_an_effect_asks_first_and_only_the_confirm_removes_it() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
+fn removing_an_effect_takes_it_off_what_is_typed_and_only_the_confirm_removes_it() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0])?;
     let generation = shell.generation();
-    model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
-    let asked = model.effect_removal().cloned().expect("the question is asked");
-    assert_eq!(asked.index, 0);
-    assert!(!asked.changes.is_empty(), "it says a shared event changes in every scenario");
-    assert_eq!(shell.generation(), generation, "asking changed nothing");
-    model.apply(&mut shell, EventsIntent::CancelRemoveEffect);
-    assert!(model.effect_removal().is_none());
-    assert_eq!(shell.generation(), generation, "keeping it changed nothing");
-
-    model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
-    model.apply(&mut shell, EventsIntent::ConfirmRemoveEffect);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
-    assert_eq!(amounts(&model), vec![7_000.0], "only the effect asked about is gone");
+    let first = draft(&model)?.effects.first().map(|e| e.key).ok_or("the first effect")?;
+    model.apply(&mut shell, EventsIntent::RemoveTaskEffect(first));
+    assert_eq!(draft(&model)?.effects.len(), 1, "it is taken off what is typed");
+    assert!(model.removal().is_none(), "with no question, since nothing is saved yet");
+    assert_eq!(shell.generation(), generation, "taking it off changed nothing");
+    assert_eq!(amounts(&mut shell, "fees"), vec![5_000.0, 7_000.0], "the event holds both");
+    confirm(&mut model, &mut shell)?;
+    assert_eq!(amounts(&mut shell, "fees"), vec![7_000.0], "only the effect taken off is gone");
+    Ok(())
 }
 
 #[test]
-fn removing_an_effect_the_event_no_longer_has_where_it_was_asked_removes_nothing() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
-    model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
-    // The effects change order before the confirm: the one asked about is now second.
-    model.apply(&mut shell, EventsIntent::MoveEffect { index: 0, earlier: false });
-    model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::ConfirmRemoveEffect);
-    model.refresh(&mut shell);
-    assert_eq!(amounts(&model).len(), 2, "nothing was removed");
-    assert!(model.problem().is_some(), "the screen says why");
+fn an_effect_taken_off_an_event_changed_elsewhere_since_it_was_chosen_removes_nothing() -> Got<()> {
+    // Elsewhere, the effects change order, or another effect changes: the task's event is no longer as it was chosen.
+    for change in ["order", "amount"] {
+        let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0])?;
+        let first = draft(&model)?.effects.first().map(|e| e.key).ok_or("the first effect")?;
+        model.apply(&mut shell, EventsIntent::RemoveTaskEffect(first));
+        let changed = event("fees", if change == "order" { &[7_000.0, 5_000.0] } else { &[5_000.0, 8_000.0] });
+        shell.command(events::UPDATE_EVENT, json!({ "household": UK, "scope": "household", "event": changed }))?;
+        model.take_said();
+        let _ = confirm(&mut model, &mut shell);
+        assert!(model.event_task().is_none(), "{change}: the task closes rather than undo that change");
+        assert_eq!(amounts(&mut shell, "fees").len(), 2, "{change}: nothing was removed");
+        let said = model.take_said();
+        assert!(said.iter().any(|s| s.contains("changed elsewhere")), "{change}: and it says why: {said:?}");
+    }
+    Ok(())
 }
 
 #[test]
-fn moving_an_effect_changes_the_order_the_event_holds_and_a_move_past_either_end_changes_nothing() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
-    model.apply(&mut shell, EventsIntent::MoveEffect { index: 1, earlier: true });
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
-    assert_eq!(amounts(&model), vec![7_000.0, 5_000.0], "the second is now first");
-
+fn moving_an_effect_changes_the_order_the_event_holds_and_a_move_past_either_end_changes_nothing() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0])?;
+    let keys: Vec<u64> = draft(&model)?.effects.iter().map(|e| e.key).collect();
+    let (first, second) = (keys[0], keys[1]);
+    // Past either end: what is typed is as it was.
+    model.apply(&mut shell, EventsIntent::MoveTaskEffect { key: first, earlier: true });
+    model.apply(&mut shell, EventsIntent::MoveTaskEffect { key: second, earlier: false });
+    assert!(model.event_task().is_some_and(|t| !t.changed()), "nothing was moved");
     let generation = shell.generation();
-    model.apply(&mut shell, EventsIntent::MoveEffect { index: 0, earlier: true });
-    model.apply(&mut shell, EventsIntent::MoveEffect { index: 1, earlier: false });
-    assert_eq!(shell.generation(), generation, "nothing was sent");
+    model.apply(&mut shell, EventsIntent::MoveTaskEffect { key: second, earlier: true });
+    assert_eq!(draft(&model)?.effects.iter().map(|e| e.key).collect::<Vec<_>>(), vec![second, first]);
+    assert_eq!(shell.generation(), generation, "nothing is sent until the confirm");
+    confirm(&mut model, &mut shell)?;
+    assert_eq!(amounts(&mut shell, "fees"), vec![7_000.0, 5_000.0], "the second is now first");
+    Ok(())
 }
 
 #[test]
-fn a_new_events_yearly_amount_keeps_how_it_grows_whether_it_is_essential_and_its_counterparty() {
-    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+fn every_change_to_an_event_and_its_effects_is_saved_by_the_one_confirm_in_one_update() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0])?;
+    let generation = shell.generation();
+    let keys: Vec<u64> = draft(&model)?.effects.iter().map(|e| e.key).collect();
+    edit(&mut model, &mut shell, |d| d.name = "School fees".to_owned())?;
+    let mut payment = EffectDraft::new(NewEffect::PaymentOut);
+    payment.amount = Some(900.0);
+    add_new(&mut model, &mut shell, payment)?;
+    model.apply(&mut shell, EventsIntent::MoveTaskEffect { key: keys[1], earlier: true });
+    model.apply(&mut shell, EventsIntent::RemoveTaskEffect(keys[0]));
+    assert_eq!(shell.generation(), generation, "nothing is sent while it is typed");
+    confirm(&mut model, &mut shell)?;
+    assert_eq!(shell.generation(), generation + 1, "the confirm sends one edit");
+    let saved = model.shared().iter().find(|e| e.id == "fees").cloned().ok_or("the event keeps its id")?;
+    assert_eq!(saved.name, "School fees");
+    assert_eq!(amounts_of(&saved.effects), vec![7_000.0, 900.0], "its effects as typed, in order");
+    Ok(())
+}
+
+#[test]
+fn a_new_events_yearly_amount_keeps_how_it_grows_whether_it_is_essential_and_its_counterparty() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
-    let draft = model.new_event().cloned().expect("a draft");
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
     let mut effect = EffectDraft::new(NewEffect::Spending);
     effect.amount = Some(3_000.0);
     effect.growth = Growth::Fixed(0.02);
     effect.class = SpendingClass::Discretionary;
     effect.counterparty = Some(Who::Person(ELLIS.to_owned()));
-    let mut draft = draft.with_effect(effect);
-    draft.name = "Help for Ellis".to_owned();
-    draft.start = Boundary::PlanStart;
-    draft.end = Some(EventEndData::For { months: 12 });
-    model.apply(&mut shell, EventsIntent::EditNew(draft));
-    model.apply(&mut shell, EventsIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
+    add_new(&mut model, &mut shell, effect)?;
+    edit(&mut model, &mut shell, |d| {
+        d.name = "Help for Ellis".to_owned();
+        d.start = Boundary::PlanStart;
+        d.end = Some(EventEndData::For { months: 12 });
+    })?;
+    confirm(&mut model, &mut shell)?;
     let added: Option<EventData> = model.editable().cloned();
     let effect = added.and_then(|e| e.effects.first().cloned());
     assert!(
@@ -176,28 +284,44 @@ fn a_new_events_yearly_amount_keeps_how_it_grows_whether_it_is_essential_and_its
             Some(EffectData::Flow { growth: Growth::Fixed(rate), class: SpendingClass::Discretionary, counterparty: Some(Who::Person(who)), .. })
                 if *rate > 0.0 && who == ELLIS
         ),
-        "the event holds what the form set: {effect:?}"
+        "the event holds what the task set: {effect:?}"
     );
+    Ok(())
 }
 
-/// The shell over the England sample with a shared event of two effects, showing the event editor, in a window drawn
+/// The shell over the England sample with a shared event of two effects, showing the Events screen, in a window drawn
 /// for a few frames.
-fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     window_with(event("fees", &[9_000.0, 2_000.0]))
 }
 
-/// The shell over the England sample with the shared event `event` added, showing the event editor, in a window drawn
-/// for a few frames.
-fn window_with(event: Value) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+/// The shell over the England sample with the shared event `event` added, showing the Events screen, in a window drawn
+/// for a few frames. The toasts so far are taken unshown: an open toast takes Escape first.
+pub fn window_with(event: Value) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     let added = json!({ "household": UK, "scope": "household", "event": event });
     model.command(events::ADD_EVENT, added)?;
     model.apply(Intent::Show(View::Events));
+    model.take_toasts();
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
     Ok((dir, fixture, shell))
+}
+
+/// Clicks the control named `label`.
+pub fn press(window: &mut Fixture, label: &str) -> Got<()> {
+    let found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
+    window.click(&found).idle(4);
+    Ok(())
+}
+
+/// Opens the task by its tile and chooses the event named `name` in its first question, with the pointer.
+pub fn open_task_on(window: &mut Fixture, name: &str) -> Got<()> {
+    press(window, TILE)?;
+    press(window, name)?;
+    window.by_label(SAVE).map(|_| ()).ok_or_else(|| format!("the task is open on {name}").into())
 }
 
 /// The names of the window's buttons, toggles and fields that more than one control has.
@@ -214,8 +338,10 @@ fn duplicate_names(window: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn each_effects_fields_and_buttons_have_names_of_their_own_and_the_keyboard_adds_and_removes_one() {
-    let (_dir, mut window, _shell) = window().expect("the window opens");
+fn each_effects_fields_and_buttons_have_names_of_their_own_and_the_keyboard_adds_and_removes_one() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    let generation = shell.borrow().model.generation();
+    open_task_on(&mut window, "Course fees")?;
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     for name in ["Effect 1: Rises", "Effect 2: Spending is", "Effect 2: Paid to or by", "Move effect 2 earlier"] {
@@ -225,45 +351,52 @@ fn each_effects_fields_and_buttons_have_names_of_their_own_and_the_keyboard_adds
     let reached = tab_to(&mut window, "Add an effect");
     assert!(focused_name(&window).starts_with("Add an effect"), "Tab reaches Add an effect: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the effect").is_some(), "Enter opens the form");
+    assert!(window.by_label("Remove effect 3").is_some(), "Enter adds an effect to what is typed");
     assert!(
-        focused_name(&window).starts_with("New effect: What it does"),
-        "the focus is on the form's first field: {}",
+        focused_name(&window).starts_with("Effect 3: What it does"),
+        "the focus is on its first field: {}",
         focused_name(&window)
     );
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
-    let reached = tab_to(&mut window, "Cancel the new effect");
-    assert!(focused_name(&window).starts_with("Cancel the new effect"), "Tab reaches Cancel: {reached:?}");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "with the new effect too");
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    let reached = tab_to(&mut window, "Remove effect 3");
+    assert!(focused_name(&window).starts_with("Remove effect 3"), "Tab reaches its Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the effect").is_none(), "Cancel closes the form");
-    assert!(focused_name(&window).starts_with("Add an effect"), "the focus goes back: {}", focused_name(&window));
+    assert!(window.by_label("Remove effect 3").is_none(), "Enter takes it off");
+    assert!(focused_name(&window).starts_with("Add an effect"), "the focus goes to Add: {}", focused_name(&window));
 
     let reached = tab_to(&mut window, "Remove effect 1");
     assert!(focused_name(&window).starts_with("Remove effect 1"), "Tab reaches Remove effect 1: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
-    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
-    window.key(Key::Escape, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Keep it").is_none(), "Escape keeps the effect and closes the question");
-    assert!(focused_name(&window).starts_with("Remove effect 1"), "after Escape: {}", focused_name(&window));
-}
-
-/// Adds the effect `draft` to the event shown, through its form; the problem it was refused with, if it was.
-fn add_effect(model: &mut EventsModel, shell: &mut ShellModel, draft: EffectDraft) -> Result<(), String> {
-    model.apply(shell, EventsIntent::OpenAddEffect);
-    model.apply(shell, EventsIntent::EditEffect(Box::new(draft)));
-    model.apply(shell, EventsIntent::AddEffect);
-    match model.problem() {
-        Some(problem) => Err(problem.to_owned()),
-        None => {
-            model.refresh(shell);
-            Ok(())
-        }
-    }
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "nothing is asked: nothing is saved until the confirm");
+    assert!(window.by_label("Move effect 2 earlier").is_none(), "the effect is taken off what is typed");
+    assert!(focused_name(&window).starts_with("Add an effect"), "the focus goes to Add: {}", focused_name(&window));
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was saved");
+    Ok(())
 }
 
 #[test]
-fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loan_of_its_own() {
-    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+fn moving_an_effect_by_keyboard_keeps_the_focus_on_its_move_button_and_says_where_it_went() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    open_task_on(&mut window, "Course fees")?;
+    let reached = tab_to(&mut window, "Move effect 1 later");
+    assert!(focused_name(&window).starts_with("Move effect 1 later"), "Tab reaches it: {reached:?}");
+    let said = crate::accounts::said_after(&mut window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert!(said.iter().any(|s| s.starts_with("Effect 1 is now effect 2")), "the move is said: {said:?}");
+    // The effect is now the last, so it can't go later: the focus is on the way it can still go.
+    assert!(
+        focused_name(&window).starts_with("Move effect 2 earlier"),
+        "the focus follows the effect: {}",
+        focused_name(&window)
+    );
+    Ok(())
+}
+
+#[test]
+fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loan_of_its_own() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("move", &[])?;
     let mut scale = EffectDraft::new(NewEffect::ScaleStream);
     scale.stream = Some("ellis-pay".to_owned());
     scale.factor = Some(0.5);
@@ -286,20 +419,23 @@ fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loa
     loan.repayment = RepaymentKind::Term;
     loan.ends = Some(Month { year: 2045, month: 1 });
     purchase.loan = Some(loan);
-    for draft in [scale, pause, sale, purchase] {
-        add_effect(&mut model, &mut shell, draft).expect("the effect is added");
+    for effect in [scale, pause, sale, purchase] {
+        add_new(&mut model, &mut shell, effect)?;
     }
-    let planned = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    confirm(&mut model, &mut shell)?;
+    let planned = stored_effects(&mut shell, "move");
     let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = planned.last().cloned() else {
-        panic!("the purchase is last, with its loan: {planned:?}");
+        return Err(format!("the purchase is last, with its loan: {planned:?}").into());
     };
+    task_on(&mut model, &mut shell, &shared("move"))?;
     let mut overpay = EffectDraft::new(NewEffect::Overpay);
     overpay.liability = Some(loan.id.clone());
     overpay.clear_in_full = false;
     overpay.amount = Some(5_000.0);
-    add_effect(&mut model, &mut shell, overpay).expect("an overpayment of the planned loan is added");
+    add_new(&mut model, &mut shell, overpay)?;
+    confirm(&mut model, &mut shell).map_err(|why| format!("an overpayment of the planned loan is added: {why}"))?;
 
-    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let effects = stored_effects(&mut shell, "move");
     let kinds: Vec<&str> = effects
         .iter()
         .map(|e| match e {
@@ -318,49 +454,66 @@ fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loa
     );
     let shares: f64 = property.owners.iter().map(|(_, share)| share).sum();
     assert!((shares - 1.0).abs() < 1e-9 && property.owners.len() > 1, "owned by everyone: {:?}", property.owners);
+    Ok(())
 }
 
 #[test]
-fn a_scaling_without_its_stream_is_not_added_and_the_screen_says_why() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+fn a_scaling_without_its_stream_is_not_added_and_the_task_says_why_beside_it() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0])?;
     let generation = shell.generation();
     let mut scale = EffectDraft::new(NewEffect::ScaleStream);
     scale.factor = Some(0.5);
-    let refused = add_effect(&mut model, &mut shell, scale);
-    assert!(refused.is_err(), "it is refused");
+    let key = add_new(&mut model, &mut shell, scale)?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "it is refused");
+    let problem = model.event_task().and_then(|t| t.problem.clone());
+    assert!(matches!(problem, Some((EventField::Effect(k, EffectField::Stream), _)) if k == key), "{problem:?}");
     assert_eq!(shell.generation(), generation, "nothing was sent");
-}
-
-/// The shell over the England sample with a shared event that scales Ellis's pay and buys a property with a loan,
-/// showing the event editor, in a window drawn for a few frames.
-fn window_of_kinds() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
-    let (dir, mut model) = uk_shell()?;
-    let mut event = event("move", &[]);
-    let effects = json!([
-        { "ScaleStream": { "stream": "ellis-pay", "factor": 0.5 } },
-        { "BuyProperty": {
-            "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
-                "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
-            "price": 200000.0, "costs": 5000.0, "from": null,
-            "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 100000.0, "annual_rate": 0.05,
-                "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } },
-        } },
-    ]);
-    if let Some(slot) = event.get_mut("effects") {
-        *slot = effects;
-    }
-    model.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
-    model.apply(Intent::Show(View::Events));
-    let shell = Rc::new(RefCell::new(Shell::new(model)));
-    let shown = shell.clone();
-    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
-    Ok((dir, fixture, shell))
+    Ok(())
 }
 
 #[test]
-fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_loan() {
-    let (_dir, mut window, _shell) = window_of_kinds().expect("the window opens");
+fn a_choice_refused_by_the_confirm_is_said_beside_it() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    window.window(vec2(1280.0, 2400.0)).idle(4);
+    open_task_on(&mut window, "Course fees")?;
+    press(&mut window, "Add an effect")?;
+    pick(&mut window, "Effect 3: What it does", "Multiplies an income or spending stream")?;
+    type_into(&mut window, "Effect 3: Multiplied by", "50")?;
+    let generation = shell.borrow().model.generation();
+    press(&mut window, SAVE)?;
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was saved");
+    let stream = window.by_label("Effect 3: Stream").ok_or("the stream's choice")?;
+    let beside = window.tree().description_of(stream.node).map(str::to_owned);
+    assert_eq!(beside.as_deref(), Some("Choose the stream it multiplies."), "said beside the stream");
+    Ok(())
+}
+
+/// The shell over the England sample with a shared event that scales Ellis's pay and buys a property with a loan,
+/// showing the Events screen, in a window drawn for a few frames.
+fn window_of_kinds() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let mut event = event("move", &[]);
+    put(
+        &mut event,
+        "effects",
+        json!([
+            { "ScaleStream": { "stream": "ellis-pay", "factor": 0.5 } },
+            { "BuyProperty": {
+                "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
+                    "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+                "price": 200000.0, "costs": 5000.0, "from": null,
+                "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 100000.0, "annual_rate": 0.05,
+                    "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } },
+            } },
+        ]),
+    );
+
+    window_with(event)
+}
+
+#[test]
+fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_loan() -> Got<()> {
+    let (_dir, mut window, _shell) = window_of_kinds()?;
+    open_task_on(&mut window, "Course fees")?;
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     for name in ["Effect 1: Stream", "Effect 1: Multiplied by", "Effect 2: Price", "Effect 2: Loan name"] {
@@ -369,6 +522,7 @@ fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_l
     assert!(window.by_label("This effect can't be changed on this screen yet.").is_none());
     let reached = tab_to(&mut window, "Effect 2: Remove the loan");
     assert!(focused_name(&window).starts_with("Effect 2: Remove the loan"), "Tab reaches it: {reached:?}");
+    Ok(())
 }
 
 /// A purchase of `name` with a loan of `name` and " loan", as a new effect's draft.
@@ -386,47 +540,67 @@ fn purchase_of(name: &str) -> EffectDraft {
 }
 
 #[test]
-fn a_purchase_takes_no_id_another_scenarios_own_event_already_plans() {
-    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
-    let current = shell.scenario().map(str::to_owned).expect("a scenario");
-    let other = shell.scenarios().iter().find(|s| s.id != current).map(|s| s.id.clone()).expect("a second scenario");
+fn a_purchase_takes_no_id_another_scenarios_own_event_already_plans() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("move", &[])?;
+    let current = shell.scenario().map(str::to_owned).ok_or("a scenario")?;
+    let other = shell.scenarios().iter().find(|s| s.id != current).map(|s| s.id.clone()).ok_or("a second scenario")?;
     // The other scenario's own event buys a "Flat", with a "Flat loan": ids `flat` and `flat-loan`.
     let mut own = event("their-move", &[]);
-    let bought = json!([{ "BuyProperty": {
+    own["effects"] = json!([{ "BuyProperty": {
         "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
             "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
         "price": 150000.0, "costs": 3000.0, "from": null,
         "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 50000.0, "annual_rate": 0.05,
             "repayment": { "Term": { "ends": { "year": 2040, "month": 1 } } } },
     } }]);
-    if let Some(slot) = own.get_mut("effects") {
-        *slot = bought;
-    }
     let added = json!({ "household": UK, "scope": "scenario", "scenario": other, "event": own });
-    shell.command(events::ADD_EVENT, added).expect("the other scenario's own event is added");
+    shell.command(events::ADD_EVENT, added)?;
     model.refresh(&mut shell);
 
     // In the current scenario, the shared event buys a "Flat" too.
-    add_effect(&mut model, &mut shell, purchase_of("Flat")).expect("the purchase is taken");
-    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    add_new(&mut model, &mut shell, purchase_of("Flat"))?;
+    confirm(&mut model, &mut shell)?;
+    let effects = stored_effects(&mut shell, "move");
     let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = effects.last() else {
-        panic!("the purchase, with its loan: {effects:?}");
+        return Err(format!("the purchase, with its loan: {effects:?}").into());
     };
     assert_ne!(property.id, "flat", "the property's id is not the other scenario's");
     assert_ne!(loan.id, "flat-loan", "nor the loan's");
+    Ok(())
 }
 
 #[test]
-fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+fn two_purchases_in_one_draft_take_ids_of_their_own() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("move", &[])?;
+    add_new(&mut model, &mut shell, purchase_of("Flat"))?;
+    add_new(&mut model, &mut shell, purchase_of("Flat"))?;
+    confirm(&mut model, &mut shell)?;
+    let ids: Vec<(String, Option<String>)> = stored_effects(&mut shell, "move")
+        .iter()
+        .filter_map(|e| match e {
+            EffectData::BuyProperty { property, loan, .. } => {
+                Some((property.id.clone(), loan.as_ref().map(|l| l.id.clone())))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids.len(), 2, "both are bought: {ids:?}");
+    assert_ne!(ids[0].0, ids[1].0, "the second property's id is not the first's");
+    assert_ne!(ids[0].1, ids[1].1, "nor its loan's");
+    Ok(())
+}
+
+#[test]
+fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0])?;
     model.refresh(&mut shell);
-    let mut household = model.reading().map(|r| r.household.clone()).expect("the household is read");
+    let mut household = model.reading().map(|r| r.household.clone()).ok_or("the household is read")?;
     let anchors = Anchors::of(&model);
     let all = anchors.for_shared(&household, Some("fees")).streams;
     assert!(all.iter().any(|(id, _)| id == "ellis-pay"), "a stream every scenario has is offered: {all:?}");
 
     // One scenario drops Ellis's pay: the stream is no longer offered for the shared event.
-    let last = household.scenarios.last_mut().expect("a second scenario");
+    let last = household.scenarios.last_mut().ok_or("a second scenario")?;
     last.streams.retain(|s| s.id != "ellis-pay");
     let fewer = anchors.for_shared(&household, Some("fees")).streams;
     assert!(!fewer.iter().any(|(id, _)| id == "ellis-pay") && fewer.len() < all.len(), "{fewer:?}");
@@ -437,57 +611,40 @@ fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() {
     }
     let off = anchors.for_shared(&household, Some("fees")).streams;
     assert!(off.iter().any(|(id, _)| id == "ellis-pay"), "a scenario without the event doesn't count: {off:?}");
+    Ok(())
 }
 
 #[test]
 fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
-    // A US household, whose pack has property facts, read through the operations as the editor reads them.
-    let dir = tempfile::tempdir()?;
-    let session = Session::new(Store::new(dir.path()));
-    let us = json!({
-        "id": "abroad", "name": "Ann's plan", "pack": "us", "region": "oh", "currency": "USD",
-        "as_of": { "year": 2026, "month": 1 },
-        "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
-    });
-    call(&session, households::CREATE_HOUSEHOLD, us)?;
-    let kinds: Kinds = read(call(&session, edit::LIST_KINDS, json!({ "household": "abroad" }))?)?;
-    assert!(!kinds.property_fields.is_empty(), "the US pack has property facts");
-    let anchors = Anchors {
-        people: vec![("ann".to_owned(), "Ann".to_owned())],
-        property_fields: FieldSet { fields: kinds.property_fields },
-        ..Anchors::default()
-    };
+    // The flat test pack has a property fact, and the window offers it; the US pack's households are not opened in a
+    // tester build. Read through the operations as the screen reads them.
+    let (_dir, mut shell) = crate::accounts::sample_shell(retirecraft_ops::sample::ID)?;
+    let household = retirecraft_ops::sample::ID;
+    let kinds: Kinds = read(call(shell.session(), edit::LIST_KINDS, json!({ "household": household }))?)?;
+    assert!(!kinds.property_fields.is_empty(), "the flat pack has property facts");
     let buy = |id: &str| {
         json!({ "BuyProperty": {
-            "property": { "id": id, "name": id, "usage": "Other", "owners": [["ann", 1.0]],
+            "property": { "id": id, "name": id, "usage": "Other", "owners": [["alex", 1.0]],
                 "growth": "None", "pack": {} },
             "price": 100000.0, "costs": 0.0, "from": null, "loan": null,
         } })
     };
     let mut planned = event("move", &[]);
-    if let Some(slot) = planned.get_mut("effects") {
-        *slot = json!([buy("flat"), buy("cabin")]);
-    }
-    let planned: EventData = serde_json::from_value(planned)?;
-    let mut draft = EffectDraft::new(NewEffect::BuyProperty);
-    draft.name = "Barn".to_owned();
-    let mut state = EditorState::default();
-    let mut window = Fixture::new(move |ui| {
-        event_fields(ui, &planned, Some(&draft), "#move", &anchors, "USD", &mut state);
-    });
+    planned["about"] = Value::Null;
+    planned["effects"] = json!([buy("flat"), buy("cabin")]);
+    shell.command(events::ADD_EVENT, json!({ "household": household, "scope": "household", "event": planned }))?;
+    let mut screen = EventsScreen::default();
+    screen.model.refresh(&mut shell);
+    task_on(&mut screen.model, &mut shell, &shared("move"))?;
+    let mut barn = EffectDraft::new(NewEffect::BuyProperty);
+    barn.name = "Barn".to_owned();
+    add_new(&mut screen.model, &mut shell, barn)?;
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
     window.window(vec2(1280.0, 4000.0)).idle(3);
+    assert!(window.by_label("Effect 3: Property name").is_some(), "the third purchase is drawn");
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     Ok(())
-}
-
-/// The shared event `id` as stored, read afresh.
-fn stored(shell: &Rc<RefCell<Shell>>, id: &str) -> Option<EventData> {
-    let mut model = EventsModel::default();
-    let shell = &mut shell.borrow_mut().model;
-    model.refresh(shell);
-    model.apply(shell, EventsIntent::Select(EventKey { scope: EventScope::Household, id: id.to_owned() }));
-    model.editable().cloned()
 }
 
 /// Opens the choice named `name` and picks its entry `entry`, with the pointer.
@@ -499,52 +656,64 @@ pub fn pick(window: &mut Fixture, name: &str, entry: &str) -> Got<()> {
     Ok(())
 }
 
+/// The value the field named `name` shows.
+pub fn field_value(window: &Fixture, name: &str) -> Option<String> {
+    let field = window.by_label(name)?;
+    window.tree().value_of(field.node).map(str::to_owned)
+}
+
 #[test]
-fn a_new_effect_form_opened_again_shows_its_draft_not_what_was_typed_before() {
-    let (_dir, mut window, _shell) = window().expect("the window opens");
+fn an_effect_taken_off_and_another_added_shows_its_draft_not_what_was_typed_before() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    open_task_on(&mut window, "Course fees")?;
     tab_to(&mut window, "Add an effect");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    let reached = tab_to(&mut window, "New effect: Amount each year");
-    assert!(focused_name(&window).starts_with("New effect: Amount each year"), "Tab reaches the amount: {reached:?}");
+    pick(&mut window, "Effect 3: What it does", "Spending each year while it lasts")?;
+    let reached = tab_to(&mut window, "Effect 3: Amount each year");
+    assert!(focused_name(&window).starts_with("Effect 3: Amount each year"), "Tab reaches the amount: {reached:?}");
     window.type_text("4321").key(Key::Tab, Modifiers::NONE).idle(2);
-    tab_to(&mut window, "Cancel the new effect");
+    let typed = field_value(&window, "Effect 3: Amount each year");
+    assert!(typed.as_deref().is_some_and(|v| v.contains("4321") || v.contains("4,321")), "it is typed: {typed:?}");
+    tab_to(&mut window, "Remove effect 3");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Add an effect"), "Cancel closes the form: {}", focused_name(&window));
+    assert!(focused_name(&window).starts_with("Add an effect"), "it is taken off: {}", focused_name(&window));
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    let Some(field) = window.by_label("New effect: Amount each year") else { panic!("the form opens again") };
-    let value = window.tree().value_of(field.node).map(str::to_owned);
-    assert!(!value.as_deref().is_some_and(|v| v.contains("4321")), "the field is empty again: {value:?}");
+    pick(&mut window, "Effect 3: What it does", "Spending each year while it lasts")?;
+    let value = field_value(&window, "Effect 3: Amount each year");
+    assert!(value.is_some(), "another effect is added in its place");
+    assert!(!value.as_deref().is_some_and(|v| v.contains("4321") || v.contains("4,321")), "it is empty: {value:?}");
+    Ok(())
 }
 
 #[test]
-fn a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
-    model.apply(&mut shell, EventsIntent::OpenAddEffect);
-    let mut draft = model.new_effect().cloned().expect("the form opens with a draft").with_kind(NewEffect::Spending);
-    draft.amount = Some(1_000.0);
-    draft.rate_pending = true;
-    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
+fn a_fixed_rate_picked_but_not_typed_is_refused_beside_it_not_added_rising_with_prices() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0])?;
     let generation = shell.generation();
-    model.apply(&mut shell, EventsIntent::AddEffect);
+    let mut spending = EffectDraft::new(NewEffect::Spending);
+    spending.amount = Some(1_000.0);
+    spending.rate_pending = true;
+    let key = add_new(&mut model, &mut shell, spending.clone())?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "the confirm is refused");
     assert_eq!(shell.generation(), generation, "nothing was sent");
-    assert!(model.problem().is_some() && model.new_effect().is_some(), "the form stays open and says why");
+    let problem = model.event_task().and_then(|t| t.problem.clone());
+    assert!(matches!(problem, Some((EventField::Effect(k, EffectField::Rate), _)) if k == key), "{problem:?}");
 
-    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
-    let mut effect = EffectDraft::new(NewEffect::Spending);
-    effect.amount = Some(1_000.0);
-    effect.rate_pending = true;
-    let mut draft = model.new_event().cloned().expect("a draft").with_effect(effect);
-    draft.name = "Help".to_owned();
-    draft.end = Some(EventEndData::For { months: 12 });
-    model.apply(&mut shell, EventsIntent::EditNew(draft));
-    model.apply(&mut shell, EventsIntent::Add);
+    // A new event with it is refused too.
+    model.apply(&mut shell, EventsIntent::CloseTask);
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
+    add_new(&mut model, &mut shell, spending)?;
+    edit(&mut model, &mut shell, |d| {
+        d.name = "Help".to_owned();
+        d.end = Some(EventEndData::For { months: 12 });
+    })?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "the task stays open and says why");
     assert_eq!(shell.generation(), generation, "nothing was sent");
-    assert!(model.problem().is_some() && model.new_event().is_some(), "the form stays open and says why");
+    Ok(())
 }
 
 #[test]
-fn a_purchase_with_a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
-    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+fn a_purchase_with_a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() -> Got<()> {
+    let (_dir, mut shell, mut model) = with_event("move", &[])?;
     let purchase = || {
         let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
         purchase.name = "Flat".to_owned();
@@ -554,108 +723,99 @@ fn a_purchase_with_a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising
         purchase
     };
     let generation = shell.generation();
-    let refused = add_effect(&mut model, &mut shell, purchase());
+    add_new(&mut model, &mut shell, purchase())?;
+    let refused = confirm(&mut model, &mut shell);
     assert_eq!(shell.generation(), generation, "nothing was sent");
-    assert!(refused.is_err_and(|why| why.contains("yearly rate")), "the form says the rate is missing");
+    assert!(refused.is_err_and(|why| why.contains("yearly rate")), "the task says the rate is missing");
 
-    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
-    let mut draft = model.new_event().cloned().expect("a draft").with_effect(purchase());
-    draft.name = "Move".to_owned();
-    model.apply(&mut shell, EventsIntent::EditNew(draft));
-    model.apply(&mut shell, EventsIntent::Add);
+    model.apply(&mut shell, EventsIntent::CloseTask);
+    model.apply(&mut shell, EventsIntent::OpenTask(None));
+    add_new(&mut model, &mut shell, purchase())?;
+    edit(&mut model, &mut shell, |d| d.name = "Move".to_owned())?;
+    let refused = confirm(&mut model, &mut shell);
     assert_eq!(shell.generation(), generation, "nothing was sent");
-    assert!(
-        model.problem().is_some_and(|why| why.contains("yearly rate")) && model.new_event().is_some(),
-        "the form stays open and says why: {:?}",
-        model.problem()
-    );
+    assert!(refused.is_err_and(|why| why.contains("yearly rate")), "the task stays open and says why");
+    Ok(())
 }
 
 /// Types `text` into the field named `name`, in place of what it holds, and leaves it with Tab.
-fn type_into(window: &mut Fixture, name: &str, text: &str) -> Got<()> {
+pub fn type_into(window: &mut Fixture, name: &str, text: &str) -> Got<()> {
     let field = window.by_label(name).ok_or(format!("{name} is drawn"))?;
     window.click(&field);
     window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(2);
     Ok(())
 }
 
-/// Opens the new-effect form on the event shown in `window`, tall enough that each choice's list opens inside it.
+/// Opens the task on the event in `window`, tall enough that each choice's list opens inside it, and adds an effect.
 fn open_new_effect(window: &mut Fixture) -> Got<()> {
     window.window(vec2(1280.0, 2400.0)).idle(4);
-    let add = window.by_label("Add an effect").ok_or("Add an effect is drawn")?;
-    window.click(&add).idle(4);
-    window.by_label("Add the effect").map(|_| ()).ok_or_else(|| "the form opens".into())
+    open_task_on(window, "Course fees")?;
+    press(window, "Add an effect")?;
+    window.by_label("Remove effect 3").map(|_| ()).ok_or_else(|| "the effect is added".into())
 }
 
-/// Presses "Add the effect": whether the shell's household changed, and whether the form says the rate is missing.
-fn press_add_effect(window: &mut Fixture, shell: &Rc<RefCell<Shell>>) -> Got<(bool, bool)> {
+/// Presses "Save the changes": whether the shell's household changed, and whether the yearly rise says the rate is
+/// missing beside it.
+fn press_save(window: &mut Fixture, shell: &Rc<RefCell<Shell>>) -> Got<(bool, bool)> {
     let generation = shell.borrow().model.generation();
-    let add = window.by_label("Add the effect").ok_or("Add the effect is drawn")?;
-    window.click(&add).idle(4);
-    Ok((shell.borrow().model.generation() != generation, window.by_label("Type the yearly rate.").is_some()))
+    press(window, SAVE)?;
+    let field = window.by_label("Effect 3: Yearly rise").ok_or("the rate's field")?;
+    let beside = window.tree().description_of(field.node) == Some("Type the yearly rate.");
+    Ok((shell.borrow().model.generation() != generation, beside))
 }
 
 #[test]
-fn a_fixed_rate_picked_in_the_form_but_not_typed_keeps_the_new_effect_from_being_added() {
-    let (_dir, mut window, shell) = window().expect("the window opens");
-    open_new_effect(&mut window).expect("the form opens");
-    type_into(&mut window, "New effect: Amount each year", "1000").expect("the amount is typed");
-    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
-    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
-    assert!(!changed, "nothing was added");
-    assert!(says, "the form says the rate is missing");
+fn a_fixed_rate_picked_in_the_task_but_not_typed_keeps_the_new_effect_from_being_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    open_new_effect(&mut window)?;
+    pick(&mut window, "Effect 3: What it does", "Spending each year while it lasts")?;
+    type_into(&mut window, "Effect 3: Amount each year", "1000")?;
+    pick(&mut window, "Effect 3: Rises", "By a fixed yearly rate")?;
+    let (changed, says) = press_save(&mut window, &shell)?;
+    assert!(!changed, "nothing was saved");
+    assert!(says, "the task says the rate is missing, beside it");
+    Ok(())
 }
 
 #[test]
-fn a_fixed_rate_picked_for_a_purchase_but_not_typed_keeps_it_from_being_added() {
-    let (_dir, mut window, shell) = window().expect("the window opens");
-    open_new_effect(&mut window).expect("the form opens");
-    pick(&mut window, "New effect: What it does", "Buys a property").expect("the kind is picked");
-    type_into(&mut window, "New effect: Property name", "Flat").expect("the name is typed");
-    type_into(&mut window, "New effect: Price", "200000").expect("the price is typed");
-    type_into(&mut window, "New effect: Buying costs", "5000").expect("the costs are typed");
-    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
-    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
-    assert!(!changed, "nothing was added");
-    assert!(says, "the form says the rate is missing");
+fn a_fixed_rate_picked_for_a_purchase_but_not_typed_keeps_it_from_being_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    open_new_effect(&mut window)?;
+    pick(&mut window, "Effect 3: What it does", "Buys a property")?;
+    type_into(&mut window, "Effect 3: Property name", "Flat")?;
+    type_into(&mut window, "Effect 3: Price", "200000")?;
+    type_into(&mut window, "Effect 3: Buying costs", "5000")?;
+    pick(&mut window, "Effect 3: Rises", "By a fixed yearly rate")?;
+    let (changed, says) = press_save(&mut window, &shell)?;
+    assert!(!changed, "nothing was saved");
+    assert!(says, "the task says the rate is missing, beside it");
+    Ok(())
 }
 
 #[test]
-fn removing_an_effect_of_an_event_changed_since_the_question_removes_nothing() {
-    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
-    model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
-    // Another effect changes before the confirm: the one asked about is as it was, the event is not.
-    let mut changed = model.editable().cloned().expect("the event");
-    if let Some(EffectData::Flow { annual_amount, .. }) = changed.effects.get_mut(1) {
-        *annual_amount = 8_000.0;
-    }
-    model.apply(&mut shell, EventsIntent::Update(changed));
-    model.refresh(&mut shell);
-    model.apply(&mut shell, EventsIntent::ConfirmRemoveEffect);
-    model.refresh(&mut shell);
-    assert_eq!(amounts(&model).len(), 2, "nothing was removed");
-    assert!(model.problem().is_some(), "the screen says why");
-}
-
-#[test]
-fn a_payment_out_switched_to_money_in_waits_for_an_account_it_can_go_to() {
+fn a_payment_out_switched_to_money_in_waits_for_an_account_it_can_go_to() -> Got<()> {
     let lump = json!({ "LumpSum": {
         "direction": "Expense", "amount": 2_500.0, "real": true, "character": "Earnings", "account": null,
         "counterparty": null,
     } });
-    let mut fees = event("gift", &[]);
-    fees["end"] = Value::Null;
-    fees["effects"] = json!([lump]);
-    let (_dir, mut window, shell) = window_with(fees).expect("the window opens");
+    let mut gift = event("gift", &[]);
+    gift["end"] = Value::Null;
+    gift["effects"] = json!([lump]);
+    let (_dir, mut window, shell) = window_with(gift)?;
     // Tall enough that each choice's list opens inside the window.
     window.window(vec2(1280.0, 1600.0)).idle(4);
+    open_task_on(&mut window, "Course fees")?;
     let generation = shell.borrow().model.generation();
-    pick(&mut window, "Money in or out", "One amount in at its start").expect("the choice is picked");
-    assert_eq!(shell.borrow().model.generation(), generation, "nothing is sent until an account is chosen");
+    pick(&mut window, "Money in or out", "One amount in at its start")?;
     assert!(window.by_label("Goes to").is_some(), "the account money goes to is asked for");
+    press(&mut window, SAVE)?;
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing is saved until an account is chosen");
+    let shown: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(shown.iter().any(|t| t.starts_with("A field still waits for its value")), "and it says why: {shown:?}");
 
-    pick(&mut window, "Goes to", "Joint savings").expect("the choice is picked");
-    let effect = stored(&shell, "gift").and_then(|e| e.effects.first().cloned());
+    pick(&mut window, "Goes to", "Joint savings")?;
+    press(&mut window, SAVE)?;
+    let effect = stored_effects(&mut shell.borrow_mut().model, "gift").first().cloned();
     assert!(
         matches!(
             &effect,
@@ -664,17 +824,19 @@ fn a_payment_out_switched_to_money_in_waits_for_an_account_it_can_go_to() {
         ),
         "money in, to the account chosen, as a one-off amount in by default: {effect:?}"
     );
+    Ok(())
 }
 
 #[test]
-fn the_new_event_form_beside_an_event_names_its_fields_apart() {
-    let (_dir, mut window, _shell) = window_with(event("fees", &[9_000.0])).expect("the window opens");
-    tab_to(&mut window, "Add a shared event");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the event").is_some(), "the form is open");
-    assert!(window.by_label("Rises").is_some(), "the event's one effect is shown beside it");
+fn a_new_event_and_its_new_effect_name_their_fields_apart() -> Got<()> {
+    let (_dir, mut window, _shell) = window_with(event("fees", &[9_000.0]))?;
+    press(&mut window, TILE)?;
+    assert!(window.by_label("Add the event").is_some(), "the task is open on a new event");
+    press(&mut window, "Add an effect")?;
+    assert!(window.by_label("Remove effect 1").is_some(), "with its effect");
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
 }
 
 /// An event as stored, by `id` and `name`, starting at `start`, for a year, with no effects.
@@ -693,7 +855,7 @@ fn after_start_of(id: &str) -> Value {
 /// The England sample, open, with two shared events: "Long trip" from 2030, and "Move abroad" from the trip's start. The
 /// scenario it opens on switches the trip off and has an event of its own, "Own plan", from the move's start, or, with
 /// `stray`, from the trip's start, as a file can hold it: the core refuses to set such a date.
-fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
+pub fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
     opened(anchored(stray)?)
 }
 
@@ -759,21 +921,26 @@ fn start_shown(model: &EventsModel, over: bool) -> Option<Boundary> {
     model.editable().map(|e| e.start.clone())
 }
 
-/// Sets the start of the event shown to the start of the event `id`, through the editor: in this scenario, with `over`,
-/// else for the event itself. Whether the core took it.
+/// Sets the start of the event shown to the start of the event `id`: in this scenario, with `over`, through its
+/// override, else for the event itself, through the task. Whether it was taken.
 fn start_after(model: &mut EventsModel, shell: &mut ShellModel, id: &str, over: bool) -> Got<bool> {
     let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 0 };
-    if over {
+    let taken = if over {
         let mut changed = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
         changed.start = Some(start.clone());
         model.apply(shell, EventsIntent::SetOverride(changed));
+        model.refresh(shell);
+        model.problem().is_none()
     } else {
-        let mut changed = model.editable().cloned().ok_or("the event is shown")?;
-        changed.start = start.clone();
-        model.apply(shell, EventsIntent::Update(changed));
-    }
-    model.refresh(shell);
-    let taken = model.problem().is_none();
+        let key = model.selected().cloned().ok_or("an event is shown")?;
+        task_on(model, shell, &key)?;
+        edit(model, shell, |d| d.start = start.clone())?;
+        let taken = confirm(model, shell).is_ok();
+        model.apply(shell, EventsIntent::CloseTask);
+        model.apply(shell, EventsIntent::Select(key));
+        model.refresh(shell);
+        taken
+    };
     if taken && start_shown(model, over) != Some(start) {
         return Err(format!("{id} was taken but not kept: {:?}", start_shown(model, over)).into());
     }
@@ -799,10 +966,13 @@ fn a_scenario_event_and_its_change_to_a_shared_one_follow_only_events_on_in_it_a
     ] {
         model.apply(&mut shell, EventsIntent::Select(key.clone()));
         for id in &offered {
-            assert!(start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id}: {:?}", model.problem());
+            // The task refuses a start from the event itself, which its Starts never offers; an override may set one.
+            let own = *id == key.id && !over;
+            let taken = start_after(&mut model, &mut shell, id, over)?;
+            assert_eq!(taken, !own, "{key:?} from {id}: {:?}", model.problem());
         }
         for id in &refused {
-            assert!(!start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id} is refused by the core too");
+            assert!(!start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id} is refused");
         }
     }
     Ok(())
@@ -822,9 +992,28 @@ fn a_shared_event_follows_only_shared_events_and_each_is_taken() -> Got<()> {
     assert!(offered.contains(&"trip".to_owned()), "a shared event another scenario has is offered: {offered:?}");
     assert!(!offered.contains(&"own".to_owned()), "the scenario's own is not: {offered:?}");
     for id in &offered {
-        assert!(start_after(&mut model, &mut shell, id, false)?, "from {id}: {:?}", model.problem());
+        // The task refuses a start from the event itself, which its Starts never offers.
+        let taken = start_after(&mut model, &mut shell, id, false)?;
+        assert_eq!(taken, id != "move", "from {id}: {:?}", model.problem());
     }
-    assert!(!start_after(&mut model, &mut shell, "own", false)?, "the core refuses the scenario's own event");
+    assert!(!start_after(&mut model, &mut shell, "own", false)?, "the scenario's own event is refused");
+    Ok(())
+}
+
+#[test]
+fn a_shared_event_dated_from_the_plan_s_own_event_is_refused_beside_its_start_and_kept_as_typed() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    let generation = shell.generation();
+    task_on(&mut model, &mut shell, &shared("move"))?;
+    let start = Boundary::Event { id: "own".to_owned(), edge: EventEdge::Start, offset_months: 0 };
+    edit(&mut model, &mut shell, |d| d.start = start.clone())?;
+    assert!(confirm(&mut model, &mut shell).is_err(), "it is refused");
+    let task = model.event_task().ok_or("the task stays open")?;
+    assert!(matches!(task.problem, Some((EventField::Start, _))), "beside its start: {:?}", task.problem);
+    assert_eq!(task.draft.start, start, "with what was typed");
+    assert_eq!(shell.generation(), generation, "and nothing saved");
     Ok(())
 }
 
@@ -865,23 +1054,70 @@ pub fn value_shown(window: &Fixture, name: &str) -> Got<String> {
     Ok(window.tree().value_of(choice.node).unwrap_or_default().to_owned())
 }
 
-/// The event editor over `shell`, showing the event `id` as the scenario has it.
+/// The Events screen over `shell`, showing the event `id` as the scenario has it, with its override.
 fn editor_on(mut shell: ShellModel, id: &str) -> Got<Fixture> {
     let mut screen = EventsScreen::default();
     if !screen.model.open(&mut shell, id) {
         return Err(format!("{id} opens").into());
     }
-    Ok(crate::uk::measured_window(shell, move |ui, shell| screen.show(ui, shell)))
+    Ok(measured_window(shell, move |ui, shell| screen.show(ui, shell)))
+}
+
+/// The Events screen over `shell`, with the task open on the event `id` as the scenario lists it.
+fn task_window(mut shell: ShellModel, id: &str) -> Got<Fixture> {
+    let mut screen = EventsScreen::default();
+    if !screen.model.open(&mut shell, id) {
+        return Err(format!("{id} opens").into());
+    }
+    let key = screen.model.selected().cloned().ok_or("the event is picked")?;
+    task_on(&mut screen.model, &mut shell, &key)?;
+    Ok(measured_window(shell, move |ui, shell| screen.show(ui, shell)))
+}
+
+/// [`task_window`] over a shell the test reads afterwards.
+fn task_screen(shell: &Rc<RefCell<ShellModel>>, id: &str) -> Got<Fixture> {
+    let mut screen = EventsScreen::default();
+    let key = {
+        let mut held = shell.borrow_mut();
+        if !screen.model.open(&mut held, id) {
+            return Err(format!("{id} opens").into());
+        }
+        let key = screen.model.selected().cloned().ok_or("the event is picked")?;
+        task_on(&mut screen.model, &mut held, &key)?;
+        key
+    };
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| crate::uk::measured(ui, |ui| screen.show(ui, &mut shown.borrow_mut())));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    if window.by_label(SAVE).is_none() {
+        return Err(format!("the task is open on {key:?}").into());
+    }
+    Ok(window)
+}
+
+/// Tabs to "Save the changes" and presses Enter, and checks the task closed.
+fn save_by_keyboard(window: &mut Fixture) -> Got<()> {
+    let reached = tab_to(window, SAVE);
+    if !focused_name(window).starts_with(SAVE) {
+        return Err(format!("Tab reaches {SAVE}: {reached:?}").into());
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    if window.by_label(SAVE).is_some() {
+        return Err("the change is saved and the task closes".into());
+    }
+    Ok(())
 }
 
 #[test]
-fn the_editor_offers_a_shared_event_shared_events_and_its_change_here_the_events_on_here() -> Got<()> {
+fn the_task_offers_a_shared_event_shared_events_and_its_change_here_the_events_on_here() -> Got<()> {
     // Its change here starts from "Visit", not from the trip, which a start already set would show (#357).
     let (_dir, shell) = with_own_ends()?;
-    let mut window = editor_on(shell, "move")?;
+    let mut window = task_window(shell, "move")?;
     let shared = offered_by(&mut window, "Starts: event")?;
     assert!(shared.contains(&"Long trip".to_owned()), "a shared event is offered: {shared:?}");
     assert!(!shared.contains(&"Own plan".to_owned()), "the scenario's own is not: {shared:?}");
+    let (_dir, shell) = with_own_ends()?;
+    let mut window = editor_on(shell, "move")?;
     let here = offered_by(&mut window, "Starts in this scenario: event")?;
     assert!(here.contains(&"Own plan".to_owned()), "in this scenario, its own event is offered: {here:?}");
     assert!(!here.contains(&"Long trip".to_owned()), "one it switches off is not: {here:?}");
@@ -891,7 +1127,7 @@ fn the_editor_offers_a_shared_event_shared_events_and_its_change_here_the_events
 #[test]
 fn a_start_set_to_an_event_switched_off_here_is_named_and_said_and_kept() -> Got<()> {
     let (_dir, shell) = with_anchors(true)?;
-    let mut window = editor_on(shell, "own")?;
+    let mut window = task_window(shell, "own")?;
     assert_eq!(value_shown(&window, "Starts: event")?, "Long trip", "the event is named");
     let said =
         |window: &Fixture| window.texts().iter().any(|t| t.text.starts_with("Long trip is not among the events"));
@@ -950,30 +1186,49 @@ fn a_cycle(shell: &ShellModel) -> Got<bool> {
     }
 }
 
-/// Over [`with_own_ends`], dates `point` of the event `key` from `edge` of the event itself, through the editor's model,
-/// and whether the projection then finds a cycle.
+/// Over [`with_own_ends`], dates `point` of the event `key` from `edge` of the event itself, through the task, or for
+/// this scenario through the override, and whether the projection then finds a cycle.
 fn dated_from_itself(key: &EventKey, point: Point, edge: EventEdge) -> Got<bool> {
     let (_dir, mut shell) = with_own_ends()?;
     let mut model = EventsModel::default();
     model.refresh(&mut shell);
     model.apply(&mut shell, EventsIntent::Select(key.clone()));
     let at = |offset_months| Boundary::Event { id: key.id.clone(), edge, offset_months };
-    let mut event = model.editable().cloned().ok_or("the event is shown")?;
     let mut over = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
-    match point {
-        Point::Start => event.start = at(0),
-        Point::End => event.end = Some(EventEndData::Until(at(12))),
-        Point::StartHere => over.start = Some(at(0)),
-        Point::EndHere => over.end = Some(EventEndData::Until(at(12))),
-    }
-    let intent = match point {
-        Point::Start | Point::End => EventsIntent::Update(event),
-        Point::StartHere | Point::EndHere => EventsIntent::SetOverride(over),
+    let taken = match point {
+        Point::Start | Point::End => {
+            task_on(&mut model, &mut shell, key)?;
+            edit(&mut model, &mut shell, |d| match point {
+                Point::Start => d.start = at(0),
+                _ => d.end = Some(EventEndData::Until(at(12))),
+            })?;
+            confirm(&mut model, &mut shell)
+        }
+        Point::StartHere | Point::EndHere => {
+            if point == Point::StartHere {
+                over.start = Some(at(0));
+            } else {
+                over.end = Some(EventEndData::Until(at(12)));
+            }
+            model.apply(&mut shell, EventsIntent::SetOverride(over));
+            model.problem().map_or(Ok(()), |p| Err(p.to_owned()))
+        }
     };
-    model.apply(&mut shell, intent);
-    if let Some(problem) = model.problem() {
+    if let Err(problem) = taken {
         return Err(format!("{key:?} {point:?} from its {edge:?} is taken: {problem}").into());
     }
+    a_cycle(&shell)
+}
+
+/// Over [`with_own_ends`], dates the start of the scenario's own event from its own start, as a file or the CLI can,
+/// and whether the projection then finds a cycle: the task offers no such start, and refuses it.
+fn started_from_itself() -> Got<bool> {
+    let (_dir, mut shell) = with_own_ends()?;
+    let scenario = shell.scenario().map(str::to_owned).ok_or("a scenario")?;
+    let mut own = plain_event("own", "Own plan", after_start_of("own"));
+    put(&mut own, "end", until_edge_of("own", "Start"));
+    let args = json!({ "household": UK, "scope": "scenario", "scenario": scenario, "event": own });
+    shell.command(events::UPDATE_EVENT, args)?;
     a_cycle(&shell)
 }
 
@@ -982,15 +1237,17 @@ fn every_way_the_editor_offers_to_date_an_event_from_itself_is_not_a_cycle() -> 
     let own = EventKey { scope: EventScope::Scenario, id: "own".to_owned() };
     let shared = EventKey { scope: EventScope::Household, id: "move".to_owned() };
     assert!(!a_cycle(&with_own_ends()?.1)?, "the events are dated with no cycle");
-    let start_from_itself = dated_from_itself(&own, Point::Start, EventEdge::Start)?;
-    assert!(start_from_itself, "the core finds the cycle of a start from itself");
+    assert!(started_from_itself()?, "the core finds the cycle of a start from itself");
+    assert!(dated_from_itself(&own, Point::Start, EventEdge::Start).is_err(), "which the task refuses");
     let points = [(Point::Start, "Starts"), (Point::End, "Ends: point")];
     let here = [(Point::StartHere, "Starts in this scenario"), (Point::EndHere, "Ends in this scenario: point")];
-    let both = [points, here].concat();
-    for (key, name, points) in [(&own, "Own plan", &points[..]), (&shared, "Move abroad", &both[..])] {
+    for (key, name, here) in [(&own, "Own plan", &[][..]), (&shared, "Move abroad", &here[..])] {
+        let (_dir, shell) = with_own_ends()?;
+        let mut window = task_window(shell, &key.id)?;
+        let mut offered = offered_from_itself(&mut window, name, &points)?;
         let (_dir, shell) = with_own_ends()?;
         let mut window = editor_on(shell, &key.id)?;
-        let offered = offered_from_itself(&mut window, name, points)?;
+        offered.extend(offered_from_itself(&mut window, name, here)?);
         assert!(offered.contains(&(Point::End, EventEdge::Start)), "{name}'s end is offered its start: {offered:?}");
         for (point, edge) in offered {
             assert!(!dated_from_itself(key, point, edge)?, "{name}'s {point:?} from its {edge:?} is a cycle");
@@ -1032,13 +1289,7 @@ fn until_edge_of(id: &str, edge: &str) -> Value {
 fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle() -> Got<()> {
     let (_dir, shell) = with_own_end(until_edge_of("move", "End"))?;
     let shell = Rc::new(RefCell::new(shell));
-    let mut screen = EventsScreen::default();
-    if !screen.model.open(&mut shell.borrow_mut(), "own") {
-        return Err("the own plan opens".into());
-    }
-    let shown = shell.clone();
-    let mut window = Fixture::new(move |ui| crate::uk::measured(ui, |ui| screen.show(ui, &mut shown.borrow_mut())));
-    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let mut window = task_screen(&shell, "own")?;
     let name = "Ends: point: event";
     let reached = tab_to(&mut window, name);
     if focused_name(&window) != name {
@@ -1052,6 +1303,7 @@ fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle()
         window.key(Key::ArrowDown, Modifiers::NONE).idle(4);
     }
     assert_eq!(value_shown(&window, name)?, "Own plan", "the end follows the event itself");
+    save_by_keyboard(&mut window)?;
     let mut model = EventsModel::default();
     let mut shell = shell.borrow_mut();
     model.refresh(&mut shell);
@@ -1066,7 +1318,7 @@ fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle()
 #[test]
 fn an_end_a_file_sets_to_its_own_end_is_named_and_said() -> Got<()> {
     let (_dir, shell) = with_own_end(until_edge_of("own", "End"))?;
-    let window = editor_on(shell, "own")?;
+    let window = task_window(shell, "own")?;
     assert_eq!(value_shown(&window, "Ends: point: from")?, "Its end", "the edge held is named, not left empty");
     let said = window.texts().iter().any(|t| t.text == "An event can't end at its own end. Choose its start.");
     assert!(said, "and a line says why it can't be");
@@ -1114,7 +1366,7 @@ fn nothing_is_offered_the_end_of_an_event_with_no_end_and_what_is_offered_is_tak
     assert!(!projects(&with_open_event("End", false)?.1)?, "the core refuses a date from the end of the gap year");
     for (id, scope) in [("own", EventScope::Scenario), ("move", EventScope::Household)] {
         let (_dir, shell) = with_open_event("Start", false)?;
-        let mut window = editor_on(shell, id)?;
+        let mut window = task_window(shell, id)?;
         assert_eq!(value_shown(&window, "Starts: event")?, "Gap year", "{id} starts from the gap year");
         let edges = offered_by(&mut window, "Starts: from")?;
         assert!(edges.contains(&"Its start".to_owned()), "{id} is offered its start: {edges:?}");
@@ -1132,14 +1384,14 @@ fn nothing_is_offered_the_end_of_an_event_with_no_end_and_what_is_offered_is_tak
     }
     // An event with an end is still offered its end.
     let (_dir, shell) = with_own_ends()?;
-    let mut window = editor_on(shell, "move")?;
+    let mut window = task_window(shell, "move")?;
     let edges = offered_by(&mut window, "Starts: from")?;
     assert!(edges.contains(&"Its end".to_owned()), "the trip, which ends, is offered its end: {edges:?}");
     // Given an end in the scenario, the gap year's end is offered there, but not to a shared event, which other
     // scenarios date.
     for (id, ended) in [("own", true), ("move", false)] {
         let (_dir, shell) = with_open_event("Start", true)?;
-        let mut window = editor_on(shell, id)?;
+        let mut window = task_window(shell, id)?;
         let edges = offered_by(&mut window, "Starts: from")?;
         assert_eq!(edges.contains(&"Its end".to_owned()), ended, "{id} is offered the end: {edges:?}");
     }
@@ -1149,7 +1401,7 @@ fn nothing_is_offered_the_end_of_an_event_with_no_end_and_what_is_offered_is_tak
 #[test]
 fn a_start_a_file_sets_to_the_end_of_an_event_with_no_end_is_named_and_said() -> Got<()> {
     let (_dir, shell) = with_open_event("End", false)?;
-    let window = editor_on(shell, "own")?;
+    let window = task_window(shell, "own")?;
     assert_eq!(value_shown(&window, "Starts: event")?, "Gap year", "the event held is named");
     assert_eq!(value_shown(&window, "Starts: from")?, "Its end", "the edge held is named, not left empty");
     let said = window.texts().iter().any(|t| t.text.starts_with("Gap year has no end"));
@@ -1165,13 +1417,7 @@ fn a_start_moved_by_keyboard_from_an_events_end_to_one_with_no_end_follows_its_s
     *household.pointer_mut("/scenarios/0/events/0/start").ok_or("the own plan")? = from_move_end;
     let (_dir, shell) = opened(household)?;
     let shell = Rc::new(RefCell::new(shell));
-    let mut screen = EventsScreen::default();
-    if !screen.model.open(&mut shell.borrow_mut(), "own") {
-        return Err("the own plan opens".into());
-    }
-    let shown = shell.clone();
-    let mut window = Fixture::new(move |ui| crate::uk::measured(ui, |ui| screen.show(ui, &mut shown.borrow_mut())));
-    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let mut window = task_screen(&shell, "own")?;
     let name = "Starts: event";
     assert_eq!(value_shown(&window, "Starts: from")?, "Its end", "it starts from the move's end");
     let reached = tab_to(&mut window, name);
@@ -1186,6 +1432,7 @@ fn a_start_moved_by_keyboard_from_an_events_end_to_one_with_no_end_follows_its_s
         window.key(Key::ArrowDown, Modifiers::NONE).idle(4);
     }
     assert_eq!(value_shown(&window, name)?, "Gap year", "the start follows the gap year");
+    save_by_keyboard(&mut window)?;
     let mut model = EventsModel::default();
     let mut shell = shell.borrow_mut();
     model.refresh(&mut shell);
