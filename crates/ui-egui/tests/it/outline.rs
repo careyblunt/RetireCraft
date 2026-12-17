@@ -46,6 +46,21 @@ pub fn skipped_levels(headings: &[(String, Option<usize>)]) -> Vec<String> {
         .collect()
 }
 
+/// Where a heading of `headings` that sits inside the section headed `section`, one of `inside`, is not deeper than that
+/// section (#323): each found, by the start of its name, or named as missing.
+pub fn deeper_inside(headings: &[(String, Option<usize>)], section: &str, inside: &[&str]) -> Vec<String> {
+    let level = |name: &str| headings.iter().find(|(n, _)| n.starts_with(name)).map(|(_, level)| level.unwrap_or(0));
+    let Some(outer) = level(section) else { return vec![format!("no heading {section:?}")] };
+    inside
+        .iter()
+        .filter_map(|name| match level(name) {
+            None => Some(format!("no heading {name:?}")),
+            Some(inner) if inner <= outer => Some(format!("{name:?} at {inner} is not under {section:?} at {outer}")),
+            Some(_) => None,
+        })
+        .collect()
+}
+
 #[test]
 fn a_heading_measured_before_it_is_drawn_is_one_node_in_its_place() {
     let mut window = Fixture::new(|ui| {

@@ -6,6 +6,7 @@ use craft::egui::Rect;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
+use retirecraft_ui::shell::View;
 
 /// The hub's parts as the tree has them: the timeline's panel, then each tile's panel by its title.
 pub fn hub_parts(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
@@ -52,4 +53,47 @@ pub fn screen_parts(window: &Fixture, screen: &str) -> Got<Vec<(Option<Role>, St
         }
     }
     Ok(parts)
+}
+
+/// Asserts that each of `tiles` is at least as wide as the tile grid promises, a dialog's least content wide
+/// (`LeastWidth::Dialog`, `size.dialog.least`), in the theme the window is drawn with (#517): the in-view checks alone
+/// passed while a lone tile shrank to a sliver.
+#[track_caller]
+pub fn tiles_at_least_the_grid_s_width(window: &Fixture, tiles: &[(String, Rect)]) {
+    let tokens = (*craft::ui::runtime::env::Env::of_root(window.ctx()).tokens).clone();
+    let least = craft::ui::contract::LeastWidth::Dialog.points(&tokens);
+    assert!(!tiles.is_empty(), "tiles are drawn");
+    for (name, tile) in tiles {
+        assert!(tile.width() + 0.5 >= least, "{name} is at least {least} wide: {tile:?}");
+    }
+}
+
+/// The tiles of each hub, by its view, as the UK sample shows them.
+fn hubs() -> Vec<(View, Vec<&'static str>)> {
+    vec![
+        (View::Income, vec![TILE, ANNUITY_TILE]),
+        (View::Accounts, vec!["Add or change an account", "Record a balance", "Add or change contributions"]),
+        (View::HomeAndDebts, vec!["Add or change a property", "Add or change a debt", "Record a value or balance"]),
+        (View::Expenses, vec![crate::spending::TILE]),
+        (View::SpendingRule, vec![crate::spending::RULE_TILE, crate::spending::SEARCH_TILE]),
+        (View::Events, vec![crate::events::TILE]),
+    ]
+}
+
+/// #517: every hub's tiles are at least as wide as the grid promises, a lone tile as well as a row of them, at the
+/// reference window size, 1920×1080, and in narrower windows: before the grid took the width it is given, a wider window
+/// made them narrower, to a sliver at 1920.
+#[test]
+fn every_hub_s_tiles_are_at_least_the_grid_s_width_however_wide_the_window() -> Got<()> {
+    for (view, titles) in hubs() {
+        let (_dir, model) = crate::accounts::uk_shell()?;
+        let (mut window, _shell) = crate::accounts::window_over(model, view);
+        for width in [1280.0, 1600.0, 1920.0] {
+            window.window(craft::egui::vec2(width, 1080.0)).idle(6);
+            let (_, tiles) = hub_parts_of(&window, "", &titles)?;
+            assert_eq!(tiles.len(), titles.len(), "{view:?} at {width}: each tile is drawn: {tiles:?}");
+            tiles_at_least_the_grid_s_width(&window, &tiles);
+        }
+    }
+    Ok(())
 }

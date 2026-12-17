@@ -60,7 +60,6 @@ impl SpendingScreen {
             status: model.rule_tile_status(set_aside),
         };
         opens_tiles(ui, TILES, &[(tile, Opens::Rule), (search_tile, Opens::Search)], out);
-        out.first = out.first.or(out.rule_tile);
     }
 
     /// The "Set the spending rule" task screen (docs/ui-style-guide.md §4): whether there is a rule, then the
@@ -94,7 +93,6 @@ impl SpendingScreen {
             }
         });
         out.intents.extend(intents);
-        out.first = drawn.first;
         out.frame = Some(drawn);
     }
 
@@ -151,7 +149,7 @@ fn rule_fields(ui: &mut Ui, buffers: &mut Buffers, model: &SpendingModel, task: 
             Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
             Entry::new(RuleKind::Guardrail, tr("A guardrail on discretionary spending")),
         ];
-        if let (Some(kind), _) = choice_at(ui, tr("Spending rule"), draft.kind, &kinds) {
+        if let (Some(kind), _) = choice_at(ui, tr("Which rule"), draft.kind, &kinds) {
             next.kind = kind;
         }
         if draft.kind == RuleKind::None {

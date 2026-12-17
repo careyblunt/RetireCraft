@@ -69,7 +69,7 @@ impl AddForm {
         match self {
             AddForm::Account => View::Accounts,
             AddForm::Income => View::Income,
-            AddForm::Expense => View::Spending,
+            AddForm::Expense => View::Expenses,
             AddForm::Event => View::Events,
         }
     }
