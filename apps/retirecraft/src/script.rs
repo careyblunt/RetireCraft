@@ -73,6 +73,8 @@ pub enum Form {
     /// Spending: the same task with a guardrail chosen and its trigger, release and cut typed, as a user types them, so
     /// the picture shows "Advanced: the guardrail" open (#515 review).
     Guardrail,
+    /// Spending: the "Change the sustainable spending search" task, on the run's settings (#503).
+    Search,
     /// Scenarios: a new move.
     Move,
     /// Withdrawals: a new phase.
@@ -87,7 +89,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 23] = [
+    pub const ALL: [Form; 24] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -106,6 +108,7 @@ impl Form {
         Form::Expense,
         Form::Rule,
         Form::Guardrail,
+        Form::Search,
         Form::Move,
         Form::Phase,
         Form::Conversion,
@@ -134,6 +137,7 @@ impl Form {
             Form::Expense => "new-expense",
             Form::Rule => "set-spending-rule",
             Form::Guardrail => "set-spending-guardrail",
+            Form::Search => "change-search",
             Form::Move => "new-move",
             Form::Phase => "new-phase",
             Form::Conversion => "new-conversion",
@@ -156,7 +160,7 @@ impl Form {
             }
             Form::Property | Form::PropertyChange | Form::Debt | Form::Value => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
-            Form::Expense | Form::Rule | Form::Guardrail => View::Spending,
+            Form::Expense | Form::Rule | Form::Guardrail | Form::Search => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
             Form::Event | Form::Effect => View::Events,
@@ -179,6 +183,7 @@ impl Form {
             Form::Annuity => tr("Add or change an annuity purchase"),
             Form::Expense => tr("Add or change an expense"),
             Form::Rule | Form::Guardrail => tr("Set the spending rule"),
+            Form::Search => tr("Change the sustainable spending search"),
             Form::Move => tr("Add a move"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
@@ -233,6 +238,7 @@ impl Form {
             Form::Annuity => tr("Add the annuity purchase"),
             Form::Expense => tr("Add the expense"),
             Form::Rule | Form::Guardrail => tr("Save the spending rule"),
+            Form::Search => tr("Search again with these settings"),
             Form::Move => tr("Add the move"),
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),

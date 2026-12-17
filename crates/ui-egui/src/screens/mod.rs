@@ -40,6 +40,8 @@ pub mod rule_task;
 pub mod rule_task_view;
 pub mod scenarios;
 pub mod scenarios_view;
+pub mod search_task;
+pub mod search_task_view;
 pub mod settings;
 pub mod settings_view;
 pub mod spending;

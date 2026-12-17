@@ -491,6 +491,10 @@ pub const HEADING: &str = "Spending: add or change an expense";
 pub const RULE_TILE: &str = "Set the spending rule";
 /// The heading of the task the rule's tile opens.
 pub const RULE_HEADING: &str = "Spending: set the spending rule";
+/// The "Change the sustainable spending search" tile's title, which its button is named by (#503).
+pub const SEARCH_TILE: &str = "Change the sustainable spending search";
+/// The heading of the task that tile opens.
+pub const SEARCH_HEADING: &str = "Spending: change the sustainable spending search";
 
 #[test]
 fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() -> Got<()> {
@@ -500,22 +504,29 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    let search = "Advanced: settings of the search";
-    // The rule's inline editor is a tile now, whose task asks "Spending rule" (#502, tests/it/rule_task.rs).
-    for label in [TILE, RULE_TILE, search] {
+    // The rule's inline editor is a tile now, whose task asks "Spending rule" (#502, tests/it/rule_task.rs), and so are
+    // the search's settings (#503, tests/it/search_task.rs).
+    for label in [TILE, RULE_TILE, SEARCH_TILE] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     // The hub keeps no list of expenses to pick, and no inline form (#501): an expense is chosen in its task.
     assert!(!names.iter().any(|n| n.starts_with("Living costs")), "no expense is a control on the hub: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
-    // The search's settings are advanced (#432): Tab reaches their fold, and Enter opens it on its named fields.
-    let reached = tab_to(&mut window, search);
-    assert!(focused_name(&window).starts_with(search), "Tab reaches {search}: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    // The search's settings moved from their fold on the screen to their own task (#503): the tile opens it, on its
+    // named fields.
+    let reached = tab_to(&mut window, SEARCH_TILE);
+    assert!(focused_name(&window).starts_with(SEARCH_TILE), "Tab reaches {SEARCH_TILE}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(focused_name(&window), SEARCH_HEADING, "the task puts the focus on its heading");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the search task too");
     let names = control_names(&window);
     let share = "Share of simulated paths";
     assert!(names.iter().any(|n| n.starts_with(share)), "{share} is named by its label: {names:?}");
-    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name with the fold open");
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name with the task open");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with(SEARCH_TILE), "back to its tile: {}", focused_name(&window));
 
     // Moved from the inline form to the task (#501): the tile opens it, its heading taking the focus.
     let reached = tab_to(&mut window, TILE);

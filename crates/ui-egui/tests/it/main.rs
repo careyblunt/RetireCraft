@@ -28,6 +28,7 @@ mod projection;
 mod property_task;
 mod rule_task;
 mod scenarios;
+mod search_task;
 mod sentences;
 mod settings;
 mod shell;

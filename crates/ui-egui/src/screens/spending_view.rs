@@ -5,20 +5,23 @@
 //! The expenses are a tile, "Add or change an expense", whose task takes the screen's place while it is open
 //! ([`super::expense_task_view`], docs/ui-style-guide.md §3 and §4, #501), with a line for each kind of spending under
 //! it until the Expenses hub's chart replaces them (#508). The rule is a tile too, "Set the spending rule", whose task
-//! takes the screen's place in the same way ([`super::rule_task_view`], #502). The cuts and the sustainable spending
-//! follow, as before.
+//! takes the screen's place in the same way ([`super::rule_task_view`], #502), and after it "Change the sustainable
+//! spending search" opens the run's settings in their own task ([`super::search_task_view`], #503). The cuts and the
+//! sustainable spending follow, as before.
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Held, Number, NumberInput, Questions, SeriesChart, choice, field_key, form,
-    number_field, questions_fold, reading_notices, removal_question, series_chart_with, what_if_notice,
+    Buffers, ChartKind, ChartNotes, Held, SeriesChart, reading_notices, removal_question, series_chart_with,
+    what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::rule_task::settled_set_aside;
 use super::rule_task_view::{RULE, rule_alert_key};
+use super::search_task::SearchIntent;
+use super::search_task_view::{self as search, SearchView};
 use super::spending::{SpendingIntent, SpendingModel};
 use super::spending_run::{
     Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
@@ -36,7 +39,7 @@ use crate::shell::{ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
@@ -68,6 +71,8 @@ pub struct SpendingScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     pub(super) focus_choice: bool,
+    /// The "Change the sustainable spending search" task's view, while it is open (#503).
+    search: SearchView,
 }
 
 /// The control the focus goes to when a question or a task closes (C9, docs/ui-style-guide.md §4).
@@ -79,6 +84,19 @@ enum Back {
     Tile,
     /// The button of the "Set the spending rule" tile.
     RuleTile,
+    /// The button of the "Change the sustainable spending search" tile.
+    SearchTile,
+}
+
+/// What a tile of the Spending screen opens: each tile is known by it, not by its place in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Opens {
+    /// "Add or change an expense".
+    Expense,
+    /// "Set the spending rule" (#502).
+    Rule,
+    /// "Change the sustainable spending search" (#503).
+    Search,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes to.
@@ -93,8 +111,10 @@ pub(super) struct Drawn {
     pub(super) remove_button: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     pub(super) frame: Option<FrameDrawn>,
-    /// New settings for the run.
-    settings: Option<Settings>,
+    /// The button of the "Change the sustainable spending search" tile.
+    search_tile: Option<Id>,
+    /// What the search task screen's frame drew and was asked, while it is open.
+    search_frame: Option<FrameDrawn>,
     /// The run is to run again.
     run_again: bool,
     /// The screen's first control.
@@ -103,8 +123,6 @@ pub(super) struct Drawn {
     go: Option<AddForm>,
 }
 
-/// The key prefix of the run's settings.
-const SETTINGS: &str = "?";
 /// The key the cuts chart's readout is kept under.
 const CUTS: &str = "#";
 /// The key the chart of paths cut by tax year keeps its readout under.
@@ -119,6 +137,28 @@ fn back_to(prefix: &str) -> Back {
     if prefix == RULE { Back::RuleTile } else { Back::Tile }
 }
 
+/// Draws `tiles` as one grid kept under `key`, each known by what it opens, not by its place in the grid: its button,
+/// for the focus to go back to, and its task asked for when it is pressed.
+pub(super) fn opens_tiles(ui: &mut Ui, key: &str, tiles: &[(TaskTile, Opens)], out: &mut Drawn) {
+    let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
+    let shown = tile_grid(ui, key, &shown_tiles, None);
+    for (at, (_, opens)) in tiles.iter().enumerate() {
+        let button = shown.buttons.get(at).copied().flatten();
+        match opens {
+            Opens::Expense => out.tile = button,
+            Opens::Rule => out.rule_tile = button,
+            Opens::Search => out.search_tile = button,
+        }
+        if shown.pressed == Some(at) {
+            out.intents.push(match opens {
+                Opens::Expense => SpendingIntent::OpenExpenseTask,
+                Opens::Rule => SpendingIntent::OpenRuleTask,
+                Opens::Search => SpendingIntent::Search(SearchIntent::Open),
+            });
+        }
+    }
+}
+
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
 fn source(what_if: bool) -> &'static str {
     if what_if { tr("what-if copy, not saved") } else { tr("the household's own") }
@@ -128,7 +168,12 @@ impl SpendingScreen {
     /// Shows the screen over the shell's household and run, and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         let task_was = self.open_task();
+        let search_was = search::open_prefix(&self.model);
         self.model.refresh(shell);
+        // The search task closed the same way, or its settings were changed elsewhere: its tile takes the focus.
+        if search::after(&mut self.search, &self.model, &mut self.buffers, search_was) {
+            self.focus_back = Some(Back::SearchTile);
+        }
         // The plan, the household or the what-if mode changed under the open task, or its expense changed elsewhere,
         // which closed it: its tile takes the focus.
         if let Some(was) = task_was
@@ -148,6 +193,7 @@ impl SpendingScreen {
         // Cuts and sustainable spending are measured against the plan's spending: with none, there is nothing to run, and
         // the screen says what the plan still needs instead (#392).
         let needs = shell.needs();
+        let settings = shell.spending_settings();
         let run = if needs::no_spending(&needs) { None } else { shell.spending() };
         if run.as_ref().is_some_and(|r| r.running()) {
             ctx.request_repaint_after(PROGRESS_REPAINT);
@@ -155,7 +201,7 @@ impl SpendingScreen {
         let run = run.map(|r| &*r);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, run, &needs, &mut out);
+            self.page(ui, run, settings, &needs, &mut out);
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -170,6 +216,8 @@ impl SpendingScreen {
         }
         let rtl = Env::of(ui).view().direction().is_rtl();
         self.settle_task(&ctx, rtl, shell, &mut drawn);
+        let search_drawn = drawn.search_frame.take();
+        search::settle(&mut self.search, &ctx, rtl, shell, &self.model, &mut drawn.intents, search_drawn);
         // A question or a task closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the tile when the expense it was on is gone (C9). A measuring pass skips focus requests, so the
         // focus waits for a pass that makes them, as the announcements do.
@@ -177,6 +225,7 @@ impl SpendingScreen {
             Back::Remove => drawn.remove_button.or(drawn.tile),
             Back::Tile => drawn.tile,
             Back::RuleTile => drawn.rule_tile,
+            Back::SearchTile => drawn.search_tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -188,18 +237,26 @@ impl SpendingScreen {
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmExpense | SpendingIntent::ConfirmRule));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
+        let search_before = search::open_prefix(&self.model);
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         let task_closed = task_before.is_some() && self.open_task().is_none();
         self.after_task(task_before, opens_task, confirms_task);
+        if search::after(&mut self.search, &self.model, &mut self.buffers, search_before.clone()) {
+            self.focus_back = Some(Back::SearchTile);
+        }
+        // A request for the expense or rule task kept the search task, with something typed: its heading takes the
+        // focus. A request for the search task over a kept expense or rule task needs no such step: that task's page is
+        // the one showing, and nothing on it asks for the search task (`after_task` refocuses a task kept over a
+        // request for the other of the two).
+        if opens_task && search_before.is_some() && search::open_prefix(&self.model).is_some() {
+            search::kept(&mut self.search);
+        }
         // A removal answered goes back to its remove button. One that closed the task, the expense gone, leaves the
         // focus to the tile, as `after_task` set it.
         if closes_dialog && !task_closed {
             self.focus_back = Some(Back::Remove);
-        }
-        if let Some(settings) = drawn.settings {
-            shell.set_spending_settings(settings);
         }
         if drawn.run_again {
             shell.rerun_spending();
@@ -321,7 +378,7 @@ impl SpendingScreen {
         self.first
     }
 
-    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, needs: &[Need], out: &mut Drawn) {
+    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, settings: Settings, needs: &[Need], out: &mut Drawn) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -335,6 +392,18 @@ impl SpendingScreen {
         }
         if let Some(task) = self.model.rule_task().cloned() {
             self.rule_task_page(ui, &task, out);
+            return;
+        }
+        // The share the last result was searched at, when none is set: the operation's default, as it said.
+        let default = run
+            .and_then(SpendingRun::landed)
+            .filter(|l| l.settings.rate.is_none())
+            .map(|l| l.sustainable.chosen.target);
+        if let Some(task) = self.model.search_task().cloned() {
+            let SpendingScreen { model, buffers, search: view, .. } = self;
+            let drawn = search::page(ui, model, buffers, view, &task, default, &mut out.intents);
+            out.first = drawn.first;
+            out.search_frame = Some(drawn);
             return;
         }
         reading_notices(ui, reading);
@@ -354,8 +423,8 @@ impl SpendingScreen {
             run_status(ui, run, out);
         }
         self.expenses(ui, out);
-        // A rule the last finished run set aside needs attention.
-        self.rule_tile(ui, settled_set_aside(run).as_ref(), out);
+        // A rule the last finished run set aside needs attention. The search's tile comes after the rule's (#503).
+        self.rule_tile(ui, settled_set_aside(run).as_ref(), search::tile(settings, default), out);
         if needs::no_spending(needs) {
             outline::heading(ui, tr("Spending cuts and sustainable spending"));
             if needs::blocks(needs) {
@@ -379,7 +448,7 @@ impl SpendingScreen {
             what_if_notice(ui, replayed);
         }
         self.cuts(ui, &results);
-        self.sustainable(ui, run, &results, out);
+        self.sustainable(ui, &results);
         figures_and_disclaimer(ui, &results.figures, &results.disclaimer);
     }
 
@@ -411,12 +480,8 @@ impl SpendingScreen {
             description: tr("Adds an expense to the plan, or changes or removes one.").to_owned(),
             status: model.expense_tile_status(),
         };
-        let shown = tile_grid(ui, TILES, &[tile], None);
-        out.tile = shown.buttons.first().copied().flatten();
+        opens_tiles(ui, TILES, &[(tile, Opens::Expense)], out);
         out.first = out.first.or(out.tile);
-        if shown.pressed.is_some() {
-            out.intents.push(SpendingIntent::OpenExpenseTask);
-        }
         for class in [SpendingClass::Essential, SpendingClass::Discretionary] {
             Text::new(model.class_summary(class)).show(ui);
         }
@@ -519,48 +584,12 @@ impl SpendingScreen {
     }
 
     /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
-    fn sustainable(&mut self, ui: &mut Ui, run: &SpendingRun, results: &SpendingResults, out: &mut Drawn) {
+    fn sustainable(&mut self, ui: &mut Ui, results: &SpendingResults) {
         let what_if = results.what_if.is_some();
         outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
-        let settings = run.settings();
-        // The settings are the scenario's, so their fold is kept by it, as the rule's is.
-        let fold = format!("{}#{}", field_key(SETTINGS, 2), self.model.scenario().map_or("", |s| s.id.as_str()));
-        let buffers = &mut self.buffers;
         let chosen = results.chosen();
-        let next = form(ui, 3, tr("Settings of the search"), |ui| {
-            let mut next = settings;
-            // Both settings are advanced (#429 row 65, #432): they start at the operation's defaults, and fold away
-            // until one is changed.
-            let key = field_key(SETTINGS, 1);
-            let changed = |s: &Settings| s.rate.is_some() || s.scope != Scope::default();
-            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
-                let input = NumberInput::new(
-                    tr("Share of simulated paths the level is to reach"),
-                    &key,
-                    Some(settings.rate.unwrap_or(chosen.target)),
-                    Number::Percent,
-                )
-                .range(Some(0.01), Some(1.0))
-                .required();
-                if let Some(Some(rate)) = number_field(ui, buffers, input) {
-                    next.rate = Some(rate);
-                }
-                let scopes = vec![
-                    Entry::new(Scope::All, tr("All expenses")),
-                    Entry::new(Scope::DiscretionaryOnly, tr("Discretionary expenses only")),
-                ];
-                if let Some(scope) = choice(ui, tr("Spending the search scales"), settings.scope, &scopes) {
-                    next.scope = scope;
-                }
-                (next != settings).then(|| changed(&next))
-            };
-            let questions = Questions { valued: changed(&settings), alerts: vec![key.clone()], body: &mut body };
-            questions_fold(ui, &fold, tr("Advanced: settings of the search"), questions, buffers);
-            (next != settings).then_some(next)
-        });
-        out.settings = next;
         Text::new(tr(
-            "The share, the band beside it and the spending scaled are settings you can change, not recommendations. The band's shares are the defaults; changing them on this screen is not built yet.",
+            "The share asked for and the spending scaled are settings, not recommendations: change them with Change the sustainable spending search. The table's other shares are fixed defaults and can't be changed here.",
         ))
         .shade(Shade::Muted)
         .show(ui);
@@ -591,7 +620,7 @@ impl SpendingScreen {
             ],
             rows,
         };
-        // The section's heading also covers the search's settings above, so the table's panel has no title of its own.
+        // The section's heading covers the table, so its panel has no title of its own.
         Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
         let counted = results.counted_in.clone().unwrap_or_else(|| tr("the plan's first month").to_owned());
         Text::new(trf(

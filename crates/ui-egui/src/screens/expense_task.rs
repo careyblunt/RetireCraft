@@ -8,7 +8,7 @@ use super::data::{
     Boundary, Growth, IncomeCharacter, PutStream, SpendingClass, StreamDirection, StreamItem, StreamKind, args,
 };
 use super::home_debts_tasks::told_apart;
-use super::spending::SpendingModel;
+use super::spending::{SpendingModel, TaskKind};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -244,8 +244,8 @@ impl SpendingModel {
             }
             return;
         }
-        // One task shows at a time: the rule's, with something typed, is kept, and says why (#502).
-        if self.keep_rule_task(tr("add the expense")) {
+        // One task shows at a time: another, with something typed, is kept, and says why (#502, #503).
+        if !self.make_way(TaskKind::Expense) {
             return;
         }
         if self.reading.is_none() || self.scenario().is_none() {
