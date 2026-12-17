@@ -20,16 +20,15 @@ use craft::ui::contract::Show as _;
 use craft::ui::display::{Shade, Text};
 use craft::ui::notices::Notice;
 
-/// The icon of the tile that opens the task with `preset`, each tile's its own (#505), and none an icon the Events
-/// screen or the rail shows for anything else: the rail's Events icon for "Add or change an event"; for a payment out,
-/// an arrow out of a box; for money in, a star, a windfall; for a period of spending, a line over time; for a period of
-/// income, a sun.
+/// The icon of the tile that opens the task with `preset`, each tile's its own (#505): the rail's Events icon for "Add
+/// or change an event"; an arrow up for a payment out, down for a payment in; a line over time for a period of
+/// spending, a clock for a period of income.
 fn tile_icon(preset: Option<NewEffect>) -> IconId {
     IconId::new(match preset {
-        Some(NewEffect::PaymentOut) => "open",
-        Some(NewEffect::MoneyIn) => "star",
+        Some(NewEffect::PaymentOut) => "arrow_up",
+        Some(NewEffect::MoneyIn) => "arrow_down",
         Some(NewEffect::Spending) => "chart_line",
-        Some(NewEffect::Income) => "sun",
+        Some(NewEffect::Income) => "clock",
         _ => "flag",
     })
 }

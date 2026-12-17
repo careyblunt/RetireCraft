@@ -64,7 +64,8 @@ pub struct EventsScreen {
 pub(super) enum Back {
     /// The task's tile: the task has just closed (docs/ui-style-guide.md §4).
     Tile,
-    /// The task's Remove, or, when its event is gone, the tile.
+    /// The task's Remove: a removal answered with the task still open. One that removed the event closed the task, and
+    /// its tile takes the focus as [`Back::Tile`].
     TaskRemove,
     /// The task's "Add an effect": the effect whose remove button had the focus is gone.
     AddEffect,
@@ -166,7 +167,7 @@ impl EventsScreen {
         }
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Tile => drawn.tile_of(self.tile_of_task),
-            Back::TaskRemove => drawn.task_remove.or_else(|| drawn.tile_of(self.tile_of_task)),
+            Back::TaskRemove => drawn.task_remove,
             Back::AddEffect => fields.add_effect,
             Back::EffectFirst(key) => {
                 fields.effect_first.iter().find(|(k, _)| *k == key).map(|(_, id)| *id).or(fields.add_effect)
