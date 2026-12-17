@@ -248,7 +248,11 @@ fn count(n: usize) -> u64 {
 
 /// The events a point can follow for an event living in `scope`, and those of them with no end, by id: for a shared
 /// event the shared events as stored, for a plan's own those on in the plan (#337, #384).
-fn followed<'a>(scope: EventScope, shared: &'a [EventData], rows: &'a [EventRow]) -> (Vec<&'a str>, Vec<&'a str>) {
+pub(super) fn followed<'a>(
+    scope: EventScope,
+    shared: &'a [EventData],
+    rows: &'a [EventRow],
+) -> (Vec<&'a str>, Vec<&'a str>) {
     match scope {
         EventScope::Household => (
             shared.iter().map(|e| e.id.as_str()).collect(),
@@ -267,7 +271,7 @@ fn followed<'a>(scope: EventScope, shared: &'a [EventData], rows: &'a [EventRow]
 /// Why `point`, the start (`end` false) or end of the event `own` (none for a new one), can't be dated so, given the
 /// events it can `follow` and those of them with `open` ends, each event named by `name`: not among those it can follow,
 /// a start from itself, or a date from an end that is not there (#337, #357, #384).
-fn point_problem(
+pub(super) fn point_problem(
     point: &Boundary,
     end: bool,
     own: Option<&str>,
@@ -298,7 +302,10 @@ fn point_problem(
 }
 
 /// The shared events as stored, and the events as `scenario` sees them, read afresh from `reading`.
-fn fresh_events(reading: &Reading, scenario: Option<&str>) -> Result<(Vec<EventData>, Vec<EventRow>), String> {
+pub(super) fn fresh_events(
+    reading: &Reading,
+    scenario: Option<&str>,
+) -> Result<(Vec<EventData>, Vec<EventRow>), String> {
     let household = reading.household.id.as_str();
     let list = |scenario: Option<&str>| {
         retirecraft_ops::call(&reading.session, LIST_EVENTS, args(&ListEvents { household, scenario }))

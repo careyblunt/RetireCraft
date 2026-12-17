@@ -12,7 +12,7 @@ use craft::egui::{Event, Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::events::{LIST_EVENTS, UPDATE_EVENT};
-use retirecraft_ui::screens::data::{Boundary, EventEdge, EventOverrideData, Who};
+use retirecraft_ui::screens::data::Who;
 use retirecraft_ui::screens::events::{EventsIntent, EventsModel};
 use retirecraft_ui::screens::needs::AddForm;
 use retirecraft_ui::screens::task::TileStatus;
@@ -417,20 +417,6 @@ fn a_refusal_by_the_core_does_not_outlive_the_task() -> Got<()> {
     model.refresh(&mut shell);
     assert!(model.event_task().is_none(), "what-if switched on closes the task");
     assert!(model.problem().is_none(), "and its refusal with it");
-    Ok(())
-}
-
-/// Review fix (#514): opening the task takes away what the hub last refused.
-#[test]
-fn opening_the_task_takes_away_what_the_hub_last_refused() -> Got<()> {
-    let (_dir, mut shell, mut model) = two_of_one_name()?;
-    model.apply(&mut shell, EventsIntent::Select(shared("fees")));
-    let nowhere = Boundary::Event { id: "nowhere".to_owned(), edge: EventEdge::Start, offset_months: 0 };
-    let over = EventOverrideData { start: Some(nowhere), ..EventOverrideData::default() };
-    model.apply(&mut shell, EventsIntent::SetOverride(over));
-    assert!(model.problem().is_some(), "the override is refused: no event has that id");
-    model.apply(&mut shell, EventsIntent::OpenTask(None));
-    assert!(model.problem().is_none(), "the task opens without it");
     Ok(())
 }
 

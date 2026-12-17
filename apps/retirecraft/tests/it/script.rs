@@ -80,6 +80,20 @@ fn the_new_effect_task_adds_an_event_first_when_there_is_none() {
 }
 
 #[test]
+fn the_shared_event_task_adds_a_shared_event_first_when_there_is_none() {
+    let _region = region_guard();
+    let (outcome, window) =
+        scripted(Launch { form: Some(Form::Override), view: View::Events, ..sample("uk-england-couple") });
+    assert_eq!(outcome, Some(Ok(())));
+    assert!(
+        has(&window, "Save the changes")
+            && has(&window, "Happens in this plan")
+            && has(&window, "Make this plan's own"),
+        "the task is open on the shared event added"
+    );
+}
+
+#[test]
 fn what_if_and_the_warnings_panel_are_turned_on_as_their_controls_turn_them_on() {
     let _region = region_guard();
     let launch = Launch { what_if: true, warnings: true, view: View::Overview, ..sample("uk-england-couple") };
