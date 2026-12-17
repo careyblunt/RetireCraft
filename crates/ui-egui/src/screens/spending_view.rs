@@ -4,22 +4,21 @@
 //!
 //! The expenses are a tile, "Add or change an expense", whose task takes the screen's place while it is open
 //! ([`super::expense_task_view`], docs/ui-style-guide.md §3 and §4, #501), with a line for each kind of spending under
-//! it until the Expenses hub's chart replaces them (#508). The rule's editor, the cuts and the sustainable spending
+//! it until the Expenses hub's chart replaces them (#508). The rule is a tile too, "Set the spending rule", whose task
+//! takes the screen's place in the same way ([`super::rule_task_view`], #502). The cuts and the sustainable spending
 //! follow, as before.
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
-use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Held, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key,
-    form, number_field, questions_fold, reading_notices, removal_question, series_chart_with, what_if_notice,
+    Buffers, ChartKind, ChartNotes, Held, Number, NumberInput, Questions, SeriesChart, choice, field_key, form,
+    number_field, questions_fold, reading_notices, removal_question, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
-use super::spending::{
-    MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
-};
+use super::rule_task_view::{RULE, rule_alert_key};
+use super::spending::{SpendingIntent, SpendingModel};
 use super::spending_run::{
     Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
 };
@@ -77,6 +76,8 @@ enum Back {
     Remove,
     /// The button of the "Add or change an expense" tile.
     Tile,
+    /// The button of the "Set the spending rule" tile.
+    RuleTile,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes to.
@@ -85,6 +86,8 @@ pub(super) struct Drawn {
     pub(super) intents: Vec<SpendingIntent>,
     /// The button of the "Add or change an expense" tile.
     tile: Option<Id>,
+    /// The button of the "Set the spending rule" tile.
+    pub(super) rule_tile: Option<Id>,
     /// The task's remove button, while an expense is chosen.
     pub(super) remove_button: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
@@ -99,8 +102,6 @@ pub(super) struct Drawn {
     go: Option<AddForm>,
 }
 
-/// The key prefix of the rule editor's fields.
-const RULE: &str = "!";
 /// The key prefix of the run's settings.
 const SETTINGS: &str = "?";
 /// The key the cuts chart's readout is kept under.
@@ -111,6 +112,11 @@ const PATHS_CUT: &str = "%";
 const TILES: &str = "retirecraft.spending.tiles";
 /// The icon of the "Add or change an expense" tile: the rail's Spending icon.
 const EXPENSE_ICON: IconId = IconId::new("droplet");
+
+/// The tile the focus goes back to once the task keyed under `prefix` has closed.
+fn back_to(prefix: &str) -> Back {
+    if prefix == RULE { Back::RuleTile } else { Back::Tile }
+}
 
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
 fn source(what_if: bool) -> &'static str {
@@ -129,7 +135,7 @@ impl SpendingScreen {
         {
             self.forget(&was);
             self.switching = None;
-            self.focus_back = Some(Back::Tile);
+            self.focus_back = Some(back_to(&was));
         }
         self.buffers.sync(self.model.revision());
         if self.seen != self.model.revision() {
@@ -169,13 +175,16 @@ impl SpendingScreen {
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Remove => drawn.remove_button.or(drawn.tile),
             Back::Tile => drawn.tile,
+            Back::RuleTile => drawn.rule_tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
         let task_before = self.open_task();
-        let opens_task = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::OpenExpenseTask));
-        let confirms_task = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmExpense));
+        let opens_task =
+            drawn.intents.iter().any(|i| matches!(i, SpendingIntent::OpenExpenseTask | SpendingIntent::OpenRuleTask));
+        let confirms_task =
+            drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmExpense | SpendingIntent::ConfirmRule));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
         for intent in drawn.intents {
@@ -206,7 +215,12 @@ impl SpendingScreen {
 
     /// The key prefix the open task's fields keep what is typed under.
     fn open_task(&self) -> Option<String> {
-        self.model.expense_task().map(expense_prefix)
+        self.model.expense_task().map(expense_prefix).or_else(|| self.model.rule_task().map(|_| RULE.to_owned()))
+    }
+
+    /// Whether the open task holds something typed.
+    fn task_changed(&self) -> bool {
+        self.model.expense_task().is_some_and(|t| t.changed()) || self.model.rule_task().is_some_and(|t| t.changed())
     }
 
     /// Drops what was typed, and the choices held, under `prefix`.
@@ -219,6 +233,9 @@ impl SpendingScreen {
     /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
     fn settle_task(&mut self, ctx: &craft::egui::Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
         let Some(frame_drawn) = drawn.frame.take() else { return };
+        if self.model.rule_task().is_some() {
+            return self.settle_rule_task(ctx, rtl, shell.panel(), &frame_drawn, drawn);
+        }
         let Some(task) = self.model.expense_task() else { return };
         // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
         // field in the same pass.
@@ -266,11 +283,10 @@ impl SpendingScreen {
             // Closed: confirmed, removed or left. Its tile takes the focus back.
             (Some(was), None) => {
                 self.forget(was);
-                self.focus_back = Some(Back::Tile);
+                self.focus_back = Some(back_to(was));
             }
             // Asked for again with something typed: the task is kept as it was, what was typed with it.
-            (Some(was), Some(prefix))
-                if opened && was == prefix && self.model.expense_task().is_some_and(|t| t.changed()) => {}
+            (Some(was), Some(prefix)) if opened && was == prefix && self.task_changed() => {}
             // Opened, or another expense chosen: the fields show the draft, not what was typed for the one before.
             (was, Some(prefix)) if was.as_ref() != Some(prefix) || opened => {
                 if let Some(was) = was.clone() {
@@ -289,6 +305,12 @@ impl SpendingScreen {
             && let Some(key) = expense_alert_key(&expense_prefix(&task), *field)
         {
             self.buffers.alert(&key, why.clone());
+        }
+        let problems = self.model.rule_task().map(|t| t.problems.clone()).unwrap_or_default();
+        for (field, why) in problems {
+            if let Some(key) = rule_alert_key(field) {
+                self.buffers.alert(&key, why);
+            }
         }
     }
 
@@ -310,6 +332,10 @@ impl SpendingScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.rule_task().cloned() {
+            self.rule_task_page(ui, &task, out);
+            return;
+        }
         reading_notices(ui, reading);
         if self.model.scenario().is_none() {
             Text::new(tr("The household has no scenario, so it has no spending to show.")).show(ui);
@@ -327,7 +353,9 @@ impl SpendingScreen {
             run_status(ui, run, out);
         }
         self.expenses(ui, out);
-        self.rule_editor(ui, out);
+        // The last run's results, when they are of the mode shown: a rule it set aside needs attention.
+        let results = run.filter(|r| !r.shows_other_mode()).and_then(|r| r.model());
+        self.rule_tile(ui, results.as_ref().and_then(|r| r.rule_set_aside.as_ref()), out);
         if needs::no_spending(needs) {
             outline::heading(ui, tr("Spending cuts and sustainable spending"));
             if needs::blocks(needs) {
@@ -393,106 +421,6 @@ impl SpendingScreen {
             Text::new(model.class_summary(class)).show(ui);
         }
         Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
-    }
-
-    /// The spending rule's editor: none, or a guardrail with its measure, trigger, release, cut and restore.
-    fn rule_editor(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let draft = self.model.rule_draft();
-        let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
-        // The rule is the scenario's, so its fold is kept by it: one closed in a scenario is not carried to another.
-        let fold = format!("{}#{}", field_key(RULE, 5), self.model.scenario().map_or("", |s| s.id.as_str()));
-        let buffers = &mut self.buffers;
-        let mut rule = None;
-        let next = form(ui, 2, &heading, |ui| {
-            let mut next = draft.clone();
-            let kinds = vec![
-                Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
-                Entry::new(RuleKind::Guardrail, tr("A guardrail on discretionary spending")),
-            ];
-            let (kind, select) = choice_at(ui, tr("Spending rule"), draft.kind, &kinds);
-            rule = select;
-            if let Some(kind) = kind {
-                next.kind = kind;
-            }
-            if draft.kind == RuleKind::None {
-                return (next != draft).then_some(next);
-            }
-            // The guardrail's workings are advanced (#429 row 64, #432): folded away after the rule's choice. A chosen
-            // guardrail needs its shares, so its fold starts open.
-            let alerts = (1..=4).map(|n| field_key(RULE, n)).collect();
-            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
-                let measures = vec![
-                    Entry::new(MeasureKind::PlannedPath, tr("The portfolio against the plan's single path")),
-                    Entry::new(
-                        MeasureKind::WithdrawalRate,
-                        tr("The withdrawal rate against its rate at the first retirement"),
-                    ),
-                ];
-                if let Some(measure) = choice(ui, tr("What the rule measures"), draft.measure, &measures) {
-                    next.measure = measure;
-                }
-                let share =
-                    |ui: &mut Ui, buffers: &mut Buffers, label: &str, n: u8, now: Option<f64>, max: Option<f64>| {
-                        let key = field_key(RULE, n);
-                        let input =
-                            NumberInput::new(label, &key, now, Number::Percent).range(Some(0.0), max).required();
-                        number_field(ui, buffers, input).flatten()
-                    };
-                if let Some(v) = share(ui, buffers, trigger_label(draft.measure), 1, draft.trigger, None) {
-                    next.trigger = Some(v);
-                }
-                if let Some(v) = share(ui, buffers, release_label(draft.measure), 2, draft.release, None) {
-                    next.release = Some(v);
-                }
-                if let Some(v) = share(ui, buffers, tr("Cut to discretionary spending"), 3, draft.cut, Some(1.0)) {
-                    next.cut = Some(v);
-                }
-                let restores = vec![
-                    Entry::new(RestoreKind::AtOnce, tr("At once, in full")),
-                    Entry::new(RestoreKind::InSteps, tr("In steps, a share of the cut each tax year")),
-                ];
-                if let Some(restore) = choice(ui, tr("How spending is restored"), draft.restore, &restores) {
-                    next.restore = restore;
-                }
-                if draft.restore == RestoreKind::InSteps
-                    && let Some(v) = share(ui, buffers, tr("Given back each tax year"), 4, draft.step, Some(1.0))
-                {
-                    next.step = Some(v);
-                }
-                None
-            };
-            let questions = Questions { valued: true, alerts, body: &mut body };
-            questions_fold(ui, &fold, tr("Advanced: the guardrail"), questions, buffers);
-            (next != draft).then_some(next)
-        });
-        if let Some(next) = next {
-            out.intents.push(SpendingIntent::EditRule(next));
-        }
-        // The rule's first control leads only when nothing above it takes the focus.
-        out.first = out.first.or(rule);
-        Text::new(tr(
-            "A rule you set: while the measure is past the trigger, discretionary spending is cut by the share you chose, until the measure passes the release. Essential spending is never cut.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
-        if draft.kind == RuleKind::Guardrail && draft.measure == MeasureKind::WithdrawalRate {
-            let stops = match &draft.until {
-                Some(until) => boundary_words(until, &Names::with_people(self.model.names())),
-                None => tr("never: it applies to the end of the plan").to_owned(),
-            };
-            Text::new(trf("The rule stops applying: {when}.", &[("when", &stops)])).show(ui);
-            Text::new(tr("Changing when the rule stops applying is not built on this screen yet."))
-                .shade(Shade::Muted)
-                .show(ui);
-        }
-        if let Some(text) = self.model.dropped_until_text(&draft) {
-            Notice::new(Tone::Warn, text).show(ui);
-        }
-        if self.model.rule_held()
-            && let Some(text) = draft.held_text()
-        {
-            Notice::new(Tone::Info, text).show(ui);
-        }
     }
 
     /// The cuts the rule made: on the single path by tax year, and how often across the simulated paths.
