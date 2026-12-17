@@ -694,13 +694,16 @@ impl EventsModel {
         let name = self.name_once(&key, &event.name);
         let request = PutEvent { household: &household, scope, scenario: scenario.as_deref(), event: &event };
         let what = task_thing(task.preset);
-        let said = [("what", what), ("name", name.as_str()), ("plan", plan.as_str())];
         let (op, done) = match now.flatten() {
             None => (
                 ADD_EVENT,
                 match scope {
-                    EventScope::Household => trf("Added {what} {name}, shared by every plan.", &said),
-                    EventScope::Scenario => trf("Added {what} {name}, in {plan} only.", &said),
+                    EventScope::Household => {
+                        trf("Added {what} {name}, shared by every plan.", &[("what", what), ("name", &name)])
+                    }
+                    EventScope::Scenario => {
+                        trf("Added {what} {name}, in {plan} only.", &[("what", what), ("name", &name), ("plan", &plan)])
+                    }
                 },
             ),
             Some(now) if now == event => {
@@ -711,8 +714,12 @@ impl EventsModel {
             Some(_) => (
                 UPDATE_EVENT,
                 match scope {
-                    EventScope::Household => trf("Changed {what} {name}, in every plan.", &said),
-                    EventScope::Scenario => trf("Changed {what} {name}, in {plan}.", &said),
+                    EventScope::Household => {
+                        trf("Changed {what} {name}, in every plan.", &[("what", what), ("name", &name)])
+                    }
+                    EventScope::Scenario => {
+                        trf("Changed {what} {name}, in {plan}.", &[("what", what), ("name", &name), ("plan", &plan)])
+                    }
                 },
             ),
         };
