@@ -10,6 +10,7 @@ use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use craft::ui::testing::focus::AccessActionKind;
 use retirecraft_ops::{Session, call, edit, events, households};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
@@ -312,10 +313,22 @@ pub fn window_with(event: Value) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<
     Ok((dir, fixture, shell))
 }
 
-/// Clicks the control named `label`.
+/// Clicks the control named `label`, or presses it through its AccessKit node, as a screen reader does, when it is
+/// out of the Events screen's region: with nine tiles the screen's last ones are below the fold of a 1280×720 window,
+/// under the status bar, until the Events hub (#510) lays them out.
 pub fn press(window: &mut Fixture, label: &str) -> Got<()> {
     let found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
-    window.click(&found).idle(4);
+    let tree = window.tree();
+    let region = tree
+        .with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some("Events"))
+        .and_then(|k| tree.bounds_of(k));
+    if region.is_some_and(|region| !region.contains(found.rect.center())) {
+        window.access(AccessActionKind::Click, &found).idle(4);
+    } else {
+        window.click(&found).idle(4);
+    }
     Ok(())
 }
 
