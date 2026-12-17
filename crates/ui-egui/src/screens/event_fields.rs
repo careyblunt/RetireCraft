@@ -1984,6 +1984,10 @@ pub fn task_fields(
         {
             slot.effect = changed;
         }
+        // A life-event tile's task has its one effect, which is neither moved nor taken off: no buttons for it.
+        if preset.is_some() {
+            continue;
+        }
         let mut ids = [None, None, None];
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             if i > 0 {
@@ -2003,9 +2007,6 @@ pub fn task_fields(
                 if later.clicks > 0 {
                     intents.push(EventsIntent::MoveTaskEffect { key: item.key, earlier: false });
                 }
-            }
-            if preset.is_some() {
-                return;
             }
             let remove = flat::icon_button(trf("Remove effect {n}", &[("n", &n)]), flat::REMOVE)
                 .description(tr("Takes it off what is typed; nothing is saved until the task is confirmed."))
