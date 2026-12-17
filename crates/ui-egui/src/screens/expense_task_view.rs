@@ -55,8 +55,8 @@ impl SpendingScreen {
     /// named for what it does, and Cancel.
     pub(super) fn expense_task_page(&mut self, ui: &mut Ui, task: &ExpenseTask, out: &mut Drawn) {
         let words = TaskWords {
-            heading: tr("Spending: add or change an expense").to_owned(),
-            back: trf("Back to {hub}", &[("hub", tr("Spending"))]),
+            heading: tr("Expenses: add or change an expense").to_owned(),
+            back: trf("Back to {hub}", &[("hub", tr("Expenses"))]),
             confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the expense") }.to_owned(),
         };
         let SpendingScreen { model, buffers, held, frame, focus_choice, .. } = self;
@@ -104,7 +104,6 @@ impl SpendingScreen {
         });
         out.intents.extend(intents);
         out.remove_button = remove;
-        out.first = drawn.first;
         out.frame = Some(drawn);
     }
 }

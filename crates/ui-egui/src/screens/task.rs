@@ -24,7 +24,7 @@ use crate::shell::ShellModel;
 use craft::behavior::{ColumnWidth, IconId, Value};
 use craft::egui::{Context, Event, Id, Key, Rect, Ui};
 use craft::ui::choice::{Radio, RadioGroup};
-use craft::ui::contract::{Bind, Gap, Lazy, LeastWidth, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Lazy, LeastWidth, Props as _, Show as _, ShowContainer as _, Sizing};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::CellAlign;
@@ -116,7 +116,9 @@ pub fn tile_grid(ui: &mut Ui, key: &str, tiles: &[TaskTile], focus: Option<usize
     let mut drawn = Tiles { pressed: None, buttons: vec![None; tiles.len()] };
     let mut heights = vec![0.0_f32; tiles.len().div_ceil(columns)];
     let layout = COLUMNS.get(columns.saturating_sub(1)).copied().unwrap_or(COLUMNS[0]);
-    Grid::new(layout).cells(CellAlign::Top).gap(Gap::Section).show(ui, |ui, _| {
+    // Across the width it is given, which its fill columns share: a grid is content-sized by default, so it took only
+    // its tiles' own width and shared that, and a lone tile, or a row in a wider window, shrank (#517).
+    Grid::new(layout).sizing(Sizing::FillWidth).cells(CellAlign::Top).gap(Gap::Section).show(ui, |ui, _| {
         for (at, tile) in tiles.iter().enumerate() {
             let row = at / columns;
             let mut panel =

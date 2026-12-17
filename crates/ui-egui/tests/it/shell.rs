@@ -608,7 +608,7 @@ fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
                     run.wait();
                 }
             }
-            View::Spending => {
+            View::Expenses | View::SpendingRule => {
                 if let Some(run) = model.spending() {
                     run.wait();
                 }

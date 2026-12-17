@@ -471,7 +471,7 @@ fn said_before(warning: &ShellWarning, said: &[ShellWarning]) -> bool {
 /// mode its run on the what-if copy, under `what_if`'s name so that ending the mode forgets them.
 fn spending_key(household: &str, scenario: &str, what_if: bool) -> String {
     let op = if what_if { what_if::NAME } else { analysis::SUSTAINABLE_SPENDING };
-    let run = View::Spending.key();
+    let run = View::SpendingRule.key();
     format!("{op}/{run}/{household}/{scenario}")
 }
 
@@ -756,7 +756,7 @@ impl ShellModel {
         groups.extend(
             grouped(spending.unwrap_or_default())
                 .into_iter()
-                .map(|(group, warnings)| (trf("Spending: {group}", &[("group", &group.title())]), warnings)),
+                .map(|(group, warnings)| (trf("Spending rule: {group}", &[("group", &group.title())]), warnings)),
         );
         groups.extend(
             grouped(compare.unwrap_or_default()).into_iter().map(|(group, warnings)| {

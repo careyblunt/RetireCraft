@@ -59,11 +59,11 @@ pub fn quick_shell() -> Got<(tempfile::TempDir, ShellModel)> {
     Ok((dir, shell))
 }
 
-/// The UK shell showing Spending in a 1280×720 window, its run asking for few paths from the first: no run at the
-/// default settings starts and competes with the tests' runs for the machine.
-pub fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+/// The UK shell showing `view`, a tab of Spending, in a 1280×720 window, its run asking for few paths from the first:
+/// no run at the default settings starts and competes with the tests' runs for the machine.
+pub fn spending_window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(view));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
@@ -74,6 +74,11 @@ pub fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)
 /// Whether the shell's Spending run has landed and none is going.
 pub fn landed(model: &mut ShellModel) -> bool {
     model.spending().is_some_and(|r| r.landed().is_some() && !r.running())
+}
+
+/// Whether the shell's Cash flow run, which the Expenses chart reads, has landed and none is going (#508).
+pub fn charted(model: &mut ShellModel) -> bool {
+    model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running())
 }
 
 /// The shell's Spending run, finished.
@@ -337,7 +342,7 @@ const PATHS_CUT: &str = "Share of simulated paths with spending cut, by tax year
 
 #[test]
 fn the_share_of_paths_cut_in_each_tax_year_is_charted_with_a_name_a_readout_and_a_table() -> Got<()> {
-    let (_dir, mut window, shell) = spending_window()?;
+    let (_dir, mut window, shell) = spending_window(View::SpendingRule)?;
     assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(2);
     let images = names_of(&window, AccessRole::Image);
@@ -438,7 +443,7 @@ fn a_finished_run_is_taken_without_the_screen_and_one_started_before_an_edit_is_
 fn a_cancelled_first_run_says_so_and_run_again_brings_the_results() -> Got<()> {
     // The first run is cancelled as soon as it starts, before any frame is drawn.
     let (dir, mut model) = quick_shell()?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(View::SpendingRule));
     assert!(model.spending().is_some_and(|r| r.running()), "the first run starts");
     model.apply(Intent::CancelRun);
     let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -486,7 +491,7 @@ fn shared_names(mut names: Vec<String>) -> Vec<String> {
 /// The "Add or change an expense" tile's title, which its button is named by (#501).
 pub const TILE: &str = "Add or change an expense";
 /// The heading of the task the tile opens.
-pub const HEADING: &str = "Spending: add or change an expense";
+pub const HEADING: &str = "Expenses: add or change an expense";
 /// The "Set the spending rule" tile's title, which its button is named by (#502).
 pub const RULE_TILE: &str = "Set the spending rule";
 /// The heading of the task the rule's tile opens.
@@ -498,19 +503,19 @@ pub const SEARCH_HEADING: &str = "Spending: change the sustainable spending sear
 
 #[test]
 fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() -> Got<()> {
-    let (_dir, mut window, shell) = spending_window()?;
+    // Each of Spending's two tabs is read in turn: the rule's and the search's tiles are on Spending rule, the expense's
+    // on Expenses (#508).
+    let (_dir, mut window, shell) = spending_window(View::SpendingRule)?;
     assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(4);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    // The rule's inline editor is a tile now, whose task asks "Spending rule" (#502, tests/it/rule_task.rs), and so are
+    // The rule's inline editor is a tile now, whose task asks "Which rule" (#502, tests/it/rule_task.rs), and so are
     // the search's settings (#503, tests/it/search_task.rs).
-    for label in [TILE, RULE_TILE, SEARCH_TILE] {
+    for label in [RULE_TILE, SEARCH_TILE] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    // The hub keeps no list of expenses to pick, and no inline form (#501): an expense is chosen in its task.
-    assert!(!names.iter().any(|n| n.starts_with("Living costs")), "no expense is a control on the hub: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
     // The search's settings moved from their fold on the screen to their own task (#503): the tile opens it, on its
     // named fields.
@@ -527,7 +532,32 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with(SEARCH_TILE), "back to its tile: {}", focused_name(&window));
+    // The rule's task asks its rule by a name of its own, not the tab's, "Spending rule" (#508).
+    let reached = tab_to(&mut window, RULE_TILE);
+    assert!(focused_name(&window).starts_with(RULE_TILE), "Tab reaches {RULE_TILE}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(focused_name(&window), RULE_HEADING, "the rule's task puts the focus on its heading");
+    let names = control_names(&window);
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name with the rule's task open");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
 
+    // Expenses reads the Cash flow run, whose toasts are taken once it lands, as the window would show them.
+    {
+        let model = &mut shell.borrow_mut().model;
+        model.apply(Intent::Show(View::Expenses));
+        assert!(polled_until(model, charted), "the chart's run lands");
+        model.take_toasts();
+    }
+    window.idle(4);
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "Expenses too");
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
+    assert!(names.iter().any(|n| n.starts_with(TILE)), "{TILE} is named by its label: {names:?}");
+    // The hub keeps no list of expenses to pick, and no inline form (#501): an expense is chosen in its task.
+    assert!(!names.iter().any(|n| n.starts_with("Living costs")), "no expense is a control on the hub: {names:?}");
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name on Expenses");
     // Moved from the inline form to the task (#501): the tile opens it, its heading taking the focus.
     let reached = tab_to(&mut window, TILE);
     assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
@@ -536,7 +566,7 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");
     let names = control_names(&window);
     assert_eq!(shared_names(names.clone()), Vec::<String>::new(), "no two share a name with the task open");
-    for label in ["Back to Spending", "Name", "Paid by", "Yearly amount", "Kind of spending", "Add the expense"] {
+    for label in ["Back to Expenses", "Name", "Paid by", "Yearly amount", "Kind of spending", "Add the expense"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "the task asks {label}: {names:?}");
     }
     let reached = tab_to(&mut window, "Cancel");
@@ -551,7 +581,7 @@ fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn()
     // Nothing polls the shell here, so the quick run the screen starts is never taken: the page stays as it is.
     let (_dir, shell) = quick_shell()?;
     let mut screen = SpendingScreen::default();
-    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell, View::Expenses));
     // The task's heading takes the focus as its tile opens it, as the add form's first field did (#501).
     add_form_takes_the_focus(&mut window, TILE, HEADING);
     Ok(())
@@ -580,7 +610,7 @@ pub fn choose_expense(window: &mut Fixture, name: &str) {
 fn a_confirmed_removal_gives_the_focus_to_the_tile() -> Got<()> {
     // Moved from the inline details' Remove to the task's (#501): the task closes with the expense, and the focus goes
     // to the tile that opened it.
-    let (_dir, mut window, shell) = spending_window()?;
+    let (_dir, mut window, shell) = spending_window(View::Expenses)?;
     // A second expense, so one is left after the removal.
     {
         let mut shell = shell.borrow_mut();
@@ -588,7 +618,7 @@ fn a_confirmed_removal_gives_the_focus_to_the_tile() -> Got<()> {
         add_discretionary(&mut model, &mut shell.model, "Hobbies", 2_000.0);
     }
     // The run the expense started lands first, so the page no longer changes under the keyboard.
-    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    assert!(drawn_until(&mut window, &shell, charted), "the chart's run lands");
     window.idle(4);
     choose_expense(&mut window, "Living costs");
     let reached = tab_to(&mut window, "Remove the expense");
@@ -616,7 +646,7 @@ fn a_confirmed_removal_gives_the_focus_to_the_tile() -> Got<()> {
 #[test]
 fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
     // Moved from the inline form to the task (#501).
-    let (_dir, mut window, shell) = spending_window()?;
+    let (_dir, mut window, shell) = spending_window(View::Expenses)?;
     {
         let mut shell = shell.borrow_mut();
         let mut model = screen(&mut shell.model);
@@ -628,7 +658,7 @@ fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
         model.refresh(&shell.model);
         assert!(model.expenses().is_empty(), "every expense is removed");
     }
-    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    assert!(drawn_until(&mut window, &shell, charted), "the chart's run lands");
     window.idle(4);
     let reached = tab_to(&mut window, TILE);
     assert!(focused_name(&window).starts_with(TILE), "Tab reaches the tile: {reached:?}");
@@ -641,7 +671,10 @@ fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
         reached.push(focused_name(&window));
     }
     assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
-    assert!(reached[3].starts_with("Back to Spending"), "F6 lands on the task's first control: {reached:?}");
+    // Spending has tabs (#508), so the content's first stop is its tab strip, on the tab shown; the task comes next.
+    assert_eq!(reached[3], "Expenses", "F6 lands on the shown tab: {reached:?}");
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(focused_name(&window).starts_with("Back to Expenses"), "then Tab reaches the task's first control");
     Ok(())
 }
 

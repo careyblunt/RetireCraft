@@ -12,10 +12,11 @@
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, people_names, read_household, stamp};
 use super::common::{scenario_names, warning_text};
 use super::data::{
-    PersonRow, RemovalPreview, RemoveStream, ScenarioItem, SpendingClass, SpendingRuleItem, StreamDirection,
-    StreamItem, args,
+    EventsResult, ListEvents, PersonRow, RemovalPreview, RemoveStream, ScenarioItem, SpendingClass, SpendingRuleItem,
+    StreamDirection, StreamItem, args,
 };
 use super::expense_task::{ExpenseDraft, ExpenseTask};
+use super::expenses_hub::{EventSpending, event_spending};
 use super::rule_task::{RuleDraft, RuleTask};
 use super::search_task::{SearchIntent, SearchTask};
 use super::task::TaskPlace;
@@ -23,6 +24,7 @@ use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
+use retirecraft_ops::events::LIST_EVENTS;
 use retirecraft_ops::scenarios::REMOVE_STREAM;
 use std::collections::BTreeMap;
 
@@ -76,6 +78,11 @@ pub struct SpendingModel {
     pub(super) place: TaskPlace,
     pub(super) reading: Option<Reading>,
     error: Option<String>,
+    /// The class of the spending each event on in the current plan adds, and each event's name: what the Expenses hub's
+    /// chart sorts and names an event's spending by (#508).
+    pub(super) event_spending: EventSpending,
+    /// Why the events could not be listed, if they could not.
+    pub(super) events_error: Option<String>,
     /// The "Add or change an expense" task, while it is open ([`super::expense_task`]).
     pub(super) task: Option<ExpenseTask>,
     /// The "Change the sustainable spending search" task, while it is open ([`super::search_task`]).
@@ -123,6 +130,7 @@ impl SpendingModel {
         self.revision += 1;
         match read_household(shell) {
             Ok(reading) => {
+                self.read_events(&reading, shell.scenario());
                 self.reading = Some(reading);
                 // The expense chosen in the task, changed or removed elsewhere, as by Undo: the task closes rather than
                 // undo that change. A change to another expense leaves it open.
@@ -145,6 +153,24 @@ impl SpendingModel {
                 ));
             }
         }
+    }
+
+    /// Lists the events on in the current plan, for the class of the spending each adds, which the Expenses hub's chart
+    /// sorts it by (#508).
+    fn read_events(&mut self, reading: &Reading, scenario: Option<&str>) {
+        let household = reading.household.id.as_str();
+        let listed = retirecraft_ops::call(&reading.session, LIST_EVENTS, args(&ListEvents { household, scenario }))
+            .and_then(read::<EventsResult>);
+        (self.event_spending, self.events_error) = match listed {
+            Ok(listed) => (event_spending(&listed.events), None),
+            Err(error) => (
+                EventSpending::default(),
+                Some(trf(
+                    "The plan's events could not be listed, so the spending they add is not sorted by kind: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                )),
+            ),
+        };
     }
 
     /// What was read, if it was.

@@ -94,7 +94,8 @@ const NOT_TEXT: &[&str] = &[
     "income",
     "scenarios",
     "withdrawals",
-    "spending",
+    "expenses",
+    "spendingrule",
     "figures",
     "settings",
     "light",
@@ -361,6 +362,8 @@ const NOT_TEXT: &[&str] = &[
     "no_planned_withdrawal_at_reference",
     // The reason a spending rule was set aside when an assumption its reference path needs is not entered (#401).
     "assumption_not_entered",
+    // The prefix of the id the core gives a survivor's continuation of a stream (#508).
+    "survivor-",
 ];
 
 /// A string literal and where it stands.
