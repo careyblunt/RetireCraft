@@ -139,15 +139,11 @@ impl NetWorthScreen {
             }
             match built.and_then(|b| b.model.as_ref()) {
                 Some(model) => page(ui, model, buffers, &mut drawn),
-                // A result with no household read to draw it over: say so, rather than wait for ever (rule 15).
+                // A result with no household read to draw it over: say what that means, under the notice saying why,
+                // rather than wait for ever (rule 15).
                 None if built.is_some_and(|b| b.title.is_some()) => {
-                    if events.error().is_none() {
-                        Notice::new(
-                            Tone::Bad,
-                            tr("The household could not be read, so its net worth can't be shown.").to_owned(),
-                        )
+                    Notice::new(Tone::Bad, tr("The household could not be read, so its net worth can't be shown."))
                         .show(ui);
-                    }
                 }
                 None if built.is_some_and(|b| b.failure.is_none()) => {
                     Text::new(tr("Projecting the plan.")).show(ui);
@@ -215,7 +211,7 @@ fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
             Figure {
                 label: tr("Now").to_owned(),
                 sentence: trf(
-                    "Net worth now: {amount}, as recorded in {month}.",
+                    "Now: net worth {amount}, as recorded in {month}.",
                     &[("amount", &total), ("month", &month_text(month))],
                 ),
                 amount: total,
@@ -224,7 +220,7 @@ fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
         None => Figure {
             label: tr("Now").to_owned(),
             amount: tr("Nothing recorded yet").to_owned(),
-            sentence: tr("Net worth now: nothing is recorded yet.").to_owned(),
+            sentence: tr("Now: nothing is recorded yet.").to_owned(),
         },
     });
     for at in &model.retirements {
@@ -236,14 +232,14 @@ fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
                     &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label)],
                 ),
                 trf(
-                    "At {person}'s retirement, aged {age}, in tax year {year}: {amount}.",
+                    "At {person}'s retirement ({age}, {year}): net worth {amount}, at age {age} in tax year {year}.",
                     &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label), ("amount", &total)],
                 ),
             ),
             None => (
                 trf("At {person}'s retirement ({year})", &[("person", &at.person), ("year", &at.label)]),
                 trf(
-                    "At {person}'s retirement, in tax year {year}: {amount}.",
+                    "At {person}'s retirement ({year}): net worth {amount}, in tax year {year}.",
                     &[("person", &at.person), ("year", &at.label), ("amount", &total)],
                 ),
             ),
@@ -253,10 +249,10 @@ fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
     if let Some(end) = &model.end {
         let total = amount(model, end.amount);
         let sentence = if end.ages.is_empty() {
-            trf("At the plan's end, in tax year {year}: {amount}.", &[("year", &end.label), ("amount", &total)])
+            trf("At the plan's end ({year}): net worth {amount}.", &[("year", &end.label), ("amount", &total)])
         } else {
             trf(
-                "At the plan's end, in tax year {year} ({ages}): {amount}.",
+                "At the plan's end ({year}): net worth {amount}, with {ages}.",
                 &[("year", &end.label), ("ages", &end.ages.join(", ")), ("amount", &total)],
             )
         };
@@ -270,7 +266,7 @@ fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
 }
 
 /// Draws `figure`: its label in caption type over its amount in strong type. A screen reader reads the label as the
-/// whole sentence and skips the amount, so the figure is said once, in full.
+/// whole sentence, which starts with the label, and skips the amount, so the figure is said once, in full.
 fn show_figure(ui: &mut Ui, figure: &Figure) {
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
         let label = Text::new(figure.label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
