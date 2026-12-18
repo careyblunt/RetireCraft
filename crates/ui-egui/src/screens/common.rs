@@ -273,9 +273,23 @@ pub struct Recorded {
     pub months: Vec<Month>,
     /// Each series: its name, and its value at each month, `NaN` before any of its items has one.
     pub series: Vec<(String, Vec<f64>)>,
-    /// Each item first recorded after the first month: its name and the month it starts at, as an index into
-    /// [`Recorded::months`]. A series rises there because the item is first counted, not because anything grew.
-    pub starts: Vec<(String, usize)>,
+    /// Each item first recorded after the first month, in the order of its month. Its series rises there because the
+    /// item is first counted, not because anything grew; or, when no other item of its group was recorded before it,
+    /// its series starts there.
+    pub starts: Vec<Start>,
+}
+
+/// An item first recorded after a chart's first month (#538).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    /// The item's name.
+    pub name: String,
+    /// The month it was first recorded, as an index into [`Recorded::months`].
+    pub period: usize,
+    /// The name of the group, and series, it counts in.
+    pub group: String,
+    /// Whether its group's series starts there, no other item of the group recorded before it: nothing rises.
+    pub opens: bool,
 }
 
 impl Recorded {
@@ -289,15 +303,19 @@ impl Recorded {
         months.sort();
         months.dedup();
         let mut starts = Vec::new();
-        for (_, items) in &groups {
-            for (name, amounts) in items {
-                let first = amounts.iter().map(|(m, _)| *m).min();
-                if let Some(at) = first.and_then(|first| months.iter().position(|m| *m == first)).filter(|at| *at > 0) {
-                    starts.push((name.clone(), at));
+        for (group, items) in &groups {
+            let firsts: Vec<Option<Month>> =
+                items.iter().map(|(_, amounts)| amounts.iter().map(|(m, _)| *m).min()).collect();
+            let opening = firsts.iter().flatten().min().copied();
+            for ((name, _), first) in items.iter().zip(&firsts) {
+                let Some(first) = *first else { continue };
+                if let Some(period) = months.iter().position(|m| *m == first).filter(|at| *at > 0) {
+                    let opens = opening == Some(first);
+                    starts.push(Start { name: name.clone(), period, group: group.clone(), opens });
                 }
             }
         }
-        starts.sort_by_key(|(_, at)| *at);
+        starts.sort_by_key(|s| s.period);
         let series = groups
             .into_iter()
             .map(|(name, items)| {

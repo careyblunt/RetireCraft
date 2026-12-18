@@ -668,13 +668,9 @@ impl AccountsScreen {
         // a gap of two years reads as one. An account first recorded after the first month starts at a mark of its own.
         let places = recorded.places();
         let started: Vec<String> =
-            recorded.starts.iter().map(|(name, _)| trf("{account} first recorded", &[("account", name)])).collect();
-        let marks: Vec<EventMark<'_>> = recorded
-            .starts
-            .iter()
-            .zip(&started)
-            .map(|((_, period), label)| EventMark { period: *period, label })
-            .collect();
+            recorded.starts.iter().map(|s| trf("{account} first recorded", &[("account", &s.name)])).collect();
+        let marks: Vec<EventMark<'_>> =
+            recorded.starts.iter().zip(&started).map(|(s, label)| EventMark { period: s.period, label }).collect();
         let chart = SeriesChart {
             heading,
             labels: &labels,
@@ -703,12 +699,17 @@ impl AccountsScreen {
         let starts: Vec<String> = recorded
             .starts
             .iter()
-            .map(|(name, period)| {
-                let month = labels.get(*period).cloned().unwrap_or_default();
-                trf(
-                    "{account} was first recorded in {month}: its group counts it from there, so the rise is not growth.",
-                    &[("account", name), ("month", &month)],
-                )
+            .map(|s| {
+                let month = labels.get(s.period).cloned().unwrap_or_default();
+                let words = [("account", s.name.as_str()), ("month", month.as_str()), ("group", s.group.as_str())];
+                if s.opens {
+                    trf("{account} was first recorded in {month}: {group}'s line starts there.", &words)
+                } else {
+                    trf(
+                        "{account} was first recorded in {month}: {group} counts it from there, so the rise is not growth.",
+                        &words,
+                    )
+                }
             })
             .collect();
         let grouping = model.grouping();
