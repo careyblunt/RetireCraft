@@ -7,7 +7,7 @@ use crate::QUICK_PATHS;
 use crate::accounts::{Got, UK, focused_name, record_elsewhere, tab_to, uk_shell, window_over};
 use crate::events::pick;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers};
+use craft::egui::{Key, Modifiers, Rect};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::facts::ADD_LIABILITY;
@@ -190,12 +190,58 @@ fn net_worth_at_retirement_is_of_the_period_each_person_retires_in() -> Got<()> 
         assert_eq!(at.label, output.periods[j].label);
     }
     let (window, _shell) = window_over(shell, View::NetWorth);
+    // Each figure is said in full, as its label's name, while its label on screen is short.
+    let names = names_of(&window, AccessRole::Label);
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     for at in &model.retirements {
         let start = format!("At {}'s retirement, aged", at.person);
-        let line = texts.iter().find(|t| t.starts_with(&start)).ok_or(format!("{start}: {texts:?}"))?;
+        let line = names.iter().find(|t| t.starts_with(&start)).ok_or(format!("{start}: {names:?}"))?;
         assert!(line.contains(&format!("in tax year {}:", at.label)), "{line}");
+        let shown = format!("At {}'s retirement (", at.person);
+        let label = texts.iter().find(|t| t.starts_with(&shown)).ok_or(format!("{shown}: {texts:?}"))?;
+        assert!(label.contains(&at.label) && line.len() > label.len(), "{label} is shorter than {line}");
     }
+    Ok(())
+}
+
+/// The height of a painted rectangle over its width.
+fn tallness(rect: Rect) -> f32 {
+    rect.height() / rect.width().max(1.0)
+}
+
+/// The bounds of the chart picture whose name starts with `heading`.
+fn picture(window: &Fixture, heading: &str) -> Option<Rect> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Image))
+        .into_iter()
+        .find(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(heading)))
+        .and_then(|k| tree.bounds_of(k))
+}
+
+#[test]
+fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than_its_figures() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let (window, _shell) = window_over(shell, View::NetWorth);
+    let shown = picture(&window, "Net worth by kind").ok_or("the net worth picture")?;
+    // The key figures: from the top of "Now" to the foot of the lowest amount over the picture.
+    let texts = window.texts();
+    let now = texts.iter().find(|t| t.text == "Now").ok_or("the figure Now")?.rect;
+    let foot = texts
+        .iter()
+        .filter(|t| t.rect.top() >= now.top() && t.rect.bottom() < shown.top() && t.text.starts_with('£'))
+        .map(|t| t.rect.bottom())
+        .fold(now.bottom(), f32::max);
+    let figures = foot - now.top();
+    assert!(figures > now.height(), "each label has its amount under it");
+    assert!(shown.height() > 2.0 * figures, "the picture {shown:?} is well over the figures' {figures}");
+    // A chart over tiles at the normal height: Cash flow's, once its run has landed.
+    let (_dir, window, _shell) = crate::cash_flow::landed(View::CashFlow)?;
+    let other = picture(&window, "Money in and out by tax year")
+        .ok_or(format!("Cash flow's picture: {:?}", names_of(&window, AccessRole::Image)))?;
+    assert!(
+        tallness(shown) > tallness(other),
+        "Net worth's {shown:?} is taller for its width than Cash flow's {other:?}"
+    );
     Ok(())
 }
 

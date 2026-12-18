@@ -24,10 +24,11 @@ use crate::projection::{Failure, ProjectionScreen, failure_notice, figures_and_d
 use crate::shell::results::Month;
 use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
+use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use retirecraft_money::Style;
 use retirecraft_ops::project::{FiguresOut, TextOut};
@@ -185,41 +186,92 @@ fn amount(model: &NetWorthModel, value: f64) -> String {
     money(&model.currency, value, Style::NoMinor)
 }
 
-/// The key figures (#533 N3): net worth now, at each person's retirement and at the plan's end, plain lines.
-fn key_figures(model: &NetWorthModel) -> Vec<String> {
-    let mut lines = Vec::new();
-    lines.push(match model.now {
-        Some((month, total)) => trf(
-            "Net worth now: {amount}, as recorded in {month}.",
-            &[("amount", &amount(model, total)), ("month", &month_text(month))],
-        ),
-        None => tr("Net worth now: nothing is recorded yet.").to_owned(),
+/// One key figure (#533 N3): its short label over its amount, and the full sentence that is its accessible name.
+struct Figure {
+    /// The short label shown over the amount.
+    label: String,
+    /// The amount, or what stands for it.
+    amount: String,
+    /// The whole figure in one sentence: its accessible name.
+    sentence: String,
+}
+
+/// The key figures (#533 N3): net worth now, at each person's retirement and at the plan's end.
+fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
+    let mut figures = Vec::new();
+    figures.push(match model.now {
+        Some((month, total)) => {
+            let total = amount(model, total);
+            Figure {
+                label: tr("Now").to_owned(),
+                sentence: trf(
+                    "Net worth now: {amount}, as recorded in {month}.",
+                    &[("amount", &total), ("month", &month_text(month))],
+                ),
+                amount: total,
+            }
+        }
+        None => Figure {
+            label: tr("Now").to_owned(),
+            amount: tr("Nothing recorded yet").to_owned(),
+            sentence: tr("Net worth now: nothing is recorded yet.").to_owned(),
+        },
     });
     for at in &model.retirements {
         let total = amount(model, at.amount);
-        lines.push(match at.age {
-            Some(age) => trf(
-                "At {person}'s retirement, aged {age}, in tax year {year}: {amount}.",
-                &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label), ("amount", &total)],
+        let (label, sentence) = match at.age {
+            Some(age) => (
+                trf(
+                    "At {person}'s retirement ({age}, {year})",
+                    &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label)],
+                ),
+                trf(
+                    "At {person}'s retirement, aged {age}, in tax year {year}: {amount}.",
+                    &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label), ("amount", &total)],
+                ),
             ),
-            None => trf(
-                "At {person}'s retirement, in tax year {year}: {amount}.",
-                &[("person", &at.person), ("year", &at.label), ("amount", &total)],
+            None => (
+                trf("At {person}'s retirement ({year})", &[("person", &at.person), ("year", &at.label)]),
+                trf(
+                    "At {person}'s retirement, in tax year {year}: {amount}.",
+                    &[("person", &at.person), ("year", &at.label), ("amount", &total)],
+                ),
             ),
-        });
+        };
+        figures.push(Figure { label, amount: total, sentence });
     }
     if let Some(end) = &model.end {
         let total = amount(model, end.amount);
-        lines.push(if end.ages.is_empty() {
+        let sentence = if end.ages.is_empty() {
             trf("At the plan's end, in tax year {year}: {amount}.", &[("year", &end.label), ("amount", &total)])
         } else {
             trf(
                 "At the plan's end, in tax year {year} ({ages}): {amount}.",
                 &[("year", &end.label), ("ages", &end.ages.join(", ")), ("amount", &total)],
             )
+        };
+        figures.push(Figure {
+            label: trf("At the plan's end ({year})", &[("year", &end.label)]),
+            amount: total,
+            sentence,
         });
     }
-    lines
+    figures
+}
+
+/// Draws `figure`: its label in caption type over its amount in strong type. A screen reader reads the label as the
+/// whole sentence and skips the amount, so the figure is said once, in full.
+fn show_figure(ui: &mut Ui, figure: &Figure) {
+    Stack::new().gap(Gap::None).show(ui, |ui, _| {
+        let label = Text::new(figure.label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let shown = Text::new(figure.amount.clone()).role(TypeRole::BodyStrong).show(ui);
+        // Only the nodes the texts wrote in this run: a measuring run writes none.
+        let ctx = ui.ctx().clone();
+        if ctx.has_accesskit_node(label.id) && ctx.has_accesskit_node(shown.id) {
+            ctx.accesskit_node_builder(label.id, |node| node.set_label(figure.sentence.clone()));
+            ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
+        }
+    });
 }
 
 /// The chart, the key figures over it, the fact under it and the ways to where each part is changed.
@@ -253,13 +305,14 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
     let head = |ui: &mut Ui| {
         // The Overview's words for the single path are the model (#537).
         Text::new(tr("One path at your plan's assumptions, not a forecast.")).shade(Shade::Muted).show(ui);
-        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-            for line in &figures {
-                Text::new(line.clone()).show(ui);
+        // One row of labelled figures (#549 review), each label kept with its amount; it wraps when it must.
+        Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+            for figure in &figures {
+                show_figure(ui, figure);
             }
         });
     };
-    let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Shown, head, |ui, _| {
+    let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Tall, head, |ui, _| {
         let debts = model.series.iter().any(|(name, _)| name == debts_layer());
         let key = if debts {
             tr("Above zero: accounts by role, and property. Below zero: debts.")

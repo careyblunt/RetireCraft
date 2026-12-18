@@ -365,9 +365,13 @@ pub(super) fn controls_row(
             // In the switches' row, its label beside it, so the controls take one line (the tiles stay in view), a
             // section's gap after the last switch so the two read as two groups.
             ui.add_space(Env::of(ui).tokens.space.gap.section);
-            Text::new(tr("Years shown:")).show(ui);
             let mut picked = now.clone();
-            Select::new(tr("Years shown").to_owned(), Bind::bound(&mut picked), &entries).show(ui);
+            // The label and its box in a row of their own that does not wrap, so they move to a new line together
+            // when the switches fill the line, never one without the other (#549 review).
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                Text::new(tr("Years shown:")).show(ui);
+                Select::new(tr("Years shown").to_owned(), Bind::bound(&mut picked), &entries).show(ui);
+            });
             if picked != now {
                 said = Some(trf(
                     "Years shown: {range}",

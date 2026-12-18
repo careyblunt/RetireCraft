@@ -1178,13 +1178,18 @@ pub fn series_chart_headed(
     Panel::new(chart.heading.to_owned())
         .show(ui, |ui| {
             head(ui);
-            let folded = !matches!(notes, ChartNotes::Shown);
+            let folded = !matches!(notes, ChartNotes::Shown | ChartNotes::Tall);
             let says_empty = matches!(notes, ChartNotes::Headlined { says_empty: true, .. });
             // A headlined chart is a hub's output with its tiles under it: its picture is lower, so they stay in view.
-            let aspect = if matches!(notes, ChartNotes::Headlined { .. }) { LOW_ASPECT } else { ASPECT };
+            // A chart that is its destination's whole output, with no tiles under it, is taller, so its plot is read.
+            let aspect = match notes {
+                ChartNotes::Headlined { .. } => LOW_ASPECT,
+                ChartNotes::Tall => TALL_ASPECT,
+                ChartNotes::Shown | ChartNotes::Folded { .. } => ASPECT,
+            };
             let pick = series_body(ui, key, chart, buffers, (!folded, !says_empty, aspect));
             let fold = match notes {
-                ChartNotes::Shown => None,
+                ChartNotes::Shown | ChartNotes::Tall => None,
                 ChartNotes::Folded { warnings, undated } => Some((warnings, undated, true)),
                 ChartNotes::Headlined { warnings, undated, .. } => Some((warnings, undated, false)),
             };
@@ -1220,6 +1225,10 @@ const ASPECT: (u16, u16) = (4, 1);
 /// A [`ChartNotes::Headlined`] chart's picture: lower, so the tiles under a hub's output stay in view at the reference
 /// size with a notice or two over it (#481 review).
 const LOW_ASPECT: (u16, u16) = (7, 1);
+
+/// A [`ChartNotes::Tall`] chart's picture: taller, so a destination whose whole output is the chart, with stage lanes
+/// and age rows under its plot, keeps the plot itself tall enough to read at the reference size (#549 review).
+const TALL_ASPECT: (u16, u16) = (5, 2);
 
 /// Draws the line on how to read `chart`: what its key names, how its series are told apart, and what its parts that
 /// are on show.
@@ -1501,10 +1510,10 @@ pub fn timeline_chart(
 ) -> Option<Id> {
     Panel::new(heading.to_owned())
         .show(ui, |ui| {
-            let folded = !matches!(notes, ChartNotes::Shown);
+            let folded = !matches!(notes, ChartNotes::Shown | ChartNotes::Tall);
             let first = timeline_body(ui, key, heading, rows, buffers, !folded);
             match notes {
-                ChartNotes::Shown => after(ui),
+                ChartNotes::Shown | ChartNotes::Tall => after(ui),
                 // A timeline has no headline to carry the count, so it is said in its own line either way.
                 ChartNotes::Folded { warnings, undated } | ChartNotes::Headlined { warnings, undated, .. } => {
                     about_fold(ui, key, (warnings, undated), true, buffers, |ui| {
@@ -1524,6 +1533,9 @@ pub fn timeline_chart(
 pub enum ChartNotes<'a> {
     /// Each where it falls: the line on reading the chart under the picture, and the screen's lines at the panel's foot.
     Shown,
+    /// As [`ChartNotes::Shown`], with a taller picture: for a destination whose whole output is the chart, with no
+    /// tiles under it, such as Net worth (#549 review). A timeline draws it as `Shown`.
+    Tall,
     /// In a fold, "About this chart", closed at first, under the chart's slider and table (ui-style-guide §2, the lead,
     /// 2026-12-15), so a hub's tiles are seen without scrolling. `warnings` and `undated` name each warning and each
     /// item not on the chart that the screen's lines say, once: their counts are said in a line outside the fold (rule
