@@ -356,13 +356,13 @@ fn parts(copy: &Session, after: &Household, args: &Args, ran: &Ran) -> Result<Ma
                         .projection
                         .periods
                         .iter()
-                        .map(|p| explain_period(jurisdiction, &ran.projection, p, real, digits))
+                        .map(|p| explain_period(jurisdiction, ran.run.plan(), &ran.projection, p, real, digits))
                         .collect::<Result<Vec<_>, _>>()?,
                     Some(wanted) => wanted
                         .iter()
                         .map(|year| {
                             let p = period_of(&ran.projection, *year)?;
-                            explain_period(jurisdiction, &ran.projection, p, real, digits)
+                            explain_period(jurisdiction, ran.run.plan(), &ran.projection, p, real, digits)
                         })
                         .collect::<Result<Vec<_>, _>>()?,
                 };

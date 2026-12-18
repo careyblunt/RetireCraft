@@ -71,7 +71,7 @@ pub fn sample_shell(id: &str) -> Got<(tempfile::TempDir, ShellModel)> {
 }
 
 /// The screen's model, read over `shell`.
-fn screen(shell: &ShellModel) -> AccountsModel {
+pub fn screen(shell: &ShellModel) -> AccountsModel {
     let mut model = AccountsModel::default();
     model.refresh(shell);
     assert!(model.error().is_none(), "{:?}", model.error());
@@ -130,7 +130,7 @@ fn task_problem(model: &AccountsModel) -> Option<String> {
 
 /// Adds a cash account named `name`, the household's first person's, with `balance` recorded, through the "Add or
 /// change an account" task.
-fn add(model: &mut AccountsModel, shell: &mut ShellModel, name: &str, balance: f64) -> Got<()> {
+pub fn add(model: &mut AccountsModel, shell: &mut ShellModel, name: &str, balance: f64) -> Got<()> {
     model.apply(shell, AccountsIntent::OpenAccountTask);
     let mut next = draft(model)?;
     next.name = name.to_owned();
@@ -1496,7 +1496,7 @@ fn about_this_chart_holds_its_notes_and_names_an_account_left_off_the_chart() ->
     press(&mut window, "About this chart")?;
     let texts = shown_texts(&window);
     assert!(texts.iter().any(|t| t == left_off), "open, it names the account: {texts:?}");
-    assert!(texts.iter().any(|t| t.starts_with("Each bar piles")), "and says how to read the chart: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Each line is a series")), "and says how to read the chart: {texts:?}");
     Ok(())
 }
 
