@@ -1010,7 +1010,7 @@ impl IncomeScreen {
             parts: ChartParts {
                 line: Some(Overline::Series(Series { label: line_name, values: &yearly.outgoings })),
                 ages: &ages,
-                controls: Some(ChartControls { ranges: &ranges }),
+                controls: Some(ChartControls { ranges: &ranges, kept: None, lead: None }),
                 ..ChartParts::default()
             },
         };
