@@ -253,7 +253,7 @@ fn a_refused_region_is_announced_and_the_focus_stays_in_the_field() {
 fn patterns_on_charts_start_off_and_a_change_is_given_to_the_app_once_and_said() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
     let mut model = model();
-    assert!(!model.prefs().patterns && !model.patterns(), "off by default");
+    assert!(!model.prefs().patterns, "off by default");
     model.apply(SettingsIntent::SetPatterns(false), &shell);
     assert!(model.take_change().is_none() && model.take_announcements().is_empty(), "off again changes nothing");
     model.apply(SettingsIntent::SetPatterns(true), &shell);
@@ -262,9 +262,13 @@ fn patterns_on_charts_start_off_and_a_change_is_given_to_the_app_once_and_said()
     assert_eq!((changed.theme, changed.region.as_str()), (Theme::System, AUTO), "and nothing else changed");
     let said = model.take_announcements();
     assert!(said.iter().any(|s| s.contains("Patterns on charts") && s.contains("on")), "{said:?}");
-    // A run's own choice is what the charts draw until the setting is changed.
+    // A run's own choice is kept beside the saved setting, which it does not change; the app draws with it
+    // (apps/retirecraft `a_run_that_chose_the_patterns_uses_them_over_the_saved_setting`).
     model.set(Preferences::default(), RunChoices { patterns: Some(true), ..RunChoices::default() });
-    assert!(model.patterns() && !model.prefs().patterns, "the run's choice, over the saved setting");
+    assert!(
+        model.run().patterns == Some(true) && !model.prefs().patterns,
+        "the run's choice, beside the saved setting"
+    );
     Ok(())
 }
 
@@ -331,13 +335,24 @@ fn the_agents_fold_starts_closed_and_holds_the_command_which_can_be_copied() -> 
     let reached = tab_to(&mut window, "Copy the command");
     assert!(focused_name(&window).starts_with("Copy the command"), "{reached:?}");
     take_output(window.ctx());
-    window.key(Key::Enter, Modifiers::NONE);
-    let mut said = take_output(window.ctx()).announcements;
-    for _ in 0..3 {
-        window.frame(vec![]);
+    // The press and the release one frame each, so the clipboard of each frame is seen.
+    let enter = |pressed| craft::egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let (mut said, mut copied) = (Vec::new(), Vec::new());
+    for events in [vec![enter(true)], vec![enter(false)], vec![], vec![], vec![]] {
+        window.frame(events);
         said.extend(take_output(window.ctx()).announcements);
+        copied.extend(window.copied().iter().cloned());
     }
     assert!(said.iter().any(|s| s.contains("Copied")), "the copy is said: {said:?}");
+    let command = named(&window, AccessRole::Label).into_iter().find(|l| l.contains("--automation-read-root"));
+    assert!(command.is_some(), "the command is shown");
+    assert_eq!(copied, command.into_iter().collect::<Vec<_>>(), "the command shown is what is copied, once");
     Ok(())
 }
 

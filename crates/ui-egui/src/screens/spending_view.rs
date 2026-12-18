@@ -19,7 +19,7 @@ use super::chart_view::{Lead, plan_ranges};
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
-use super::expenses_hub::{Grouping, LayerKind, MOST_LAYERS, chart_heading, grouped, series_names};
+use super::expenses_hub::{Grouped, Grouping, LayerKind, MOST_LAYERS, chart_heading, grouped, series_names};
 use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
     removal_question, series_chart_headed, series_chart_with, what_if_notice,
@@ -631,27 +631,7 @@ impl SpendingScreen {
                     .shade(Shade::Muted)
                     .show(ui);
                 }
-                if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
-                    let (n, most, items) =
-                        ((layered.series.len() - 1).to_string(), MOST_LAYERS.to_string(), layered.other.join(", "));
-                    // What layers past the last colour share: a fill pattern too only with "Patterns on charts" on
-                    // (#556).
-                    let text = if layered.over() && crate::chart::patterns(ui) {
-                        trf(
-                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour and a fill pattern.",
-                            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
-                        )
-                    } else if layered.over() {
-                        trf(
-                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers; those that share a colour are hatched.",
-                            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
-                        )
-                    } else {
-                        trf(
-                            "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
-                            &[("layer", &other.0), ("most", &most), ("items", &items)],
-                        )
-                    };
+                if let Some(text) = piled_note(&layered, crate::chart::patterns(ui)) {
                     Text::new(text).shade(Shade::Muted).show(ui);
                 }
             } else if !yearly.left_out.is_empty() {
@@ -1150,4 +1130,29 @@ pub(super) fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences
             said(&raised, Some(&first.message), concerns)
         })
         .collect()
+}
+
+/// What the "By expense" chart's last layer piles and why, when it piles any (#540): with more than [`MOST_LAYERS`]
+/// layers, which layers share a colour, told apart by a fill pattern as `patterns` ("Patterns on charts", #556) has
+/// them: each layer's own with it on, else only for a layer whose colour repeats an earlier one's (#201).
+pub fn piled_note(layered: &Grouped, patterns: bool) -> Option<String> {
+    let other = layered.series.last().filter(|_| !layered.other.is_empty())?;
+    let (n, most, items) = ((layered.series.len() - 1).to_string(), MOST_LAYERS.to_string(), layered.other.join(", "));
+    let text = if layered.over() && patterns {
+        trf(
+            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour and a fill pattern.",
+            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
+        )
+    } else if layered.over() {
+        trf(
+            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers; a layer whose colour repeats an earlier layer's is hatched.",
+            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
+        )
+    } else {
+        trf(
+            "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
+            &[("layer", &other.0), ("most", &most), ("items", &items)],
+        )
+    };
+    Some(text)
 }

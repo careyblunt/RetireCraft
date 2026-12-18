@@ -1242,7 +1242,7 @@ fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
         }
         ChartKind::Stacked if repeats => tr(
-            "Each bar piles the series named in the legend; each series has its own colour, and series that share a colour are hatched.",
+            "Each bar piles the series named in the legend; each series has its own colour, and a series whose colour repeats an earlier series' is hatched.",
         ),
         ChartKind::Stacked => tr("Each bar piles the series named in the legend; each series has its own colour."),
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),

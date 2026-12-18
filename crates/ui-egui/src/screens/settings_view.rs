@@ -4,7 +4,7 @@
 //! (#556); updates and privacy; and AI agents, with how to connect one in a fold. It reads the [`SettingsModel`] and
 //! turns what the user does into [`SettingsIntent`]s; it changes nothing itself.
 
-use super::settings::{LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, Theme};
+use super::settings::{AUTO, LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, Theme};
 use crate::flat;
 use crate::format::money;
 use crate::i18n::{tr, trf};
@@ -30,7 +30,7 @@ use craft::ui::text::TextField;
 use retirecraft_money::Style;
 
 /// The command an agent's client runs, which is a command and not a translation.
-pub const MCP_COMMAND: &str = "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>";
+const MCP_COMMAND: &str = "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>";
 
 /// The icon of the Language and region panel.
 const LANGUAGE_ICON: IconId = IconId::new("globe");
@@ -185,8 +185,13 @@ impl SettingsScreen {
             Some(problem) => Help::Status(Tone::Bad, problem.to_owned().into()),
             None => Help::Text(
                 trf(
-                    "A region code such as en-GB or en-US, or auto to follow the system ({system}). It applies when you press Enter or leave the box.",
-                    &[("system", &SettingsModel::system_region())],
+                    "A region code such as {british} or {american}, or {auto} to follow the system ({system}). It applies when you press Enter or leave the box.",
+                    &[
+                        ("british", "en-GB"),
+                        ("american", "en-US"),
+                        ("auto", AUTO),
+                        ("system", &SettingsModel::system_region()),
+                    ],
                 )
                 .into(),
             ),

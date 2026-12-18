@@ -15,6 +15,7 @@ use retirecraft_ops::households;
 use retirecraft_ui::screens::expenses_hub::Grouping;
 use retirecraft_ui::screens::expenses_hub::{ExpenseLayer, LayerKind, MOST_LAYERS, grouped};
 use retirecraft_ui::screens::spending::SpendingIntent;
+use retirecraft_ui::screens::spending_view::piled_note;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::json;
 use std::cell::RefCell;
@@ -524,4 +525,21 @@ fn unsorted_layers_count_within_the_eight_and_past_eight_of_them_the_chart_says_
     assert_eq!(drawn.other.len(), 2, "{drawn:?}");
     assert!(drawn.over() && drawn.series.len() > MOST_LAYERS, "{drawn:?}");
     Ok(())
+}
+
+/// The note under the chart says how layers that share a colour are told apart as "Patterns on charts" has it (#556):
+/// by a fill pattern each with it on; with it off, a layer whose colour repeats an earlier one's is hatched (#201).
+/// Within the eight, no layer shares a colour, and the note is the same either way.
+#[test]
+fn the_note_on_more_than_eight_layers_follows_the_patterns_setting() {
+    let unsorted = |n: usize| (0..n).map(|i| layer(&format!("U{i}"), LayerKind::Unsorted, &[1.0])).collect::<Vec<_>>();
+    let sorted = |n: usize| (0..n).map(|i| layer(&format!("E{i}"), LayerKind::Expense, &[10.0])).collect::<Vec<_>>();
+    let over = grouped(&[unsorted(9), sorted(2)].concat());
+    let (on, off) = (piled_note(&over, true).unwrap_or_default(), piled_note(&over, false).unwrap_or_default());
+    assert!(on.contains("a colour and a fill pattern") && !on.contains("hatched"), "on: {on}");
+    assert!(off.contains("repeats an earlier layer's is hatched") && !off.contains("fill pattern"), "off: {off}");
+    let within = grouped(&sorted(MOST_LAYERS + 2));
+    assert!(!within.over(), "{within:?}");
+    assert_eq!(piled_note(&within, true), piled_note(&within, false), "within the eight, the setting says nothing");
+    assert!(piled_note(&grouped(&sorted(2)), false).is_none(), "and nothing is piled with fewer");
 }

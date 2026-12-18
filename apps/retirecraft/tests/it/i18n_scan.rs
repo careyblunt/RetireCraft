@@ -73,6 +73,9 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_THEME",
     // Turns the charts' fill patterns on or off for a run (#556).
     "RETIRECRAFT_PATTERNS",
+    // Region tags the region help gives as examples (#563): codes, not words.
+    "en-GB",
+    "en-US",
     "RETIRECRAFT_START_VIEW",
     "RETIRECRAFT_SAMPLE",
     "RETIRECRAFT_WHAT_IF",

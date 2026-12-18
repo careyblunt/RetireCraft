@@ -322,11 +322,6 @@ impl SettingsModel {
         out
     }
 
-    /// Whether the charts draw patterns in this run: as a variable chose for the run, else as the setting is.
-    pub fn patterns(&self) -> bool {
-        self.run.patterns.unwrap_or(self.prefs.patterns)
-    }
-
     /// The region this run writes numbers and dates for: the one a variable chose for the run, else the setting's, the
     /// system's for `auto`.
     pub fn region(&self) -> Region {
