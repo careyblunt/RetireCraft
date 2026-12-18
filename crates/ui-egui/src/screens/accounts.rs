@@ -665,7 +665,10 @@ impl AccountsModel {
     /// The recorded balances as series over the months they were recorded in, one per role or per owner, the
     /// groups with no account left out.
     pub fn recorded(&self) -> Recorded {
-        let observed = |a: &AccountItem| a.observations.iter().map(|o| (o.as_of, o.balance)).collect::<Vec<_>>();
+        // Each account by the name the hub gives it, "(2)" and so on telling two of one name apart.
+        let observed = |a: &AccountItem| {
+            (self.account_name(&a.id), a.observations.iter().map(|o| (o.as_of, o.balance)).collect::<Vec<_>>())
+        };
         let groups: Vec<Group> = match self.grouping {
             Grouping::Role => Role::ALL
                 .iter()
