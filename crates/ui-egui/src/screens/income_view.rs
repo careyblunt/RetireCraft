@@ -988,7 +988,8 @@ impl IncomeScreen {
         let yearly = self.model.income_by_year(landed);
         let warnings: Vec<Said> =
             run.map(|run| said_warnings(run.warnings(), &self.warning_context)).unwrap_or_default();
-        let said: Vec<String> = warnings.iter().map(Said::line).collect();
+        // An income merged with an event's is a warning of the chart's own: counted outside the fold with the run's.
+        let said: Vec<String> = warnings.iter().map(Said::line).chain(yearly.merged.iter().cloned()).collect();
         let count = about_count(&said, &[]);
         let ranges = {
             let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
@@ -1034,10 +1035,13 @@ impl IncomeScreen {
                 }
             }
             Text::new(tr(
-                "These are the projection's own figures, on its single path at the scenario's own assumptions: each income, entitlement and annuity as it is paid, a survivor's share after a death, and income an event brings in. Money taken out of accounts is not income here: Cash flow shows it. The line is the year's spending and its tax: where it is above the bars, the gap is met from accounts as far as they allow, and where it is below, the rest is left over. Cash flow shows both.",
+                "These are the projection's own figures, on its single path at the scenario's own assumptions: each income, entitlement and annuity as it is paid, a survivor's share after a death, and income an event brings in. Money taken out of accounts is not income here: Cash flow shows it. The line is the year's spending and its tax. The gap between the bars and the line is not all saving or drawing down: it also holds your own pension contributions and any charges for taking money from a pension early, which the line leaves out. Cash flow shows each year in full.",
             ))
             .shade(Shade::Muted)
             .show(ui);
+            for line in &yearly.merged {
+                Notice::new(Tone::Warn, line.clone()).show(ui);
+            }
             figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
         });
         out.run_again |= run_again;

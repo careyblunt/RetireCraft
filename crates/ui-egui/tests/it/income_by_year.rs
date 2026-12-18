@@ -5,14 +5,14 @@
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::empty::empty_household;
 use crate::hub::{hub_parts_of, tiles_at_least_the_grid_s_width};
-use crate::income::{ANNUITY_TILE, TILE};
+use crate::income::{ANNUITY_TILE, TILE, add_purchase};
 use crate::spending::{charted, polled_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{households, scenarios};
+use retirecraft_ops::{events, households, scenarios};
 use retirecraft_ui::screens::cash_flow::Landed;
 use retirecraft_ui::screens::income::IncomeModel;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -97,7 +97,7 @@ fn each_year_s_bars_add_up_to_the_run_s_income_and_the_line_is_its_spending_and_
         let line = yearly.outgoings.get(at).copied().unwrap_or(f64::NAN);
         assert!(agree(line, year.spending.total + year.tax.total, 0), "tax year {at}: the line is spending and tax");
     }
-    // Some years pay more than is spent and some less, or the line would show no gap and no surplus.
+    // Income is paid: the bars are not all empty.
     assert!(yearly.totals.iter().any(|t| *t > 0.0), "income is paid: {:?}", yearly.totals);
     Ok(())
 }
@@ -155,7 +155,9 @@ fn the_view_is_chosen_by_keyboard_said_and_changes_nothing_in_the_household() ->
     assert!(hub_parts_of(&window, CHART, &[TILE, ANNUITY_TILE]).is_ok(), "the income by year, then the tiles");
     assert!(hub_parts_of(&window, TIMELINE, &[]).is_err(), "in the timeline's place");
     let chart = picture(&window);
-    assert!(chart.contains("in today's money") || chart.contains("in the money of each year"), "{chart}");
+    let real = shell.borrow_mut().model.cash_flow().and_then(|r| r.landed().map(|l| l.output.real));
+    let basis = if real.ok_or("a result")? { "in today's money" } else { "in the money of each year" };
+    assert!(chart.contains(&format!("{basis}:")), "the heading says the run's money: {chart}");
     assert!(chart.contains(&format!("{LINE} from")), "the line is summed up: {chart}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let said = choose(&mut window, Key::ArrowUp);
@@ -271,5 +273,127 @@ fn a_plan_with_no_income_offers_no_choice_of_view() -> Got<()> {
     let (_dir, window, _shell) = settled()?;
     let combos = names_of(&window, AccessRole::ComboBox);
     assert!(combos.iter().any(|n| n.starts_with(VIEW)), "with income, the choice: {combos:?}");
+    Ok(())
+}
+
+/// Adds the shared event `id`, named `name`, from the plan's start for two years, with `effects`.
+fn add_event(shell: &mut ShellModel, id: &str, name: &str, effects: serde_json::Value) -> Got<()> {
+    let event = json!({
+        "id": id, "name": name, "category": "Other", "about": null, "start": "PlanStart",
+        "end": { "For": { "months": 24 } }, "effects": effects, "note": "",
+    });
+    shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    Ok(())
+}
+
+/// An event's yearly income of `amount`.
+fn income_flow(amount: f64) -> serde_json::Value {
+    json!({ "Flow": {
+        "direction": "Income", "annual_amount": amount,
+        "growth": { "Inflation": { "floor": null, "cap": null } },
+        "class": "Essential", "character": "Earnings", "counterparty": null,
+    } })
+}
+
+#[test]
+fn an_annuity_an_event_and_a_pack_s_part_are_named_as_the_hub_names_them_in_the_hub_s_order() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = IncomeModel::default();
+    model.refresh(&mut shell);
+    // Bought with a guarantee longer than the owner lives, paid on to the other person.
+    add_purchase(&mut shell, &mut model, |model, draft| {
+        draft.survivor = model.people().iter().map(|p| p.id.clone()).find(|id| Some(id) != draft.owner.as_ref());
+        draft.survivor_share = Some(0.5);
+        draft.guarantee_years = Some(40);
+    })?;
+    add_event(&mut shell, "windfall", "Windfall", json!([income_flow(2000.0)]))?;
+    let (model, landed) = landed(&mut shell)?;
+    let yearly = model.income_by_year(&landed);
+    let names: Vec<&str> = yearly.series.iter().map(|(n, _)| n.as_str()).collect();
+    let at = |name: &str| names.iter().position(|n| *n == name).ok_or(format!("{name} is a layer: {names:?}"));
+    let annuity = model.purchase_name(0);
+    let guaranteed = format!("{annuity}, guaranteed period");
+    // The pack's part keeps the projection's name, after its entitlement; the annuity's guaranteed period follows it.
+    let deferral = at("Ellis State Pension (deferral increase)")?;
+    assert_eq!(deferral, at("Ellis State Pension")? + 1, "after its entitlement: {names:?}");
+    let bought = at(&annuity)?;
+    assert_eq!(at(&guaranteed)?, bought + 1, "after the purchase: {names:?}");
+    // The hub's order: entitlements, incomes, annuity purchases, then events.
+    let entitlements: Vec<usize> = model.entitlements().iter().filter_map(|e| at(&e.name).ok()).collect();
+    let incomes: Vec<usize> = model.streams().iter().filter_map(|s| at(&s.name).ok()).collect();
+    let windfall = at("Windfall")?;
+    let order: Vec<usize> = entitlements.iter().chain(&incomes).copied().chain([bought, windfall]).collect();
+    assert!(!entitlements.is_empty() && !incomes.is_empty(), "{names:?}");
+    assert!(order.windows(2).all(|p| p[0] < p[1]), "in the hub's order: {names:?}");
+    assert!(yearly.merged.is_empty(), "nothing merged: {:?}", yearly.merged);
+    Ok(())
+}
+
+#[test]
+fn an_income_whose_id_an_event_s_income_is_written_under_is_said_to_be_charted_with_it() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    // The projection writes an event's flow under `<event>.<n>`: an income given that id shares its line.
+    let stream = json!({
+        "id": "windfall.0", "name": "Side job", "owner": "ellis", "direction": "Income", "annual_amount": 3000.0,
+        "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+        "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Essential",
+    });
+    shell.command(scenarios::ADD_STREAM, json!({ "household": UK, "scenario": scenario, "stream": stream }))?;
+    add_event(&mut shell, "windfall", "Windfall", json!([income_flow(2000.0)]))?;
+    let (model, landed) = landed(&mut shell)?;
+    let yearly = model.income_by_year(&landed);
+    let said = |m: &String| m.starts_with("Side job:") && m.contains("Windfall");
+    assert!(yearly.merged.iter().any(said), "{:?}", yearly.merged);
+    Ok(())
+}
+
+#[test]
+fn alike_names_are_told_apart_from_a_name_that_already_has_a_number() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    for (id, name) in [("rent-a", "Rent"), ("rent-b", "Rent"), ("rent-c", "Rent (1)")] {
+        let stream = json!({
+            "id": id, "name": name, "owner": "ellis", "direction": "Income", "annual_amount": 3000.0,
+            "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+            "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Essential",
+        });
+        shell.command(scenarios::ADD_STREAM, json!({ "household": UK, "scenario": scenario, "stream": stream }))?;
+    }
+    let (model, landed) = landed(&mut shell)?;
+    let names: Vec<String> = model.income_by_year(&landed).series.into_iter().map(|(n, _)| n).collect();
+    let rents: Vec<&String> = names.iter().filter(|n| n.starts_with("Rent")).collect();
+    assert_eq!(rents.len(), 3, "{names:?}");
+    let mut unique = rents.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), 3, "each its own name: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn while_a_new_run_goes_over_a_landed_chart_it_says_it_is_updating_and_a_cancelled_one_says_so() -> Got<()> {
+    let (_dir, mut window, shell) = settled()?;
+    by_year(&mut window);
+    assert!(!picture(&window).is_empty(), "the chart has landed");
+    add_event(&mut shell.borrow_mut().model, "windfall", "Windfall", json!([income_flow(2000.0)]))?;
+    window.idle(2);
+    let texts = |window: &Fixture| window.texts().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let updating = "Updating: the chart below is the last one, until the new run finishes.";
+    assert!(texts(&window).iter().any(|t| t == updating), "{:?}", texts(&window));
+    assert!(!picture(&window).is_empty(), "the last chart stays");
+    shell.borrow_mut().model.apply(Intent::CancelRun);
+    for _ in 0..6000 {
+        window.idle(1);
+        if shell.borrow_mut().model.cash_flow().is_some_and(|r| !r.running()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window.idle(2);
+    let cancelled =
+        "The run was cancelled. The chart below is from the run before it, so it may not show the latest changes.";
+    assert!(texts(&window).iter().any(|t| t == cancelled), "{:?}", texts(&window));
+    assert!(!picture(&window).is_empty(), "the last chart stays");
     Ok(())
 }

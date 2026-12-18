@@ -16,7 +16,7 @@
 use super::cash_flow::Landed;
 use super::income::IncomeModel;
 use crate::i18n::trf;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The prefix of the id of a survivor's continuation of a stream, before the stream's own id.
 const SURVIVOR: &str = "survivor-";
@@ -42,6 +42,9 @@ pub struct IncomeByYear {
     pub ages: Vec<(String, Vec<String>)>,
     /// Whether the amounts are in today's money, rather than in the money of each year.
     pub real: bool,
+    /// Each income or entitlement that shares its id with an event, in words with why: the projection adds their
+    /// income up as one line, charted under the income's name.
+    pub merged: Vec<String>,
 }
 
 /// Where a line goes among the layers: the order the Income hub lists its sources in (entitlements, incomes, annuity
@@ -127,6 +130,22 @@ impl IncomeModel {
             .collect();
         lines.sort_by_key(|(place, _, _)| *place);
         let names = told_apart(lines.iter().map(|(_, name, _)| name.as_str()).collect());
+        // An income or an entitlement whose id is one an event's income is written under (`<event>` or `<event>.<n>`):
+        // the projection adds the two up as one line, which can't be told apart here.
+        let events = self.events();
+        let of_event =
+            |id: &str, event: &str| event == id || id.strip_prefix(event).is_some_and(|n| n.starts_with('.'));
+        let merged = lines
+            .iter()
+            .filter(|(place, _, _)| place.0 < 2)
+            .filter_map(|(_, name, id)| {
+                let (_, event) = events.iter().find(|(event, _)| of_event(id, event))?;
+                Some(trf(
+                    "{income}: it has the same id as the event {event}, so the projection adds the event's income to it, and this chart shows the two as one. To chart them apart, remove the event and add it again under another name.",
+                    &[("income", name), ("event", event)],
+                ))
+            })
+            .collect();
         let series = lines
             .iter()
             .zip(names)
@@ -156,16 +175,19 @@ impl IncomeModel {
             outgoings: landed.years.iter().map(|y| y.spending.total + y.tax.total).collect(),
             ages,
             real: output.real,
+            merged,
         }
     }
 }
 
-/// `names`, each one that another has too told apart by its place among them, "(n)", as elsewhere.
+/// `names`, each one that another has too told apart by its place among them, "(n)", as elsewhere. A number that
+/// would make a name some other layer already has is passed over, so every name is unique.
 fn told_apart(names: Vec<&str>) -> Vec<String> {
     let mut count: BTreeMap<&str, usize> = BTreeMap::new();
     for name in &names {
         *count.entry(name).or_default() += 1;
     }
+    let mut taken: BTreeSet<String> = names.iter().map(|n| (*n).to_owned()).collect();
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     names
         .iter()
@@ -174,8 +196,13 @@ fn told_apart(names: Vec<&str>) -> Vec<String> {
                 return (*name).to_owned();
             }
             let n = seen.entry(name).or_default();
-            *n += 1;
-            trf("{name} ({n})", &[("name", name), ("n", &n.to_string())])
+            loop {
+                *n += 1;
+                let told = trf("{name} ({n})", &[("name", name), ("n", &n.to_string())]);
+                if taken.insert(told.clone()) {
+                    return told;
+                }
+            }
         })
         .collect()
 }
