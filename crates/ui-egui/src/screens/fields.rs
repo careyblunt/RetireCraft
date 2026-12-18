@@ -6,6 +6,7 @@
 //! screens are meant to reuse these rather than write their own.
 
 pub use super::chart_parts::ChartParts;
+use super::chart_parts::Overline;
 use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
 use super::data::{Boundary, CmpOp, Condition, EventEdge, FieldSet, FieldSpec, FieldType, FieldValue, PersonRow, Who};
 use super::event_fields::Anchors;
@@ -1168,7 +1169,7 @@ pub fn series_chart_headed(
             match fold {
                 None => after(ui, pick),
                 Some((warnings, undated, count)) => about_fold(ui, key, (warnings, undated), count, buffers, |ui| {
-                    key_line(ui, chart.kind);
+                    key_line(ui, chart);
                     after(ui, pick);
                 }),
             }
@@ -1198,14 +1199,20 @@ const ASPECT: (u16, u16) = (4, 1);
 /// size with a notice or two over it (#481 review).
 const LOW_ASPECT: (u16, u16) = (7, 1);
 
-/// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
-fn key_line(ui: &mut Ui, kind: ChartKind) {
-    let text = match kind {
+/// Draws the line on how to read `chart`: what its key names, how its series are told apart, and what its parts that
+/// are on show.
+fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
+    let text = match chart.kind {
         ChartKind::Stacked => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
         }
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
     };
+    let mut text = text.to_owned();
+    for line in chart.parts.key() {
+        text.push(' ');
+        text.push_str(&line);
+    }
     Text::new(text).shade(Shade::Muted).show(ui);
 }
 
@@ -1263,7 +1270,9 @@ fn series_body(
             ))
         })
         .collect();
-    if let Some(total) = summary.total.and_then(|t| Some((t.first?, t.last?))) {
+    // A line over the bars that is their total says it under its own name, so "in all" is not said twice.
+    let total_said = !matches!(parts.line, Some(Overline::Total(_)));
+    if let Some(total) = summary.total.filter(|_| total_said).and_then(|t| Some((t.first?, t.last?))) {
         parts_said
             .push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
     }
@@ -1321,7 +1330,7 @@ fn series_body(
         None => index,
     };
     if reading {
-        key_line(ui, chart.kind);
+        key_line(ui, chart);
     }
     let readout = match chart.kind {
         ChartKind::Stacked => bars().readout(index),
@@ -1337,7 +1346,7 @@ fn series_body(
                     None => trf("{series} nothing recorded", &[("series", v.label)]),
                 })
                 .collect();
-            if let Some(total) = r.total {
+            if let Some(total) = r.total.filter(|_| total_said) {
                 values.push(trf("in all {amount}", &[("amount", &amount(total))]));
             }
             values.extend(parts.read(&r, &amount));
