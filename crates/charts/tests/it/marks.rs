@@ -576,6 +576,7 @@ fn the_boxes_drawn_are_the_marks_the_layout_gives_one_for_one() {
     let series = [Series { label: "s", values: &values }];
     let labels_of: Vec<String> = (0..10).map(|i| format!("Event {i}")).collect();
     let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let mut inside = 0;
     for height in [60.0, 80.0, 100.0, 120.0, 200.0, 300.0, 500.0] {
         for count in [1, 3, 10] {
             let events: Vec<EventMark<'_>> =
@@ -596,12 +597,24 @@ fn the_boxes_drawn_are_the_marks_the_layout_gives_one_for_one() {
                 .chain(layout.more.iter().map(|m| (m.rect, format!("+{}", m.hidden.len()))))
                 .collect();
             given.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()).then(a.0.top().total_cmp(&b.0.top())));
-            assert_eq!(boxes(&shapes, style.surface), given, "{count} marks in {height} px: drawn as placed");
+            let (named, drawn): (Vec<_>, Vec<_>) =
+                boxes(&shapes, style.surface).into_iter().partition(|b| b.1 == "Today");
+            assert_eq!(drawn, given, "{count} marks in {height} px: drawn as placed");
             if layout.plot.is_positive() {
                 assert!(texts(&shapes).iter().any(|t| t == "Today"), "the divider is named in {height} px");
             }
+            // With no row free the label sits in the plot, on the surface, whose contrast its text holds.
+            let label = shapes.iter().find_map(|s| match s {
+                Shape::Text(t) if t.galley.text() == "Today" => Some(Rect::from_min_size(t.pos, t.galley.size())),
+                _ => None,
+            });
+            if let Some(label) = label.filter(|l| l.center().y > layout.plot.top()) {
+                inside += 1;
+                assert!(named.iter().any(|b| b.0.contains_rect(label)), "the label in the plot is on the surface");
+            }
         }
     }
+    assert!(inside > 0, "some height leaves the divider no row");
 }
 
 #[test]

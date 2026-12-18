@@ -480,7 +480,12 @@ pub(crate) fn paint(
     for p in &layout.drawn {
         let r = p.rect;
         if matches!(p.kind, Kind::Divider) {
-            painter.galley(pos2(r.left(), r.center().y - p.galley.size().y / 2.0), p.galley.clone(), style.text);
+            // With no row free, the label sits in the plot, over the bars: on the surface, whose contrast its text holds.
+            let at = pos2(r.left(), r.center().y - p.galley.size().y / 2.0);
+            if r.top() > plot.top() {
+                painter.rect_filled(r.union(Rect::from_min_size(at, p.galley.size())), 0.0, style.surface);
+            }
+            painter.galley(at, p.galley.clone(), style.text);
             continue;
         }
         painter.rect_filled(r, 0.0, style.surface);
