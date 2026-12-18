@@ -404,6 +404,32 @@ pub fn plan_ranges(household: Option<&HouseholdData>, scenario: &str, starts: &[
     retirement_ranges(&people, starts)
 }
 
+/// The household's people as a chart names them, in household order: a person with no name is "Person {n}", and people
+/// who share a name are each told apart by "(n)", as elsewhere.
+pub fn person_names(names: &[&str]) -> Vec<String> {
+    let names: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            let name = name.trim();
+            if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() }
+        })
+        .collect();
+    names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
+            match same.iter().position(|i| *i == at) {
+                Some(place) if same.len() > 1 => {
+                    trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())])
+                }
+                _ => name.clone(),
+            }
+        })
+        .collect()
+}
+
 /// The ranges a chart over periods starting at `starts` (each `YYYY-MM`) offers, given each person's name and the
 /// month they retire, in household order: to each person's retirement, ending in the period they retire in, when that
 /// falls within the periods and before the last; then the next ten years, when there are more than ten periods. A
@@ -414,27 +440,16 @@ pub fn retirement_ranges(people: &[(String, Option<Month>)], starts: &[&str]) ->
         Some((year.parse::<i32>().ok()?, month.parse::<u32>().ok()?))
     };
     let starts: Vec<Option<(i32, u32)>> = starts.iter().map(|s| month_of(s)).collect();
-    let names: Vec<String> = people
-        .iter()
-        .enumerate()
-        .map(|(n, (name, _))| {
-            let name = name.trim();
-            if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() }
-        })
-        .collect();
+    let names: Vec<&str> = people.iter().map(|(name, _)| name.as_str()).collect();
+    let names = person_names(&names);
     let mut ranges = Vec::new();
-    for (at, ((_, retires), name)) in people.iter().zip(&names).enumerate() {
+    for ((_, retires), person) in people.iter().zip(&names) {
         let Some(retires) = retires.map(|m| (m.year, m.month)) else { continue };
         // The last period that starts at or before the month they retire: the tax year they retire in.
         let Some(last) = starts.iter().rposition(|s| s.is_some_and(|s| s <= retires)) else { continue };
         if last + 1 >= starts.len() {
             continue;
         }
-        let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
-        let person = match same.iter().position(|i| *i == at) {
-            Some(place) if same.len() > 1 => trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())]),
-            _ => name.clone(),
-        };
         ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", &person)]), first: 0, last });
     }
     const NEXT: usize = 10;

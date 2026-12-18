@@ -15,9 +15,9 @@
 //! **The layers.** The accounts by role, as the Accounts hub groups them, then property, then debts, drawn below zero.
 
 use super::accounts::AccountsModel;
-use super::chart_view::{ChartRange, plan_ranges};
-use super::common::{Group, Recorded, month_places};
-use super::data::{HouseholdData, Role};
+use super::chart_view::{ChartRange, person_names, plan_ranges};
+use super::common::{Group, Recorded, Start, month_places};
+use super::data::{Birth, HouseholdData, PersonRow, Role};
 use super::timeline::age_at;
 use crate::format::month_text;
 use crate::i18n::{tr, trf};
@@ -68,6 +68,8 @@ pub struct NetWorthModel {
     pub places: Vec<f64>,
     /// How many of the periods are recorded: the first projected period's index, where "Today" stands.
     pub recorded: usize,
+    /// Each item first recorded after the history's first month, at the recorded month it starts in (#538).
+    pub first_recorded: Vec<Start>,
     /// Each projected period's first month, `YYYY-MM`, in the order of the projected periods.
     pub starts: Vec<String>,
     /// The plan's events within the projected periods: each event's name and the period it starts in.
@@ -99,10 +101,15 @@ pub fn debts_layer() -> &'static str {
     tr("Debts")
 }
 
-/// The month a period starting at `start` (`YYYY-MM`) ends at: a year on, where its amounts stand.
-fn end_of(start: &str) -> Option<Month> {
-    let month = crate::overview::month_of(start)?;
+/// The month a year on from `month`: where the last projected period ends.
+fn year_on(month: Month) -> Option<Month> {
     Some(Month { year: month.year.checked_add(1)?, month: month.month })
+}
+
+/// The month a person born in `birth` reaches `age`: the month of that birthday, where the plan's life expectancy ends
+/// their part in it.
+fn month_reaching(birth: Birth, age: u8) -> Option<Month> {
+    Some(Month { year: birth.year.checked_add(i32::from(age))?, month: birth.month })
 }
 
 impl NetWorthModel {
@@ -123,8 +130,19 @@ impl NetWorthModel {
         let property = !household.properties.is_empty() || periods.iter().any(|p| !p.properties.is_empty());
         let debts = !household.liabilities.is_empty() || periods.iter().any(|p| !p.debts.is_empty());
 
+        // Each projected period's first month, and its end: the next period's start, a year on for the last. The first
+        // is a part year when the plan starts within a tax year (#549 review).
+        let starts: Vec<String> = periods.iter().map(|p| p.start.clone()).collect();
+        let start_months: Vec<Option<Month>> = starts.iter().map(|s| crate::overview::month_of(s)).collect();
+        let ends: Vec<Option<Month>> = (0..periods.len())
+            .map(|k| match start_months.get(k + 1) {
+                Some(next) => *next,
+                None => start_months.get(k).copied().flatten().and_then(year_on),
+            })
+            .collect();
+
         // The history: what was recorded up to the household's month, before the first projected period ends.
-        let first_end = periods.first().and_then(|p| end_of(&p.start));
+        let first_end = ends.first().copied().flatten();
         let today = household.as_of;
         let kept = |m: Month| m <= today && first_end.is_none_or(|end| m < end);
         let mut groups: Vec<Group> = roles
@@ -134,7 +152,10 @@ impl NetWorthModel {
                     .accounts
                     .iter()
                     .filter(|a| a.role() == *role)
-                    .map(|a| a.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, o.balance)).collect())
+                    .map(|a| {
+                        let amounts = a.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, o.balance));
+                        (a.name.clone(), amounts.collect())
+                    })
                     .collect();
                 (AccountsModel::role_name(*role).to_owned(), items)
             })
@@ -143,7 +164,10 @@ impl NetWorthModel {
             let items = household
                 .properties
                 .iter()
-                .map(|p| p.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, o.value)).collect())
+                .map(|p| {
+                    let amounts = p.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, o.value));
+                    (p.name.clone(), amounts.collect())
+                })
                 .collect();
             groups.push((property_layer().to_owned(), items));
         }
@@ -151,7 +175,10 @@ impl NetWorthModel {
             let items = household
                 .liabilities
                 .iter()
-                .map(|d| d.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, -o.balance)).collect())
+                .map(|d| {
+                    let amounts = d.observations.iter().filter(|o| kept(o.as_of)).map(|o| (o.as_of, -o.balance));
+                    (d.name.clone(), amounts.collect())
+                })
                 .collect();
             groups.push((debts_layer().to_owned(), items));
         }
@@ -179,18 +206,19 @@ impl NetWorthModel {
         let mut labels = history.labels();
         labels.extend(periods.iter().map(|p| p.label.clone()));
         let mut months = history.months.clone();
-        months.extend(periods.iter().filter_map(|p| end_of(&p.start)));
+        months.extend(ends.iter().flatten());
         let places = if months.len() == labels.len() { month_places(&months) } else { Vec::new() };
-        let starts: Vec<String> = periods.iter().map(|p| p.start.clone()).collect();
-        let start_months: Vec<Option<Month>> = starts.iter().map(|s| crate::overview::month_of(s)).collect();
         // The projected period a month falls in: the last that starts at or before it, none after the last one ends.
-        let last_end = periods.last().and_then(|p| end_of(&p.start));
+        let last_end = ends.last().copied().flatten();
         let period_of = |month: Month| {
             if last_end.is_some_and(|end| month >= end) {
                 return None;
             }
             start_months.iter().rposition(|s| s.is_some_and(|s| s <= month))
         };
+        // Each period's first month on the chart: a recorded month, then each projected period's start.
+        let firsts: Vec<Option<Month>> =
+            history.months.iter().map(|m| Some(*m)).chain(start_months.iter().copied()).collect();
 
         let events = events
             .iter()
@@ -198,28 +226,45 @@ impl NetWorthModel {
             .collect();
 
         let policy = household.scenarios.iter().find(|s| s.id == scenario);
+        let names: Vec<&str> = household.people.iter().map(|p| p.name.as_str()).collect();
+        let names = person_names(&names);
         let last = labels.len().saturating_sub(1);
+        // Each person's last period on the chart: the one their life expectancy ends in, none when it ends before the
+        // chart starts. Their age and stages stop there (#549 review).
+        let death = |person: &PersonRow| {
+            let policy = policy.and_then(|s| s.people.get(&person.id))?;
+            month_reaching(person.birth, policy.life_expectancy_age)
+        };
+        let lasts: Vec<Option<usize>> = household
+            .people
+            .iter()
+            .map(|person| match death(person) {
+                Some(death) => firsts.iter().rposition(|m| m.is_some_and(|m| m <= death)),
+                None => Some(last),
+            })
+            .collect();
         let mut stages = Vec::new();
         let mut retirements = Vec::new();
-        for person in &household.people {
+        for ((person, name), stop) in household.people.iter().zip(&names).zip(&lasts) {
             let Some(retires) = policy.and_then(|s| s.people.get(&person.id)).map(|p| p.retirement) else { continue };
-            let working = trf("{person}: working", &[("person", &person.name)]);
-            let retired = trf("{person}: retired", &[("person", &person.name)]);
+            let Some(stop) = *stop else { continue };
+            let working = trf("{person}: working", &[("person", name)]);
+            let retired = trf("{person}: retired", &[("person", name)]);
             let before = start_months.first().copied().flatten().is_some_and(|first| retires < first);
             match period_of(retires) {
                 // Retired before the plan starts.
-                None if before => stages.push((retired, 0, last)),
+                None if before => stages.push((retired, 0, stop)),
                 // Retiring after it ends.
-                None => stages.push((working, 0, last)),
+                None => stages.push((working, 0, stop)),
                 Some(at) => {
                     let at = recorded + at;
-                    stages.push((working, 0, at));
-                    if at < last {
-                        stages.push((retired, at + 1, last));
+                    stages.push((working, 0, at.min(stop)));
+                    if at < stop {
+                        stages.push((retired, at + 1, stop));
                     }
-                    if let Some(p) = periods.get(at - recorded) {
+                    if let Some(p) = periods.get(at - recorded).filter(|_| at <= stop) {
                         retirements.push(AtRetirement {
-                            person: person.name.clone(),
+                            person: name.clone(),
                             month: retires,
                             age: age_at(person.birth, retires),
                             period: at,
@@ -234,15 +279,23 @@ impl NetWorthModel {
         let ages = household
             .people
             .iter()
+            .zip(&names)
+            .zip(&lasts)
             .enumerate()
-            .map(|(i, person)| {
+            .map(|(i, ((person, name), stop))| {
                 let mut values: Vec<String> = history
                     .months
                     .iter()
                     .map(|m| age_at(person.birth, *m).map(|a| a.to_string()).unwrap_or_default())
                     .collect();
                 values.extend(periods.iter().map(|p| p.ages.get(i).map(u16::to_string).unwrap_or_default()));
-                (person.name.clone(), values)
+                // Nothing after the period their life expectancy ends in.
+                for (at, value) in values.iter_mut().enumerate() {
+                    if stop.is_none_or(|stop| at > stop) {
+                        value.clear();
+                    }
+                }
+                (name.clone(), values)
             })
             .collect();
 
@@ -259,16 +312,18 @@ impl NetWorthModel {
             (!found.is_empty()).then(|| (*month, found.iter().sum()))
         });
         let end = periods.last().map(|p| {
+            let start = start_months.last().copied().flatten();
+            // Each person whose life expectancy has not ended before the last period starts.
             let ages = household
                 .people
                 .iter()
+                .zip(&names)
                 .zip(&p.ages)
-                .filter(|(person, age)| {
-                    policy
-                        .and_then(|s| s.people.get(&person.id))
-                        .is_none_or(|policy| **age <= u16::from(policy.life_expectancy_age))
+                .filter(|((person, _), _)| match (death(person), start) {
+                    (Some(death), Some(start)) => death >= start,
+                    _ => true,
                 })
-                .map(|(person, age)| trf("{person} {age}", &[("person", &person.name), ("age", &age.to_string())]))
+                .map(|((_, name), age)| trf("{person} {age}", &[("person", name), ("age", &age.to_string())]))
                 .collect();
             AtEnd { label: p.label.clone(), ages, amount: p.net_worth }
         });
@@ -287,6 +342,7 @@ impl NetWorthModel {
             series,
             places,
             recorded,
+            first_recorded: history.starts,
             starts,
             events,
             stages,

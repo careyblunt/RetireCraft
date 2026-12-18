@@ -4,7 +4,7 @@
 //! switches and years shown work on it.
 
 use crate::QUICK_PATHS;
-use crate::accounts::{Got, UK, focused_name, record_elsewhere, tab_to, uk_shell, window_over};
+use crate::accounts::{Got, UK, add, focused_name, record_elsewhere, screen, tab_to, uk_shell, window_over};
 use crate::events::pick;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, Rect};
@@ -12,12 +12,15 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::facts::ADD_LIABILITY;
 use retirecraft_ops::project::Output;
+use retirecraft_ops::{Session, sample};
+use retirecraft_store::Store;
 use retirecraft_ui::format::month_text;
+use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::net_worth::{NetWorthModel, debts_layer, property_layer};
 use retirecraft_ui::screens::net_worth_view::NetWorthScreen;
 use retirecraft_ui::shell::results::Month;
-use retirecraft_ui::shell::{Destination, ShellModel, View};
+use retirecraft_ui::shell::{Destination, Intent, ShellModel, Source, View};
 use serde_json::json;
 
 /// `n` months before `month`.
@@ -151,7 +154,10 @@ fn net_worth_sits_in_check_between_timeline_and_cash_flow_and_the_keyboard_opens
 
 #[test]
 fn its_links_go_to_where_each_part_is_changed_and_overview_and_accounts_link_to_it() -> Got<()> {
-    for (link, view) in [("Go to Accounts", View::Accounts), ("Go to Home and debts", View::HomeAndDebts)] {
+    for (link, view) in [
+        ("Go to Assets and debts: Accounts", View::Accounts),
+        ("Go to Assets and debts: Home and debts", View::HomeAndDebts),
+    ] {
         let (_dir, shell) = uk_shell()?;
         let (mut window, shell) = window_over(shell, View::NetWorth);
         press_by_keyboard(&mut window, link, Key::Enter);
@@ -263,5 +269,166 @@ fn a_layer_hidden_and_the_next_ten_years_shown_change_what_the_chart_says() -> G
     let (first, tenth) = (&output.periods[0].label, &output.periods[9].label);
     assert!(said.contains(&format!("10 points from {first} to {tenth}")), "{said}");
     assert!(model.recorded > 0, "a history that the range leaves out");
+    Ok(())
+}
+
+/// The England sample with its household's month moved to `as_of`, so its plan starts there, and a shell over it.
+fn uk_from(as_of: Month) -> Got<(tempfile::TempDir, ShellModel)> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let found = sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the sample is built in")?;
+    let mut household = serde_json::to_value(found.household()?)?;
+    household["as_of"] = json!(as_of);
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    Ok((dir, shell))
+}
+
+/// The months from the year 0 to `month`: a count to compare places by.
+fn count(month: Month) -> f64 {
+    f64::from(month.year) * 12.0 + f64::from(month.month)
+}
+
+/// `text`, `YYYY-MM`, as a month.
+fn month_of(text: &str) -> Month {
+    let (year, month) = text.split_once('-').unwrap_or_default();
+    Month { year: year.parse().unwrap_or_default(), month: month.parse().unwrap_or_default() }
+}
+
+/// The month each person's life expectancy ends in, by the household's current plan.
+fn deaths(shell: &ShellModel, scenario: &str) -> Got<Vec<(String, Month)>> {
+    let household = read_household(shell).map_err(|e| e.to_string())?.household;
+    let policy = household.scenarios.iter().find(|s| s.id == scenario).ok_or("the plan")?;
+    Ok(household
+        .people
+        .iter()
+        .filter_map(|p| {
+            let age = policy.people.get(&p.id)?.life_expectancy_age;
+            Some((p.name.clone(), Month { year: p.birth.year + i32::from(age), month: p.birth.month }))
+        })
+        .collect())
+}
+
+#[test]
+fn a_plan_starting_within_a_tax_year_places_each_period_at_the_next_one_s_start() -> Got<()> {
+    // December: the first period is the part year to April.
+    let (_dir, mut shell) = uk_from(Month { year: 2026, month: 12 })?;
+    let (model, output) = model_of(&mut shell)?;
+    let starts: Vec<Month> = output.periods.iter().map(|p| month_of(&p.start)).collect();
+    assert!(starts.len() > 2 && starts[1].month != 12, "a part year first: {starts:?}");
+    let at = |k: usize| model.places[model.recorded + k] - model.places[model.recorded];
+    for k in 0..starts.len() - 1 {
+        assert_eq!(at(k), count(starts[k + 1]) - count(starts[1]), "period {k} ends where the next starts");
+    }
+    assert!(model.places.windows(2).all(|w| w[0] < w[1]), "{:?}", model.places);
+    Ok(())
+}
+
+#[test]
+fn ages_and_stages_stop_in_the_period_a_life_expectancy_ends_and_the_end_names_only_those_alive() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, output) = model_of(&mut shell)?;
+    let starts: Vec<Month> = output.periods.iter().map(|p| month_of(&p.start)).collect();
+    let deaths = deaths(&shell, &output.scenario.id)?;
+    let last_start = *starts.last().ok_or("a period")?;
+    let mut ended = 0;
+    for (name, death) in &deaths {
+        let stop = starts.iter().rposition(|s| *s <= *death).map(|k| model.recorded + k);
+        let (_, ages) = model.ages.iter().find(|(n, _)| n == name).ok_or("an age row")?;
+        for (at, age) in ages.iter().enumerate() {
+            let alive = stop.is_some_and(|stop| at <= stop) || at < model.recorded;
+            assert_eq!(!age.is_empty(), alive, "{name} at {at}: {age:?}, life expectancy ends {death:?}");
+        }
+        for (label, _, last) in model.stages.iter().filter(|(l, _, _)| l.starts_with(name.as_str())) {
+            assert!(stop.is_some_and(|stop| *last <= stop), "{label} ends by {stop:?}");
+        }
+        let retired = format!("{name}: retired");
+        if let Some(stop) = stop.filter(|s| *s < model.labels.len() - 1) {
+            ended += 1;
+            let stage = model.stages.iter().find(|(l, _, _)| *l == retired).ok_or("a retired stage")?;
+            assert_eq!(stage.2, stop, "{retired} ends in the period the life expectancy ends in");
+        }
+        let at_end = model.end.as_ref().is_some_and(|e| e.ages.iter().any(|a| a.starts_with(name.as_str())));
+        assert_eq!(at_end, *death >= last_start, "{name} at the plan's end");
+    }
+    assert!(ended > 0, "someone's life expectancy ends before the plan does: {deaths:?}");
+    Ok(())
+}
+
+#[test]
+fn each_person_works_to_the_period_they_retire_in_and_is_retired_from_the_next() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, _output) = model_of(&mut shell)?;
+    assert!(!model.retirements.is_empty());
+    for at in &model.retirements {
+        let stage = |s: &str| {
+            let label = format!("{}: {s}", at.person);
+            model.stages.iter().find(|(l, _, _)| *l == label).map(|(_, first, last)| (*first, *last))
+        };
+        assert_eq!(stage("working").map(|w| w.1), Some(at.period), "{} works to {}", at.person, at.label);
+        assert_eq!(stage("retired").map(|r| r.0), Some(at.period + 1), "{} is retired from the next", at.person);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_history_shows_debts_below_zero_and_now_is_the_latest_recorded_month() -> Got<()> {
+    let (_dir, mut shell) = with_history()?;
+    let household = read_household(&shell).map_err(|e| e.to_string())?.household;
+    let (model, _output) = model_of(&mut shell)?;
+    let (_, debts) = model.series.iter().find(|(n, _)| n == debts_layer()).ok_or("a debts layer")?;
+    let history: Vec<f64> = debts[..model.recorded].iter().copied().filter(|v| v.is_finite()).collect();
+    assert!(!history.is_empty() && history.iter().all(|v| *v < 0.0), "recorded debts below zero: {history:?}");
+    let (month, total) = model.now.ok_or("a recorded total")?;
+    assert_eq!(month, household.as_of, "now is the household's month, the latest recorded");
+    let sum: f64 = model.series.iter().filter_map(|(_, v)| v.get(model.recorded - 1)).filter(|v| v.is_finite()).sum();
+    assert!((total - sum).abs() < 1e-6, "{total} is the parts at the latest month, {sum}");
+    // The loan was first recorded a year back, after the history's first month: it is marked where it starts.
+    let loan = model.first_recorded.iter().find(|s| s.name == "Car loan").ok_or("the loan's start")?;
+    assert_eq!(model.labels.get(loan.period), Some(&month_text(months_before(household.as_of, 12))));
+    let (window, _shell) = window_over(shell, View::NetWorth);
+    let said = summary(&window);
+    assert!(said.contains("Car loan first recorded"), "{said}");
+    assert!(
+        said.starts_with("Net worth by kind of wealth: recorded, then"),
+        "the heading says the history's money: {said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_highest_year_is_the_first_of_the_highest_and_events_are_marked_in_the_period_they_start() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (_model, mut output) = model_of(&mut shell)?;
+    let household = read_household(&shell).map_err(|e| e.to_string())?.household;
+    let scenario = output.scenario.id.clone();
+    let top = output.periods.iter().map(|p| p.net_worth).fold(f64::MIN, f64::max) + 1.0;
+    for k in [3, 6] {
+        output.periods[k].net_worth = top;
+    }
+    let start = |k: usize| month_of(&output.periods[k].start);
+    let within = Month { year: start(4).year, month: start(4).month % 12 + 1 };
+    let after = Month { year: start(output.periods.len() - 1).year + 2, month: 1 };
+    let events = [("Within".to_owned(), within), ("After".to_owned(), after)];
+    let model = NetWorthModel::of(&output, &household, &scenario, &events);
+    assert_eq!(model.highest, Some((output.periods[3].label.clone(), top)), "the first of two highest");
+    assert_eq!(model.events, vec![("Within".to_owned(), model.recorded + 4)], "in the period it starts in, none after");
+    Ok(())
+}
+
+#[test]
+fn in_the_what_if_mode_it_shows_the_what_if_result() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (before, _) = model_of(&mut shell)?;
+    shell.apply(Intent::SetWhatIf(true));
+    let mut accounts = screen(&shell);
+    add(&mut accounts, &mut shell, "What-if savings", 50_000.0)?;
+    let (after, _) = model_of(&mut shell)?;
+    let now = |m: &NetWorthModel| m.now.map(|(_, total)| total).unwrap_or_default();
+    assert!(now(&after) > now(&before), "the held account counts: {} against {}", now(&after), now(&before));
+    let first = |m: &NetWorthModel| m.series.iter().filter_map(|(_, v)| v.get(m.recorded)).sum::<f64>();
+    assert!(first(&after) > first(&before), "and the what-if projection: {} against {}", first(&after), first(&before));
     Ok(())
 }

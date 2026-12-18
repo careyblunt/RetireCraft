@@ -15,7 +15,7 @@ use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, reading_notices, series_chart_headed,
 };
 use super::needs;
-use super::net_worth::{NetWorthModel, debts_layer};
+use super::net_worth::{NetWorthModel, debts_layer, property_layer};
 use crate::flat;
 use crate::format::{basis, money, month_text};
 use crate::i18n::{tr, trf};
@@ -139,6 +139,16 @@ impl NetWorthScreen {
             }
             match built.and_then(|b| b.model.as_ref()) {
                 Some(model) => page(ui, model, buffers, &mut drawn),
+                // A result with no household read to draw it over: say so, rather than wait for ever (rule 15).
+                None if built.is_some_and(|b| b.title.is_some()) => {
+                    if events.error().is_none() {
+                        Notice::new(
+                            Tone::Bad,
+                            tr("The household could not be read, so its net worth can't be shown.").to_owned(),
+                        )
+                        .show(ui);
+                    }
+                }
                 None if built.is_some_and(|b| b.failure.is_none()) => {
                     Text::new(tr("Projecting the plan.")).show(ui);
                 }
@@ -276,10 +286,37 @@ fn show_figure(ui: &mut Ui, figure: &Figure) {
 
 /// The chart, the key figures over it, the fact under it and the ways to where each part is changed.
 fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut Drawn) {
-    let heading = trf("Net worth by kind of wealth, {basis}", &[("basis", basis(model.real))]);
+    // With a history, the heading says its money differs from the projection's (C6, #549 review).
+    let heading = if model.recorded > 0 {
+        trf("Net worth by kind of wealth: recorded, then {basis}", &[("basis", basis(model.real))])
+    } else {
+        trf("Net worth by kind of wealth, {basis}", &[("basis", basis(model.real))])
+    };
     let divider = (model.recorded > 0).then(|| Divider { at: model.recorded, label: tr("Today") });
+    // The plan's events, and each item first recorded after the history's first month, where it starts (#538): its
+    // layer rises there because it is first counted, not because anything grew.
+    let started: Vec<(String, usize)> =
+        model.first_recorded.iter().map(|s| (trf("{item} first recorded", &[("item", &s.name)]), s.period)).collect();
     let events: Vec<EventMark<'_>> =
-        model.events.iter().map(|(label, period)| EventMark { period: *period, label }).collect();
+        started.iter().chain(&model.events).map(|(label, period)| EventMark { period: *period, label }).collect();
+    let started_lines: Vec<String> = model
+        .first_recorded
+        .iter()
+        .map(|s| {
+            let month = model.labels.get(s.period).cloned().unwrap_or_default();
+            if s.opens {
+                trf(
+                    "{item} was first recorded in {month}: {group} starts there.",
+                    &[("item", &s.name), ("month", &month), ("group", &s.group)],
+                )
+            } else {
+                trf(
+                    "{item} was first recorded in {month}: {group} counts it from there, so the rise is not growth.",
+                    &[("item", &s.name), ("month", &month), ("group", &s.group)],
+                )
+            }
+        })
+        .collect();
     let stages: Vec<Stage<'_>> =
         model.stages.iter().map(|(label, first, last)| Stage { label, first: *first, last: *last }).collect();
     let ages: Vec<AxisRow<'_>> = model.ages.iter().map(|(label, values)| AxisRow { label, values }).collect();
@@ -313,17 +350,21 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
         });
     };
     let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Tall, head, |ui, _| {
-        let debts = model.series.iter().any(|(name, _)| name == debts_layer());
-        let key = if debts {
-            tr("Above zero: accounts by role, and property. Below zero: debts.")
-        } else {
-            tr("Above zero: accounts by role, and property. Nothing is owed.")
+        let has = |layer: &str| model.series.iter().any(|(name, _)| name == layer);
+        let key = match (has(property_layer()), has(debts_layer())) {
+            (true, true) => tr("Above zero: accounts by role, and property. Below zero: debts."),
+            (false, true) => tr("Above zero: accounts by role. Below zero: debts."),
+            (true, false) => tr("Above zero: accounts by role, and property. Nothing is owed."),
+            (false, false) => tr("Above zero: accounts by role. Nothing is owed."),
         };
         Text::new(key).shade(Shade::Muted).show(ui);
         if model.recorded > 0 {
             Text::new(tr("Before Today each amount is as recorded, in the money of its month."))
                 .shade(Shade::Muted)
                 .show(ui);
+        }
+        for line in &started_lines {
+            Text::new(line.clone()).shade(Shade::Muted).show(ui);
         }
         // One fact, and nothing more (#533 N7, R17).
         if let Some((year, highest)) = &model.highest {
@@ -336,12 +377,18 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
     });
     drawn.first = drawn.first.or(pick.first);
     // Where each part is changed (#533 N5).
-    Text::new(tr("Accounts are changed on Accounts, and property and debts on Home and debts.")).show(ui);
-    let accounts = flat::icon_button(tr("Go to Accounts"), flat::ROW_CLOSED)
-        .description(tr("Opens Accounts, where accounts and their balances are changed."))
+    // Named as the rail names the destination, with the tab each opens (#549 review).
+    Text::new(tr(
+        "Accounts are changed on Assets and debts, on its Accounts tab, and property and debts on its Home and debts tab.",
+    ))
+    .show(ui);
+    let accounts = flat::icon_button(tr("Go to Assets and debts: Accounts"), flat::ROW_CLOSED)
+        .description(tr("Opens the Accounts tab of Assets and debts, where accounts and their balances are changed."))
         .show(ui);
-    let home = flat::icon_button(tr("Go to Home and debts"), flat::ROW_CLOSED)
-        .description(tr("Opens Home and debts, where property, debts and their amounts are changed."))
+    let home = flat::icon_button(tr("Go to Assets and debts: Home and debts"), flat::ROW_CLOSED)
+        .description(tr(
+            "Opens the Home and debts tab of Assets and debts, where property, debts and their amounts are changed.",
+        ))
         .show(ui);
     drawn.first = drawn.first.or(Some(accounts.response.id));
     if accounts.clicks > 0 {
