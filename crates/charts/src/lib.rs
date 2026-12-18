@@ -38,7 +38,7 @@ pub use fan::{
     Band, BandSummary, BandValues, Fan, FanColours, FanReadout, FanSummary, FanTable, LINE_CONTRAST, TEXT_CONTRAST,
     backdrops, least_contrast,
 };
-pub use frame::PlotLayout;
+pub use frame::{LegendSwatch, PlotLayout, paint_swatch, swatch_size};
 pub use histogram::{Bin, Binned, Histogram, HistogramSummary, bin_values};
 pub use line::Line;
 pub use marks::{AxisRow, Divider, EventMark, MoreMarks, Overlay, Overline, Stage};

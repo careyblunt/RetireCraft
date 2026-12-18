@@ -8,6 +8,7 @@
 //! reaches by Tab, named by its label and period; choosing it puts the readout on its period and says so.
 
 use super::assumptions::listed;
+use super::chart_view::ChartControls;
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use craft::egui::accesskit::Role;
@@ -35,6 +36,9 @@ pub struct ChartParts<'a> {
     /// Where each period falls, such as months since the first, when the periods are not evenly spaced. Empty spaces
     /// them evenly.
     pub places: &'a [f64],
+    /// The row of controls over the picture (#536): a switch for each layer and the years shown. `None`, the default,
+    /// draws none, and the chart shows every layer over every period.
+    pub controls: Option<ChartControls<'a>>,
 }
 
 impl<'a> ChartParts<'a> {
@@ -45,7 +49,7 @@ impl<'a> ChartParts<'a> {
 
     /// Whether none of the parts is on.
     pub fn is_empty(&self) -> bool {
-        self.line.is_none() && self.overlay().is_empty() && self.places.is_empty()
+        self.line.is_none() && self.overlay().is_empty() && self.places.is_empty() && self.controls.is_none()
     }
 
     /// The line's values at each of `periods`, over a stack of `series`: for a line chart, which draws it as one more

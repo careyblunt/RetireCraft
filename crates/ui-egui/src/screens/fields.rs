@@ -7,6 +7,8 @@
 
 pub use super::chart_parts::ChartParts;
 use super::chart_parts::Overline;
+pub use super::chart_view::{ChartControls, ChartRange, ChartView};
+use super::chart_view::{Shown, controls_row};
 use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
 use super::data::{Boundary, CmpOp, Condition, EventEdge, FieldSet, FieldSpec, FieldType, FieldValue, PersonRow, Who};
 use super::event_fields::Anchors;
@@ -60,6 +62,8 @@ pub struct Buffers {
     points: BTreeMap<String, f64>,
     /// The charts shown as tables.
     tables: BTreeSet<String>,
+    /// What each chart's controls are set to, by the chart's key (#536): the view only.
+    views: BTreeMap<String, ChartView>,
     /// Why a field's last typed value was not taken, by the field's key, until it is typed in again.
     alerts: BTreeMap<String, String>,
     /// The view model's revision the buffers were filled under.
@@ -153,6 +157,21 @@ impl Buffers {
     /// as the year the Tax year inspector shows.
     pub fn set_point(&mut self, key: &str, index: usize) {
         self.points.insert(key.to_owned(), index as f64);
+    }
+
+    /// What the controls of the chart under `key` are set to (#536): every layer shown over the whole plan until they
+    /// are changed.
+    pub fn chart_view(&self, key: &str) -> ChartView {
+        self.views.get(key).cloned().unwrap_or_default()
+    }
+
+    /// Keeps what the controls of the chart under `key` are set to.
+    pub(super) fn set_chart_view(&mut self, key: &str, view: ChartView) {
+        if view == ChartView::default() {
+            self.views.remove(key);
+        } else {
+            self.views.insert(key.to_owned(), view);
+        }
     }
 
     /// What the field under `key` holds as typed: for a screen that shows the value in force again once an edit it
@@ -1213,6 +1232,10 @@ fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
         text.push(' ');
         text.push_str(&line);
     }
+    if chart.parts.controls.is_some() {
+        text.push(' ');
+        text.push_str(tr("Select a name to hide or show it."));
+    }
     Text::new(text).shade(Shade::Muted).show(ui);
 }
 
@@ -1226,42 +1249,65 @@ fn series_body(
     buffers: &mut Buffers,
     (reading, empty_line, aspect): (bool, bool, (u16, u16)),
 ) -> ChartPick {
-    let parts = chart.parts;
-    let stacked: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
+    // Nothing to draw: no series with a value, and no line of its own with one (a total of nothing is nothing).
+    let drawable = |values: &[f64]| values.iter().any(|v| v.is_finite());
+    let line_values = match chart.parts.line {
+        Some(Overline::Series(s)) => drawable(s.values),
+        _ => false,
+    };
+    if chart.labels.is_empty() || !(chart.series.iter().any(|(_, v)| drawable(v)) || line_values) {
+        if empty_line {
+            Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        }
+        return ChartPick::default();
+    }
+    // The controls first, after the heading and before the picture in the order of Tab (#536).
+    let (view, ranges) = match chart.parts.controls {
+        Some(controls) => (controls_row(ui, key, chart, controls, buffers), controls.ranges),
+        None => (ChartView::default(), &[][..]),
+    };
+    let shown = Shown::of(chart, &view, ranges);
+    let parts = shown.parts();
+    let labels = shown.labels;
+    let first = shown.first;
+    let stacked = shown.series();
     // A line chart draws the line the parts add as one more line.
     let extra = match chart.kind {
-        ChartKind::Lines => parts.line_values(&stacked, chart.labels.len()),
+        ChartKind::Lines => parts.line_values(&stacked, labels.len()),
         ChartKind::Stacked => None,
     };
     let mut series = stacked;
     if let Some((label, values)) = &extra {
         series.push(Series { label, values });
     }
-    if chart.labels.is_empty() || series.is_empty() {
-        if empty_line {
-            Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
-        }
-        return ChartPick::default();
-    }
+    let legend_hidden = shown.legend_hidden();
+    let own_legend = chart.parts.controls.is_some();
     let overlay = parts.overlay();
     let bars = || {
-        let bars = StackedBar::new(chart.labels, &series).overlay(overlay).places(parts.places);
+        let bars = StackedBar::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+        // With the controls on, their switches are the legend (epic #533 F1): the picture draws none.
+        let bars = if own_legend { bars.without_legend() } else { bars };
         match parts.line {
             Some(line) => bars.overline(line),
             None => bars,
         }
     };
-    let lines = || Line::new(chart.labels, &series).overlay(overlay).places(parts.places);
+    let lines = || {
+        let lines = Line::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+        if own_legend { lines.without_legend() } else { lines }
+    };
     let shares = chart.shares;
     let amount = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::NoMinor) };
     let summary = match chart.kind {
         ChartKind::Stacked => bars().summary(),
         ChartKind::Lines => lines().summary(),
     };
+    let some_hidden = !shown.hidden().is_empty();
     let mut parts_said: Vec<String> = summary
         .series
         .iter()
         .chain(summary.line.as_ref())
+        .filter(|s| !shown.is_hidden(s.label))
         .filter_map(|s| {
             let (first, last) = (s.stats.first?, s.stats.last?);
             Some(trf(
@@ -1273,8 +1319,12 @@ fn series_body(
     // A line over the bars that is their total says it under its own name, so "in all" is not said twice.
     let total_said = !matches!(parts.line, Some(Overline::Total(_)));
     if let Some(total) = summary.total.filter(|_| total_said).and_then(|t| Some((t.first?, t.last?))) {
-        parts_said
-            .push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
+        let (first, last) = (amount(total.0), amount(total.1));
+        parts_said.push(if some_hidden {
+            trf("in all shown from {first} to {last}", &[("first", &first), ("last", &last)])
+        } else {
+            trf("in all from {first} to {last}", &[("first", &first), ("last", &last)])
+        });
     }
     let points = trn(u64::try_from(summary.periods).unwrap_or(u64::MAX), "{n} point", "{n} points");
     let mut name = trf(
@@ -1287,14 +1337,20 @@ fn series_body(
             ("series", &parts_said.join("; ")),
         ],
     );
-    for said in parts.words(chart.labels) {
+    if some_hidden {
+        name.push(' ');
+        name.push_str(&trf("Hidden: {layers}.", &[("layers", &shown.hidden().join(", "))]));
+    }
+    for said in parts.words(labels) {
         name.push(' ');
         name.push_str(&said);
     }
-    let top = chart.labels.len().saturating_sub(1) as f64;
-    let selected = buffers.points.entry(key.to_owned()).or_insert(top);
-    *selected = selected.clamp(0.0, top);
-    let index = (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1));
+    let top = labels.len().saturating_sub(1) as f64;
+    // The point is kept in the chart's own count of periods, so `ChartPick` is too. Narrowing the range moves it into
+    // the range, and it stays there when the range widens again.
+    let kept = buffers.points.entry(key.to_owned()).or_insert((first as f64) + top);
+    let mut selected = (*kept - first as f64).clamp(0.0, top);
+    let index = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
     let axis = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::Compact) };
     let kind = chart.kind;
     // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
@@ -1310,7 +1366,7 @@ fn series_body(
     .extent(PictureSize::Fill)
     .show(ui);
     // Each mark is a target of its own, after the picture and before the slider in the order of Tab.
-    let marked = laid.borrow().as_ref().and_then(|layout| parts.targets(ui, key, layout, chart.labels));
+    let marked = laid.borrow().as_ref().and_then(|layout| parts.targets(ui, key, layout, labels));
     // The picture only senses hover, and the scroll it sits in takes the press, so the click is read from the pointer:
     // a primary click whose place is over the picture.
     let clicked = ui
@@ -1324,7 +1380,7 @@ fn series_body(
     let clicked = marked.or(clicked);
     let index = match clicked {
         Some(at) => {
-            *selected = at as f64;
+            selected = at as f64;
             at
         }
         None => index,
@@ -1337,17 +1393,26 @@ fn series_body(
         ChartKind::Lines => lines().readout(index),
     };
     let current = readout
-        .map(|r| {
+        .map(|mut r| {
             let mut values: Vec<String> = r
                 .values
                 .iter()
+                .filter(|v| !shown.is_hidden(v.label))
                 .map(|v| match v.value {
                     Some(value) => trf("{series} {amount}", &[("series", v.label), ("amount", &amount(value))]),
                     None => trf("{series} nothing recorded", &[("series", v.label)]),
                 })
                 .collect();
             if let Some(total) = r.total.filter(|_| total_said) {
-                values.push(trf("in all {amount}", &[("amount", &amount(total))]));
+                let total = amount(total);
+                values.push(if some_hidden {
+                    trf("in all shown {amount}", &[("amount", &total)])
+                } else {
+                    trf("in all {amount}", &[("amount", &total)])
+                });
+            }
+            if shown.line_hidden() {
+                r.line = None;
             }
             values.extend(parts.read(&r, &amount));
             trf("{period}: {values}", &[("period", r.period), ("values", &values.join(", "))])
@@ -1359,10 +1424,11 @@ fn series_body(
         pass::announce(ui.ctx(), || [said]);
     }
     Field::new(chart.point.to_owned()).show(ui, |ui, _| {
-        Slider::new(Bind::bound(&mut *selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        Slider::new(Bind::bound(&mut selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
-    let pick =
-        ChartPick { index: (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1)), clicked };
+    let local = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
+    *buffers.points.entry(key.to_owned()).or_default() = (first + local) as f64;
+    let pick = ChartPick { index: first + local, clicked: clicked.map(|at| first + at) };
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
     // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.
@@ -1380,20 +1446,20 @@ fn series_body(
         }
     }
     if as_table {
-        let line = parts.line.filter(|_| chart.kind == ChartKind::Stacked);
+        let line = parts.line.filter(|_| chart.kind == ChartKind::Stacked && !shown.line_hidden());
+        let columns: Vec<&Series<'_>> = series.iter().filter(|s| !shown.is_hidden(s.label)).collect();
         let mut headers = vec![tr("Period").to_owned()];
-        headers.extend(series.iter().map(|s| s.label.to_owned()));
+        headers.extend(columns.iter().map(|s| s.label.to_owned()));
         headers.extend(line.map(|l| l.label().to_owned()));
         headers.extend(parts.headers());
         let cell =
             |v: Option<f64>| v.filter(|v| v.is_finite()).map_or_else(|| tr("nothing recorded").to_owned(), amount);
-        let rows: Vec<Vec<String>> = chart
-            .labels
+        let rows: Vec<Vec<String>> = labels
             .iter()
             .enumerate()
             .map(|(i, label)| {
                 let mut row = vec![label.clone()];
-                row.extend(series.iter().map(|s| cell(s.values.get(i).copied())));
+                row.extend(columns.iter().map(|s| cell(s.values.get(i).copied())));
                 row.extend(line.map(|l| cell(l.at(&series, i))));
                 row.extend(parts.cells(i));
                 row

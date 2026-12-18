@@ -57,6 +57,7 @@ fn window_as(
                 stages: &stages,
                 ages: &rows,
                 places: &[],
+                controls: None,
             }
         } else {
             ChartParts::default()

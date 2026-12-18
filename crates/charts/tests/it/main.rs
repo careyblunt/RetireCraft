@@ -5,6 +5,8 @@ mod accent;
 #[cfg(test)]
 mod fan;
 #[cfg(test)]
+mod legend;
+#[cfg(test)]
 mod marks;
 #[cfg(test)]
 mod series_charts;

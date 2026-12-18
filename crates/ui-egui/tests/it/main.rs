@@ -5,6 +5,7 @@ mod accounts;
 mod balance_task;
 mod cash_flow;
 mod chart_parts;
+mod chart_view;
 mod choices;
 mod contributions_task;
 mod create;

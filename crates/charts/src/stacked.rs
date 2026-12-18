@@ -61,7 +61,25 @@ macro_rules! stacked_common {
         impl<'a> $name<'a> {
             #[doc = concat!("A ", $what, " over periods named `labels`, one series each of `series`, the first at the bottom.")]
             pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-                $name { labels, series, places: &[], overlay: Overlay::default(), over: None }
+                $name { labels, series, places: &[], overlay: Overlay::default(), over: None, hidden: &[], legend: true }
+            }
+
+            /// The same chart with the legend entries at `hidden` marked hidden: each index a series', or the series'
+            /// count for the line over the stacks. A hidden entry stays in the legend, its swatch emptied and crossed
+            /// and its name struck through, so it is told from a shown one by more than colour. The chart draws what
+            /// the series hold; a layer hidden by the app holds no values.
+            #[must_use]
+            pub fn hidden(mut self, hidden: &'a [usize]) -> Self {
+                self.hidden = hidden;
+                self
+            }
+
+            /// The same chart without its painted legend, and without the room it takes, for an app that shows the
+            /// legend itself, such as one switch a layer, each with its swatch ([`crate::paint_swatch`]).
+            #[must_use]
+            pub fn without_legend(mut self) -> Self {
+                self.legend = false;
+                self
             }
 
             /// The same chart with each period placed at its place in `places` rather than evenly, such as months since
@@ -117,8 +135,11 @@ macro_rules! stacked_common {
                 style: &ChartStyle,
                 value_label: &dyn Fn(f64) -> String,
             ) -> PlotLayout {
-                let names: Vec<&str> =
-                    self.series.iter().map(|s| s.label).chain(self.over.map(|o| o.label())).collect();
+                let names: Vec<&str> = if self.legend {
+                    self.series.iter().map(|s| s.label).chain(self.over.map(|o| o.label())).collect()
+                } else {
+                    Vec::new()
+                };
                 let room = self.overlay.room(painter, style);
                 let p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
                 let mut layout = PlotLayout {
@@ -194,7 +215,9 @@ macro_rules! stacked_common {
                     return None;
                 }
                 let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
-                paint_legend_with(painter, rect, style, &names, Swatch::Fill, self.over.map(|o| o.label()));
+                if self.legend {
+                    paint_legend_with(painter, rect, style, &names, Swatch::Fill, self.over.map(|o| o.label()), self.hidden);
+                }
                 paint_value_axis(painter, layout, style, value_label);
                 let places: Vec<(f32, &str)> =
                     self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
@@ -241,6 +264,8 @@ pub struct StackedArea<'a> {
     places: &'a [f64],
     overlay: Overlay<'a>,
     over: Option<Overline<'a>>,
+    hidden: &'a [usize],
+    legend: bool,
 }
 
 /// What a stacked bar draws: a column for each period, the series piled in it.
@@ -251,6 +276,8 @@ pub struct StackedBar<'a> {
     places: &'a [f64],
     overlay: Overlay<'a>,
     over: Option<Overline<'a>>,
+    hidden: &'a [usize],
+    legend: bool,
 }
 
 stacked_common!(StackedArea, "stacked area", false);

@@ -63,6 +63,7 @@ const NOT_TEXT: &[&str] = &[
     "chevron_right",
     "chevron_down",
     "grid",
+    "eye",
     // The id of the content buttons' custom button variant (#387).
     "retirecraft.content-button",
     // The command line and the environment.
