@@ -325,9 +325,27 @@ impl ChartStyle {
         all.get(i.checked_rem(all.len()).unwrap_or(0)).copied().unwrap_or(Pattern::Solid)
     }
 
-    /// The pattern series `i`'s fill and swatch carry: its own with [`ChartStyle::patterns`] on, else none (#556).
+    /// The pattern series `i`'s fill and swatch carry: its own with [`ChartStyle::patterns`] on. Off (#556), none for a
+    /// series with a colour of its own; a series past the last colour, whose colour repeats an earlier series', keeps a
+    /// pattern with lines, one for each time the colours have come round, so no two series look the same (#201).
     pub fn fill_pattern(&self, i: usize) -> Pattern {
-        if self.patterns { self.pattern(i) } else { Pattern::Solid }
+        if self.patterns {
+            return self.pattern(i);
+        }
+        let colours = self.fills.len();
+        let round = i.checked_div(colours).unwrap_or(0);
+        if round == 0 {
+            return Pattern::Solid;
+        }
+        // Every pattern but the plain one, which the first series of each colour has.
+        let lined = Pattern::ALL.len() - 1;
+        Pattern::ALL.get(1 + (round - 1) % lined).copied().unwrap_or(Pattern::Diagonal)
+    }
+
+    /// Whether a chart of `series` series has some that share a colour with an earlier one, which are told apart by a
+    /// pattern even with [`ChartStyle::patterns`] off ([`ChartStyle::fill_pattern`]).
+    pub fn colours_repeat(&self, series: usize) -> bool {
+        series > self.fills.len()
     }
 
     /// How line series `i` is dashed. With [`ChartStyle::marker_of`], the first eight series each get a pair no other

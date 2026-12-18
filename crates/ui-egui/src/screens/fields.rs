@@ -1234,11 +1234,16 @@ const TALL_ASPECT: (u16, u16) = (5, 2);
 /// are on show.
 fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
     // The bars' fills carry a pattern only with "Patterns on charts" on (#556); the lines keep theirs either way.
+    // Off, a series whose colour repeats an earlier one's still has a pattern (#201).
     let patterns = crate::chart::patterns(ui);
+    let repeats = ChartStyle::from_tokens(&Env::of(ui).tokens).colours_repeat(chart.series.len());
     let text = match chart.kind {
         ChartKind::Stacked if patterns => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
         }
+        ChartKind::Stacked if repeats => tr(
+            "Each bar piles the series named in the legend; each series has its own colour, and series that share a colour are hatched.",
+        ),
         ChartKind::Stacked => tr("Each bar piles the series named in the legend; each series has its own colour."),
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
     };

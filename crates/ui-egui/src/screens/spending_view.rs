@@ -643,7 +643,7 @@ impl SpendingScreen {
                         )
                     } else if layered.over() {
                         trf(
-                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour.",
+                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers; those that share a colour are hatched.",
                             &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
                         )
                     } else {

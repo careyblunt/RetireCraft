@@ -494,31 +494,44 @@ fn each_switch_and_the_key_line_say_a_name_can_be_selected_only_when_the_control
 #[test]
 fn the_key_line_names_the_fill_patterns_only_while_they_are_drawn() {
     let draw = |patterns: Option<bool>| {
-        let (labels, series) = (labels(), series());
-        let mut window = Fixture::new(move |ui| {
-            let chart = SeriesChart {
-                heading: HEADING,
-                labels: &labels,
-                series: &series,
-                kind: ChartKind::Stacked,
-                currency: "GBP",
-                shares: false,
-                point: "Year shown",
-                parts: ChartParts::default(),
-            };
-            series_chart(ui, "test.key", &chart, &mut Buffers::default());
-        });
-        if let Some(on) = patterns {
-            window.root_value(ChartPatterns(on));
-        }
-        window.window(vec2(1280.0, 1400.0)).idle(4);
-        let texts = window.texts();
-        (
-            texts.iter().any(|t| t.text.contains("its own fill pattern")),
-            texts.iter().any(|t| t.text.contains("its own colour")),
-        )
+        key_line_says(patterns, series())
+            .map(|said| (said.contains("its own fill pattern"), said.contains("its own colour")))
     };
-    assert_eq!(draw(Some(true)), (true, false), "on, the key line names the patterns");
-    assert_eq!(draw(Some(false)), (false, true), "off, it names the colours");
-    assert_eq!(draw(None), (false, true), "and off is where nothing sets it");
+    assert_eq!(draw(Some(true)), Some((true, false)), "on, the key line names the patterns");
+    assert_eq!(draw(Some(false)), Some((false, true)), "off, it names the colours");
+    assert_eq!(draw(None), Some((false, true)), "and off is where nothing sets it");
+}
+
+/// With patterns off, a chart of more layers than colours hatches those whose colour repeats (#201), and its key line
+/// says so.
+#[test]
+fn the_key_line_says_layers_that_share_a_colour_are_hatched_when_patterns_are_off() {
+    let many: Vec<(String, Vec<f64>)> = (0..12).map(|i| (format!("Layer {i}"), vec![10.0; 6])).collect();
+    let said = key_line_says(Some(false), many).unwrap_or_default();
+    assert!(said.contains("share a colour are hatched"), "{said}");
+    let said = key_line_says(Some(false), series()).unwrap_or_default();
+    assert!(!said.contains("hatched"), "a chart whose layers each have a colour says nothing of it: {said}");
+}
+
+/// The key line of a stacked chart of `series`, drawn with patterns as `patterns` sets them.
+fn key_line_says(patterns: Option<bool>, series: Vec<(String, Vec<f64>)>) -> Option<String> {
+    let labels = labels();
+    let mut window = Fixture::new(move |ui| {
+        let chart = SeriesChart {
+            heading: HEADING,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Stacked,
+            currency: "GBP",
+            shares: false,
+            point: "Year shown",
+            parts: ChartParts::default(),
+        };
+        series_chart(ui, "test.key", &chart, &mut Buffers::default());
+    });
+    if let Some(on) = patterns {
+        window.root_value(ChartPatterns(on));
+    }
+    window.window(vec2(1280.0, 1400.0)).idle(4);
+    window.texts().iter().map(|t| t.text.clone()).find(|t| t.starts_with("Each bar piles"))
 }

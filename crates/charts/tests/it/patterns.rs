@@ -141,3 +141,26 @@ fn a_stage_strip_is_hatched_with_patterns_on_and_a_plain_fill_with_them_off() {
     assert_eq!(hatching(&plain, off.rule, &off), 0, "off, the strip has no pattern lines");
     assert!(plain_fill(&plain, &off), "but a plain fill");
 }
+
+#[test]
+fn with_patterns_off_a_series_whose_colour_repeats_keeps_a_pattern_so_no_two_look_the_same() {
+    let off = ChartStyle::from_tokens(&tokens(Mode::Light)).with_patterns(false);
+    let colours = off.fills.len();
+    let n = colours * 2 + 3;
+    assert!(off.colours_repeat(n) && !off.colours_repeat(colours), "past the last colour, colours repeat");
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let (a, b) = ((off.fill(i), off.fill_pattern(i)), (off.fill(j), off.fill_pattern(j)));
+            assert_ne!(a, b, "series {i} and {j} differ in colour or pattern (#201)");
+        }
+    }
+    // Painted: the first series past the last colour is hatched in the colour it shares with series 0, which has none.
+    let labels: Vec<String> = LABELS.iter().map(|l| (*l).to_owned()).collect();
+    let values: Vec<Vec<f64>> = (0..=colours).map(|_| FIRST.to_vec()).collect();
+    let names: Vec<String> = (0..=colours).map(|i| format!("s{i}")).collect();
+    let series: Vec<Series<'_>> = names.iter().zip(&values).map(|(label, values)| Series { label, values }).collect();
+    let shapes = painted(|p| {
+        StackedBar::new(&labels, &series).paint(p, rect(), &off, &fmt, None);
+    });
+    assert!(hatching(&shapes, off.edge(colours), &off) > 0, "the repeated colour's layer is hatched");
+}

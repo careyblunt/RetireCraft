@@ -233,11 +233,13 @@ impl SettingsScreen {
         let help = tr(
             "Adds a hatched pattern to each part of a chart, so the parts can be told apart without relying on colour.",
         );
-        let out = Checkbox::new(Bind::bound(&mut patterns)).label(tr("Patterns on charts")).description(help).show(ui);
-        if let Some(on) = out.events.committed().copied() {
+        // The label names the box from the label column and the help sits under it, as on the other fields.
+        let out = Field::new(tr("Patterns on charts"))
+            .help(Help::Text(help.into()))
+            .show(ui, |ui, _| Checkbox::new(Bind::bound(&mut patterns)).show(ui));
+        if let Some(on) = out.inner.and_then(|o| o.events.committed().copied()) {
             intents.push(SettingsIntent::SetPatterns(on));
         }
-        Text::new(help).shade(Shade::Muted).show(ui);
         if let Some(used) = self.model.run().patterns {
             let note = if used {
                 tr("This window started with patterns on charts, from its launch settings.")
