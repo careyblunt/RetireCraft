@@ -734,9 +734,9 @@ pub(super) fn named(options: &[(String, String)], id: &str) -> String {
     options.iter().find(|(o, _)| o == id).map_or_else(|| id.to_owned(), |(_, name)| name.clone())
 }
 
-/// An effect in words.
+/// An effect in words, its amounts in whole units of the currency (the lead, 2026-12-18).
 pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> String {
-    let amount = |v: f64| money(currency, v, Style::Full);
+    let amount = |v: f64| money(currency, v, Style::NoMinor);
     let account = |id: &str| {
         anchors.accounts.iter().find(|(a, _, _)| a == id).map_or_else(|| id.to_owned(), |(_, name, _)| name.clone())
     };
@@ -780,25 +780,45 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
             "Multiplies the contributions to {account} by {factor}",
             &[("account", &account(to)), ("factor", &rate_trimmed(*factor, 2))],
         ),
-        EffectData::Overpay { liability, amount: OverpaymentData::Fixed(value), .. } => {
-            trf("Pays {amount} off {debt}", &[("amount", &amount(*value)), ("debt", &debt(liability))])
-        }
+        EffectData::Overpay { liability, amount: OverpaymentData::Fixed(value), .. } => trf(
+            "Pays {amount} off {debt}, {basis}",
+            &[("amount", &amount(*value)), ("debt", &debt(liability)), ("basis", tr("in the money of its date"))],
+        ),
         EffectData::Overpay { liability, amount: OverpaymentData::ClearInFull, .. } => {
             trf("Clears {debt} in full", &[("debt", &debt(liability))])
         }
-        EffectData::SellProperty { property, share, .. } => trf(
-            "Sells {share} of the property {property}",
-            &[("share", &rate_trimmed(*share, 2)), ("property", &named(&anchors.properties, property))],
-        ),
-        EffectData::BuyProperty { property, price, loan, .. } => {
+        // The costs are said when there are any (#541): what the sale brings in is the projection's, not the event's.
+        // A price, its costs, a loan, selling costs and a fixed repayment are in the money of the event's date: the core
+        // raises only a payment in today's money with prices, so each says so, as a payment does.
+        EffectData::SellProperty { property, share, costs, .. } => {
+            let sold = trf(
+                "Sells {share} of the property {property}",
+                &[("share", &rate_trimmed(*share, 2)), ("property", &named(&anchors.properties, property))],
+            );
+            if *costs > 0.0 {
+                trf(
+                    "{sold}, with selling costs of {costs}, {basis}",
+                    &[("sold", &sold), ("costs", &amount(*costs)), ("basis", tr("in the money of its date"))],
+                )
+            } else {
+                sold
+            }
+        }
+        EffectData::BuyProperty { property, price, costs, loan, .. } => {
             let bought =
                 trf("Buys {property} for {price}", &[("property", &property.name), ("price", &amount(*price))]);
-            match loan {
+            let bought = if *costs > 0.0 {
+                trf("{bought} plus {costs} in buying costs", &[("bought", &bought), ("costs", &amount(*costs))])
+            } else {
+                bought
+            };
+            let bought = match loan {
                 Some(loan) => {
                     trf("{bought}, with a loan of {loan}", &[("bought", &bought), ("loan", &amount(loan.amount))])
                 }
                 None => bought,
-            }
+            };
+            trf("{bought}, {basis}", &[("bought", &bought), ("basis", tr("in the money of its date"))])
         }
     }
 }

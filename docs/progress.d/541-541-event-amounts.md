@@ -1,0 +1,1 @@
+- Events: the hub's table says each event's buying and selling costs beside its other amounts, and Net worth offers "Open {event} on Events" for the events of the period its readout is on, opening that event's own task as the Timeline's Open does (#541).

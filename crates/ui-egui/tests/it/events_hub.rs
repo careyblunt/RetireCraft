@@ -13,6 +13,7 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::events::{ADD_EVENT, DETACH_EVENT, SET_EVENT_OVERRIDE};
+use retirecraft_ui::format::money_typed;
 use retirecraft_ui::screens::events::NewEffect;
 use retirecraft_ui::screens::events_view::TABLE_ROWS;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -374,5 +375,75 @@ fn the_count_line_warns_of_an_event_with_no_date_and_only_informs_of_one_switche
     assert!(table.count_line().is_some() && table.count_warns(), "no date within the plan: warns");
     let (_dir, mut shell) = varied()?;
     assert!(model_of(&mut shell).events_table().count_warns(), "both: warns");
+    Ok(())
+}
+
+/// The amounts `text` holds, each word read back as the region writes money in `currency`.
+fn amounts_in(text: &str, currency: &str) -> Vec<f64> {
+    text.split_whitespace()
+        .map(|word| word.trim_end_matches([',', ';', '.']))
+        .filter(|word| word.chars().any(|c| c.is_ascii_digit()) && !word.ends_with('%'))
+        .filter_map(|word| money_typed(currency, word))
+        .collect()
+}
+
+/// #541: what each event does says each amount it has, in the plan's money; one with none keeps its words.
+#[test]
+fn what_each_event_does_says_its_amounts_and_one_with_none_keeps_its_words() -> Got<()> {
+    let mut events = with_property_events();
+    let part = json!([{ "Overpay": { "liability": "flat-loan", "amount": { "Fixed": 10_000.0 }, "from": null } }]);
+    events.push(event_of("part", "Pay some of the flat loan", part));
+    // A purchase and a sale with no costs: no costs are said.
+    let bare = json!([{ "BuyProperty": {
+        "property": { "id": "plot", "name": "Plot", "usage": "Other", "owners": [["ellis", 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 80_000.0, "costs": 0.0, "from": null, "loan": null,
+    } }]);
+    events.push(event_of("plot", "Buy a plot", bare));
+    let sale =
+        json!([{ "SellProperty": { "property": "home", "share": 0.25, "costs": 0.0, "proceeds_to": "ellis-cash" } }]);
+    events.push(event_of("quarter", "Sell a quarter", sale));
+    let (_dir, mut shell) = shell_with(&events)?;
+    let model = model_of(&mut shell);
+    let currency = model.currency().to_owned();
+    let table = model.events_table();
+    let does =
+        |name: &str| table.rows.iter().find(|r| r.first().is_some_and(|n| n == name)).and_then(|r| r.get(3)).cloned();
+    let expected: [(&str, &[f64]); 11] = [
+        ("Wedding", &[20_000.0]),
+        ("Legacy", &[50_000.0]),
+        ("School fees", &[9_000.0]),
+        ("Part-time work", &[12_000.0]),
+        ("Move house", &[1_000.0, 5_000.0]),
+        // The price, the buying costs and the loan.
+        ("Buy a flat", &[200_000.0, 5_000.0, 100_000.0]),
+        // The selling costs: what the sale brings in is the projection's.
+        ("Sell the home", &[1_000.0]),
+        ("Pay some of the flat loan", &[10_000.0]),
+        ("Clear the flat loan", &[]),
+        ("Buy a plot", &[80_000.0]),
+        ("Sell a quarter", &[]),
+    ];
+    for (name, amounts) in expected {
+        let words = does(name).ok_or(format!("{name} is in the table: {:?}", table.rows))?;
+        let found = amounts_in(&words, &currency);
+        for amount in amounts {
+            assert!(found.iter().any(|f| (f - amount).abs() < 0.005), "{name} says {amount}: {words}");
+        }
+        assert_eq!(found.len(), amounts.len(), "{name} says no other amount: {words}");
+    }
+    // No costs clause where the costs are nothing.
+    for name in ["Buy a plot", "Sell a quarter"] {
+        let words = does(name).ok_or(format!("{name} is in the table"))?;
+        assert!(!words.contains("costs"), "{name} says no costs: {words}");
+    }
+    // A price, costs, a loan and a repayment of a fixed amount are in the money of the event's date, and say so.
+    for name in ["Buy a flat", "Sell the home", "Pay some of the flat loan", "Buy a plot"] {
+        let words = does(name).ok_or(format!("{name} is in the table"))?;
+        assert!(words.contains("in the money of its date"), "{name} says its money: {words}");
+    }
+    let nothing = does("Grandchild born").ok_or("the event that does nothing")?;
+    assert!(amounts_in(&nothing, &currency).is_empty(), "{nothing}");
+    assert!(nothing.starts_with("Nothing"), "it keeps its words: {nothing}");
     Ok(())
 }
