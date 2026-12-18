@@ -32,6 +32,7 @@ mod pension_incomes;
 mod packs;
 mod projection;
 mod property_task;
+mod recorded;
 mod rule_hub;
 mod rule_task;
 mod scenarios;

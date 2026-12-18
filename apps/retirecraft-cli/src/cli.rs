@@ -27,10 +27,15 @@ pub struct Cli {
 pub enum Command {
     /// Project one scenario of a household: a table of each tax year, or JSON with `--json`.
     ///
+    /// The table sums net worth's accounts, property and debts, each kind in its own column; `--json` gives each one.
+    /// Debts are written as positive balances and taken away: Net worth = Accounts + Property - Debts. Each amount is
+    /// rounded to whole units on its own, so a row can differ from that by a unit or two.
+    ///
     /// Monte Carlo runs 1,000 simulated paths from a fixed seed unless asked otherwise; the table is the deterministic path.
     /// Results are projections of your own assumptions, not advice.
     Project(ProjectArgs),
-    /// Explain one tax year of a scenario: income and spending by stream, tax lines, withdrawals and warnings.
+    /// Explain one tax year of a scenario: income and spending by stream, tax lines, withdrawals, net worth by account,
+    /// property and debt, and warnings.
     ///
     /// Results are projections of your own assumptions, not advice.
     ExplainYear {

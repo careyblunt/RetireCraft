@@ -413,9 +413,11 @@ fn values_chart(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task
     let Some(property) = model.task_property() else { return };
     // Named as the first question names it, "(2)" and so on telling two of one name apart.
     let name = model.property_item_name(&property.id);
-    let values =
-        Recorded::of(vec![(name.clone(), vec![property.observations.iter().map(|o| (o.as_of, o.value)).collect()])]);
+    let observed = property.observations.iter().map(|o| (o.as_of, o.value)).collect();
+    let values = Recorded::of(vec![(name.clone(), vec![(name.clone(), observed)])]);
     let labels = values.labels();
+    // Spaced by date (#538): two records two years apart lie further apart than two a month apart.
+    let places = values.places();
     let heading = trf("Recorded values of {property}, in the money of each month", &[("property", &name)]);
     let chart = SeriesChart {
         heading: &heading,
@@ -425,7 +427,7 @@ fn values_chart(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task
         currency: model.currency(),
         shares: false,
         point: tr("Month shown"),
-        parts: ChartParts::default(),
+        parts: ChartParts { places: &places, ..ChartParts::default() },
     };
     // Under the task's heading, at the level of its fields' group (#489 review).
     series_chart_at(ui, &field_key(&task_prefix(task), 30), &chart, buffers, outline::SUBSECTION_LEVEL);
