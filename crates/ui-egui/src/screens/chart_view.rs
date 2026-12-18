@@ -450,7 +450,7 @@ pub fn retirement_ranges(people: &[(String, Option<Month>)], starts: &[&str]) ->
         if last + 1 >= starts.len() {
             continue;
         }
-        ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", &person)]), first: 0, last });
+        ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", person)]), first: 0, last });
     }
     const NEXT: usize = 10;
     if starts.len() > NEXT {

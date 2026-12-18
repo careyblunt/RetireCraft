@@ -278,7 +278,9 @@ fn uk_from(as_of: Month) -> Got<(tempfile::TempDir, ShellModel)> {
     let dir = tempfile::tempdir()?;
     let found = sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the sample is built in")?;
     let mut household = serde_json::to_value(found.household()?)?;
-    household["as_of"] = json!(as_of);
+    if let Some(slot) = household.get_mut("as_of") {
+        *slot = json!(as_of);
+    }
     Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
     let root = dir.path().to_path_buf();
     let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
