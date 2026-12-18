@@ -265,7 +265,12 @@ fn layer_switch(
     // Only in the real run: a widget made in a measuring run would be made twice in one pass.
     let real = pass::real(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let response = real.then(|| ui.interact(rect, ui.scope_id().with((id.0, '%', id.1)), Sense::click()));
+    // How to use it, under the pointer and, as egui gives a tooltip, as its accessible description: nothing else on
+    // the chart says so (#545 review).
+    let how = tr("Select a name to hide or show it.");
+    let response = real.then(|| {
+        ui.interact(rect, ui.scope_id().with((id.0, '%', id.1)), Sense::click()).on_hover_text(how.to_owned())
+    });
     if let Some(response) = &response {
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
         if response.hovered() {

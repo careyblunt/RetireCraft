@@ -123,6 +123,16 @@ fn switch(window: &mut Fixture, name: &str) -> Vec<String> {
     })
 }
 
+/// Whether the switch named `name` says it is on, by its toggled state.
+fn switch_on(window: &Fixture, name: &str) -> Option<bool> {
+    let tree = window.tree();
+    let key = tree.with_role(Role::Node(AccessRole::Button)).into_iter().find(|k| tree.name_of(*k) == Some(name))?;
+    match tree.toggled_of(key)? {
+        craft::behavior::Mixed::Same(on) => Some(on),
+        craft::behavior::Mixed::Mixed => None,
+    }
+}
+
 #[test]
 fn hiding_a_layer_leaves_it_out_of_the_summary_the_readout_and_the_table_until_show_all() {
     let mut window = window();
@@ -131,9 +141,12 @@ fn hiding_a_layer_leaves_it_out_of_the_summary_the_readout_and_the_table_until_s
     assert!(headers(&window).iter().any(|h| h == "Property"), "{:?}", headers(&window));
     assert!(readout(&window).contains("Property"), "{}", readout(&window));
 
+    assert_eq!(switch_on(&window, "Property"), Some(true), "a shown layer's switch says it is on");
     let said = switch(&mut window, "Property");
     assert_eq!(said.iter().filter(|s| *s == "Property hidden").count(), 1, "said once: {said:?}");
     assert!(focused_name(&window).starts_with("Property"), "the switch keeps the focus");
+    assert_eq!(switch_on(&window, "Property"), Some(false), "and off once hidden");
+    assert_eq!(switch_on(&window, "Savings"), Some(true), "the others stay on");
     let after = summary(&window);
     assert!(!after.contains("Property from"), "{after}");
     assert!(after.contains("Hidden: Property"), "the summary names the hidden layer: {after}");
@@ -432,4 +445,43 @@ fn with_its_controls_on_the_chart_paints_no_legend_of_its_own_beside_the_switche
     };
     assert!(draw(false) >= 1, "without controls, the chart's legend names the layer");
     assert_eq!(draw(true), 1, "with them, only its switch does");
+}
+
+/// What the switches' use is called: on each switch, and in the line on reading the chart.
+const HOW: &str = "Select a name to hide or show it.";
+
+#[test]
+fn each_switch_and_the_key_line_say_a_name_can_be_selected_only_when_the_controls_are_on() {
+    let window = window();
+    let tree = window.tree();
+    let described: Vec<Option<&str>> = ["Savings", "Property", "Mortgage", "Net worth"]
+        .iter()
+        .map(|name| {
+            let key =
+                tree.with_role(Role::Node(AccessRole::Button)).into_iter().find(|k| tree.name_of(*k) == Some(name));
+            key.and_then(|k| tree.description_of(k))
+        })
+        .collect();
+    assert!(described.iter().all(|d| *d == Some(HOW)), "each switch says how to use it: {described:?}");
+    let says = |window: &Fixture| window.texts().iter().any(|t| t.text.contains(HOW));
+    assert!(says(&window), "the key line says it with the controls on");
+
+    let (labels, series) = (labels(), series());
+    let buffers = Rc::new(RefCell::new(Buffers::default()));
+    let mut plain = Fixture::new(move |ui| {
+        let chart = SeriesChart {
+            heading: HEADING,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Stacked,
+            currency: "GBP",
+            shares: false,
+            point: "Year shown",
+            parts: ChartParts { line: Some(Overline::Total("Net worth")), ..ChartParts::default() },
+        };
+        series_chart(ui, "test.plain", &chart, &mut buffers.borrow_mut());
+    });
+    plain.window(vec2(1280.0, 1400.0)).idle(4);
+    assert!(plain.texts().iter().any(|t| t.text.contains("fill pattern")), "the key line is drawn");
+    assert!(!says(&plain), "but says nothing of selecting with no controls");
 }
