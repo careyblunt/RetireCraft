@@ -22,6 +22,7 @@ mod home_debts;
 mod household;
 mod hub;
 mod income;
+mod income_by_year;
 mod manage;
 mod outline;
 mod override_task;

@@ -372,6 +372,9 @@ const NOT_TEXT: &[&str] = &[
     "assumption_not_entered",
     // The prefix of the id the core gives a survivor's continuation of a stream (#508).
     "survivor-",
+    // The suffixes of the ids the core gives an annuity's guaranteed period and its survivor's share (#539).
+    ".guarantee",
+    ".survivor",
 ];
 
 /// A string literal and where it stands.
