@@ -95,7 +95,26 @@ fn household() -> Household {
             },
         ],
     );
-    h.events = vec![clear, downsize];
+    // A purchase after the plan's end: the plan names it, and no period holds it.
+    let late = event(
+        "late",
+        2150,
+        vec![Effect::BuyProperty {
+            property: PlannedProperty {
+                id: "castle".to_owned(),
+                name: "Castle".to_owned(),
+                usage: PropertyUse::Other,
+                owners: vec![("alex".to_owned(), 1.0)],
+                growth: GrowthRule::None,
+                pack: PackData::default(),
+            },
+            price: 1_000.0,
+            costs: 0.0,
+            from: Some("savings".to_owned()),
+            loan: None,
+        }],
+    );
+    h.events = vec![clear, downsize, late];
     h
 }
 
@@ -208,6 +227,9 @@ fn a_cleared_debt_and_a_sold_home_go_to_nothing_and_a_purchase_and_its_loan_arri
     assert!(names(&out.properties).contains(&("flat".to_owned(), "Flat".to_owned())));
     assert!(names(&out.debts).contains(&("flat-loan".to_owned(), "Flat loan".to_owned())));
     assert!(names(&out.debts).contains(&("mortgage".to_owned(), "Mortgage".to_owned())));
+    // A property the plan names that no period holds is not listed.
+    assert!(out.periods.iter().all(|p| amount(&p.properties, "castle").is_none()));
+    assert!(!out.properties.iter().any(|n| n.id == "castle"), "{:?}", out.properties);
     for p in &out.periods {
         for (parts, list) in [(&p.accounts, &out.accounts), (&p.properties, &out.properties), (&p.debts, &out.debts)] {
             assert!(parts.iter().all(|part| list.iter().filter(|n| n.id == part.id).count() == 1), "{}", p.label);
