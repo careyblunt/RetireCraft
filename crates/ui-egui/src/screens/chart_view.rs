@@ -72,7 +72,7 @@ pub struct Lead<'a>(pub &'a dyn Fn(&mut Ui));
 
 impl std::fmt::Debug for Lead<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Lead")
+        f.write_str(std::any::type_name::<Self>())
     }
 }
 
