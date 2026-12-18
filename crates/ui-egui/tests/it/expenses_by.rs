@@ -5,14 +5,17 @@
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window_over};
 use crate::expenses_hub::spending_flow;
 use crate::expenses_hub::{CHART, add_event, agree, by_year, hub, line, names_of, one_time_cost, settled, shown};
+use crate::home_debts::{loan, years_on};
 use crate::spending::{TILE, add_discretionary, charted, polled_until, quick_shell, screen};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::households;
+use retirecraft_ui::screens::expenses_hub::Grouping;
 use retirecraft_ui::screens::expenses_hub::{ExpenseLayer, LayerKind, MOST_LAYERS, grouped};
-use retirecraft_ui::shell::{Intent, Shell, View};
+use retirecraft_ui::screens::spending::SpendingIntent;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -332,5 +335,178 @@ fn with_many_expenses_the_tile_is_in_view_at_1920_by_1080_in_both_groupings() ->
         let (_, tile) = tiles.iter().find(|(n, _)| n == TILE).ok_or("the tile")?;
         assert!(tile.bottom() <= region.bottom(), "in view grouped {steps}: {tile:?} {region:?}");
     }
+    Ok(())
+}
+
+/// Adds the discretionary expense `id`, named `name`, of `amount` a year, from the start of the tax year `from` (the
+/// plan's start when `None`) to the plan's end.
+fn add_expense(shell: &mut ShellModel, (id, name): (&str, &str), amount: f64, from: Option<i32>) -> Got<()> {
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    let start = match from {
+        Some(year) => json!({ "Date": { "year": year, "month": 4 } }),
+        None => json!("PlanStart"),
+    };
+    let stream = json!({
+        "id": id, "name": name, "owner": null, "direction": "Expense", "annual_amount": amount,
+        "start": start, "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+        "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Discretionary",
+    });
+    shell.command(
+        retirecraft_ops::scenarios::ADD_STREAM,
+        json!({ "household": UK, "scenario": scenario, "stream": stream }),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn the_layers_are_piled_expenses_in_the_plan_s_order_then_events_debts_and_one_time_costs() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    // "Later" is the plan's second expense but first spends some years in, after "Now" and the event have.
+    let later = years_on(&mut shell, 5)?.year;
+    add_expense(&mut shell, ("later", "Later"), 1_000.0, Some(later))?;
+    add_expense(&mut shell, ("now", "Now"), 1_000.0, None)?;
+    let effects = json!([one_time_cost(2_000.0), spending_flow(1_000.0, "Discretionary")]);
+    add_event(&mut shell, "trip", "Trip", effects)?;
+    let ends = years_on(&mut shell, 10)?;
+    loan(&mut shell, "car", "Car loan", ends)?;
+    let (yearly, _, model) = by_year(&mut shell)?;
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    let expenses: Vec<String> = model.expenses().iter().map(|s| s.name.clone()).collect();
+    let charted: Vec<&str> =
+        yearly.by_expense.iter().filter(|l| l.kind == LayerKind::Expense).map(|l| l.name.as_str()).collect();
+    assert_eq!(charted, expenses, "the expenses in the plan's order: {names:?}");
+    let kinds: Vec<LayerKind> = yearly.by_expense.iter().map(|l| l.kind).collect();
+    assert!(kinds.windows(2).all(|k| k[0] <= k[1]), "expenses, events, debts, then one-time costs: {names:?}");
+    for kind in [LayerKind::Event, LayerKind::Debt, LayerKind::Cost] {
+        assert!(kinds.contains(&kind), "a layer of {kind:?}: {names:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expense_and_an_event_of_one_name_are_told_apart_by_kind() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Holiday", 2_000.0);
+    add_event(&mut shell, "holiday-event", "Holiday", json!([spending_flow(1_000.0, "Essential")]))?;
+    let (yearly, _, _) = by_year(&mut shell)?;
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"Holiday"), "the expense keeps the hub's name: {names:?}");
+    assert!(names.contains(&"Holiday (event's spending)"), "the event says its kind: {names:?}");
+    // An expense whose own name is the event's told apart: no two layers, and so no two switches, share a name.
+    add_discretionary(&mut model, &mut shell, "Holiday (event's spending)", 500.0);
+    let (yearly, _, _) = by_year(&mut shell)?;
+    let mut names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"Holiday"), "the expense still keeps its name: {names:?}");
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count, "each name once: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn an_event_s_layer_is_named_as_the_events_task_names_it_among_all_the_plan_s_events() -> Got<()> {
+    // Two events named "Trip": the first spends only once, the second has a flow. The Events task calls the second
+    // "Trip (2)", and so does its layer, though it is the only event's spending drawn.
+    let (_dir, mut shell) = uk_shell()?;
+    add_event(&mut shell, "trip-a", "Trip", json!([one_time_cost(500.0)]))?;
+    add_event(&mut shell, "trip-b", "Trip", json!([spending_flow(1_000.0, "Discretionary")]))?;
+    let (yearly, _, _) = by_year(&mut shell)?;
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"Trip (2)"), "the second event's spending: {names:?}");
+    assert!(names.contains(&"Trip (1) (one-time costs)"), "the first event's cost: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn two_debts_of_one_name_are_told_apart_in_both_groupings() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let ends = years_on(&mut shell, 10)?;
+    loan(&mut shell, "car-a", "Car loan", ends)?;
+    loan(&mut shell, "car-b", "Car loan", ends)?;
+    let (yearly, _, _) = by_year(&mut shell)?;
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    for name in ["Car loan (1) (debt payments)", "Car loan (2) (debt payments)"] {
+        assert!(names.contains(&name), "by expense: {names:?}");
+        assert!(yearly.left_out.iter().any(|n| n == name), "named off the other: {:?}", yearly.left_out);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unsorted_layer_is_named_by_its_expense_told_apart() -> Got<()> {
+    // Two expenses named "Sabbatical": the first has the id `sabbatical`, which the event's one-time cost has too.
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Sabbatical", 2_000.0);
+    add_discretionary(&mut model, &mut shell, "Sabbatical", 1_000.0);
+    add_event(&mut shell, "sabbatical", "Sabbatical leave", json!([one_time_cost(3_000.0)]))?;
+    let (yearly, _, model) = by_year(&mut shell)?;
+    let ids: Vec<&str> = model.expenses().iter().map(|s| s.id.as_str()).collect();
+    assert!(ids.iter().position(|id| *id == "sabbatical") < ids.iter().rposition(|id| id.starts_with("sabbatical")));
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    assert!(names.contains(&"Sabbatical (1) (not sorted by kind)"), "{names:?}");
+    assert!(names.contains(&"Sabbatical (2)"), "{names:?}");
+    Ok(())
+}
+
+#[test]
+fn a_line_of_nothing_in_every_year_is_no_layer() -> Got<()> {
+    // A one-time cost of a tenth of a penny: the projection lists its line, at nothing once rounded.
+    let (_dir, mut shell) = uk_shell()?;
+    add_event(&mut shell, "token", "Token", json!([one_time_cost(0.001)]))?;
+    let (yearly, years, _) = by_year(&mut shell)?;
+    assert!(years.iter().any(|y| y.spending.by_stream.iter().any(|l| l.id == "token")), "the line is listed");
+    let names: Vec<&str> = yearly.by_expense.iter().map(|l| l.name.as_str()).collect();
+    assert!(!yearly.by_expense.iter().any(|l| l.lines.iter().any(|id| id == "token")), "no layer: {names:?}");
+    Ok(())
+}
+
+#[test]
+fn choosing_the_grouping_already_chosen_says_nothing() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::GroupSpending(Grouping::Kind));
+    assert_eq!(model.take_said(), Vec::<String>::new(), "nothing changed, nothing said");
+    model.apply(&mut shell, SpendingIntent::GroupSpending(Grouping::Expense));
+    assert_eq!(model.take_said(), ["Spending grouped by expense"]);
+    model.apply(&mut shell, SpendingIntent::GroupSpending(Grouping::Expense));
+    assert_eq!(model.take_said(), Vec::<String>::new(), "chosen again, nothing said");
+    Ok(())
+}
+
+#[test]
+fn the_layers_piled_are_the_smallest_over_the_whole_plan_not_its_first_year() -> Got<()> {
+    // Nine layers: "Late" spends least in the first year but most over the plan.
+    let mut many: Vec<ExpenseLayer> =
+        (0..8).map(|i| layer(&format!("E{i}"), LayerKind::Expense, &[10.0 + i as f64, 10.0])).collect();
+    many.push(layer("Late", LayerKind::Expense, &[0.0, 100.0]));
+    let drawn = grouped(&many);
+    assert!(drawn.series.iter().any(|(n, _)| n == "Late"), "kept for its total: {drawn:?}");
+    assert_eq!(drawn.other, ["E1", "E0"], "the two smallest over the plan: {drawn:?}");
+    Ok(())
+}
+
+#[test]
+fn of_two_layers_the_same_the_one_piled_first_is_kept() -> Got<()> {
+    // Nine layers, room for seven: the seventh and eighth largest are the same, and the earlier is kept.
+    let piled = [
+        ("A", 9.0),
+        ("B", 8.0),
+        ("C", 7.0),
+        ("D", 6.0),
+        ("E", 5.0),
+        ("F", 4.0),
+        ("Tied first", 3.0),
+        ("Tied second", 3.0),
+        ("G", 1.0),
+    ];
+    let many: Vec<ExpenseLayer> =
+        piled.iter().map(|(name, total)| layer(name, LayerKind::Expense, &[*total])).collect();
+    let drawn = grouped(&many);
+    assert!(drawn.series.iter().any(|(n, _)| n == "Tied first"), "{drawn:?}");
+    assert!(drawn.other.iter().any(|n| n == "Tied second"), "{drawn:?}");
     Ok(())
 }

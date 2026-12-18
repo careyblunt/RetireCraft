@@ -20,7 +20,9 @@
 
 use super::cash_flow::Landed;
 use super::data::{EffectData, EventRow, SpendingClass, StreamDirection};
-use super::home_debts_tasks::told_apart;
+use super::event_task::row_key;
+use super::events::EventKey;
+use super::home_debts_tasks::{told_apart, told_apart_all};
 use super::spending::SpendingModel;
 use crate::format::basis;
 use crate::i18n::{tr, trf};
@@ -59,11 +61,15 @@ pub enum LineKind {
 const SURVIVOR: &str = "survivor-";
 
 /// What the chart needs of `rows`, the events of a plan as `list_events` lists them: of those on in it, the class of
-/// each `Flow` effect that spends, and each one's name. An event the plan switches off adds nothing.
+/// each `Flow` effect that spends, and each one's name, as the Events task names it: two of one name among all the
+/// plan's events told apart by "(2)" and so on. An event the plan switches off adds nothing.
 pub fn event_spending(rows: &[EventRow]) -> EventSpending {
     let mut out = EventSpending::default();
-    for row in rows.iter().filter(|row| row.enabled) {
-        out.names.entry(row.event.id.clone()).or_insert_with(|| row.event.name.clone());
+    let named: Vec<(String, String)> =
+        rows.iter().map(|row| (row_key(&EventKey::of(row)), row.event.name.clone())).collect();
+    let told = told_apart_all(&named);
+    for (row, (_, name)) in rows.iter().zip(told).filter(|(row, _)| row.enabled) {
+        out.names.entry(row.event.id.clone()).or_insert(name);
         for (at, effect) in row.event.effects.iter().enumerate() {
             match effect {
                 EffectData::Flow { direction: StreamDirection::Expense, class, .. } => {
@@ -302,8 +308,23 @@ impl SpendingModel {
         layers.retain(|(_, _, layer)| layer.values.iter().any(|v| *v != 0.0));
         layers.sort_by_key(|(_, rank, _)| *rank);
         let mut by_expense: Vec<ExpenseLayer> = layers.into_iter().map(|(_, _, layer)| layer).collect();
+        // An event's spending, or a line no item names, that has the name of a layer of another kind is told apart by
+        // its kind, so an expense keeps the name the hub gives it; "(2)" and so on only for two of one kind, as the
+        // tasks tell them, and for a name still shared after that.
+        let kinds: Vec<(String, LayerKind)> = by_expense.iter().map(|l| (l.name.clone(), l.kind)).collect();
+        for layer in &mut by_expense {
+            let shared = kinds.iter().any(|(name, kind)| *name == layer.name && *kind != layer.kind);
+            let kind = match layer.kind {
+                LayerKind::Event => Some(tr("event's spending")),
+                LayerKind::Other => Some(tr("other spending")),
+                _ => None,
+            };
+            if let Some(kind) = kind.filter(|_| shared) {
+                layer.name = trf("{name} ({kind})", &[("name", &layer.name), ("kind", kind)]);
+            }
+        }
         let names: Vec<String> = by_expense.iter().map(|l| l.name.clone()).collect();
-        for (layer, name) in by_expense.iter_mut().zip(told_apart_all(&names)) {
+        for (layer, name) in by_expense.iter_mut().zip(told_apart_names(&names)) {
             layer.name = name;
         }
         out.by_expense = by_expense;
@@ -324,9 +345,17 @@ pub struct Grouped {
     pub other: Vec<String>,
 }
 
+impl Grouped {
+    /// Whether more than [`MOST_LAYERS`] are drawn: only when eight or more lines can't be sorted, each its own layer.
+    pub fn over(&self) -> bool {
+        self.series.len() > MOST_LAYERS
+    }
+}
+
 /// `layers` as the chart draws them: each as it is while there are at most [`MOST_LAYERS`]; with more, the largest by
 /// their total over the plan kept in their order, and the rest piled as one last layer, "Other expenses". A layer that
-/// can't be sorted is always kept, as its warning names it.
+/// can't be sorted is always kept, as its warning names it, within the eight; with eight or more of those, every other
+/// layer is piled and more than eight are drawn ([`Grouped::over`]).
 pub fn grouped(layers: &[ExpenseLayer]) -> Grouped {
     let series = |layer: &ExpenseLayer| (layer.name.clone(), layer.values.clone());
     if layers.len() <= MOST_LAYERS {
@@ -355,27 +384,16 @@ pub fn grouped(layers: &[ExpenseLayer]) -> Grouped {
         layers.iter().enumerate().filter(|(i, _)| !piled(*i)).map(|(_, l)| series(l)).collect();
     out.push((tr("Other expenses").to_owned(), other));
     let names: Vec<String> = out.iter().map(|(name, _)| name.clone()).collect();
-    for ((name, _), told) in out.iter_mut().zip(told_apart_all(&names)) {
+    for ((name, _), told) in out.iter_mut().zip(told_apart_names(&names)) {
         *name = told;
     }
     Grouped { series: out, other: rest.iter().map(|(_, l)| l.name.clone()).collect() }
 }
 
 /// `names`, two of one name told apart by their place among them: "(2)" and so on.
-fn told_apart_all(names: &[String]) -> Vec<String> {
-    names
-        .iter()
-        .enumerate()
-        .map(|(at, name)| {
-            let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
-            match same.iter().position(|i| *i == at) {
-                Some(place) if same.len() > 1 => {
-                    trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())])
-                }
-                _ => name.clone(),
-            }
-        })
-        .collect()
+fn told_apart_names(names: &[String]) -> Vec<String> {
+    let keyed: Vec<(String, String)> = names.iter().enumerate().map(|(at, n)| (at.to_string(), n.clone())).collect();
+    told_apart_all(&keyed).into_iter().map(|(_, name)| name).collect()
 }
 
 /// The heading of the Expenses hub's chart, naming the plan and the money its amounts are in, as Cash flow's does

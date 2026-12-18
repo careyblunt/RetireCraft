@@ -19,7 +19,7 @@ use super::chart_view::{Lead, plan_ranges};
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
-use super::expenses_hub::{Grouping, MOST_LAYERS, chart_heading, grouped, series_names};
+use super::expenses_hub::{Grouping, LayerKind, MOST_LAYERS, chart_heading, grouped, series_names};
 use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
     removal_question, series_chart_headed, series_chart_with, what_if_notice,
@@ -614,17 +614,45 @@ impl SpendingScreen {
                 ))
                 .shade(Shade::Muted)
                 .show(ui);
-                if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
+                let named_by_run: Vec<&str> =
+                    yearly.by_expense.iter().filter(|l| l.kind == LayerKind::Other).map(|l| l.name.as_str()).collect();
+                if !named_by_run.is_empty() {
                     Text::new(trf(
-                        "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
-                        &[
-                            ("layer", &other.0),
-                            ("most", &MOST_LAYERS.to_string()),
-                            ("items", &layered.other.join(", ")),
-                        ],
+                        "These layers are lines the projection names that no item of the plan does, under the projection's own names: {items}.",
+                        &[("items", &named_by_run.join(", "))],
                     ))
                     .shade(Shade::Muted)
                     .show(ui);
+                }
+                if yearly.by_expense.iter().any(|l| l.kind == LayerKind::Unsorted) {
+                    Text::new(tr(
+                        "A layer marked \"not sorted by kind\" holds an expense together with a debt or an event that has the same id: the projection adds their spending up as one. Its warning above says which.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                }
+                if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
+                    let text = if layered.over() {
+                        trf(
+                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour and a fill pattern.",
+                            &[
+                                ("layer", &other.0),
+                                ("items", &layered.other.join(", ")),
+                                ("n", &(layered.series.len() - 1).to_string()),
+                                ("most", &MOST_LAYERS.to_string()),
+                            ],
+                        )
+                    } else {
+                        trf(
+                            "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
+                            &[
+                                ("layer", &other.0),
+                                ("most", &MOST_LAYERS.to_string()),
+                                ("items", &layered.other.join(", ")),
+                            ],
+                        )
+                    };
+                    Text::new(text).shade(Shade::Muted).show(ui);
                 }
             } else if !yearly.left_out.is_empty() {
                 Text::new(trf(
