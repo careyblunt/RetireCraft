@@ -130,7 +130,8 @@ macro_rules! stacked_common {
                     slots: $slots,
                     places: self.places.to_vec(),
                     marks: Vec::new(),
-            more: Vec::new(),
+                    more: Vec::new(),
+                    drawn: Vec::new(),
                 };
                 crate::marks::fit(painter, &mut layout, style, &self.overlay);
                 layout
@@ -399,50 +400,38 @@ pub fn column_span(layout: &PlotLayout, index: usize, style: &ChartStyle) -> (f3
 /// Evenly spaced, a column is its slot less a gap, at most [`ChartStyle::bar_width`] wide and centred in its slot; a
 /// histogram's bins keep their whole slot, since they tile the range of values.
 ///
-/// Placed by date ([`PlotLayout::places`]), each column is as wide as its own nearer neighbour leaves room for, at most
-/// [`ChartStyle::bar_width`] and at least [`ChartStyle::min_bar_width`], centred on its x where it can be. Columns
-/// that would overlap at that width are moved apart until they touch, and none leaves the plot.
+/// Placed by date ([`PlotLayout::places`]), a column is always centred on its own x: it is as wide as its own nearer
+/// neighbour leaves room for, at most [`ChartStyle::bar_width`], and raised to [`ChartStyle::min_bar_width`] only as
+/// far as the midpoint with each neighbour, less a hairline, and the plot's edge. Crowded columns are narrower than the
+/// least width rather than moved off their dates; none is narrower than a hairline ([`ChartStyle::grid_width`]).
 pub fn columns(layout: &PlotLayout, style: &ChartStyle) -> Vec<(f32, f32)> {
     let n = layout.periods;
     let widest = style.bar_width.max(0.0);
-    let least = style.min_bar_width.max(0.0).min(widest);
     if !layout.spaced() {
         return (0..n)
             .map(|i| {
                 let (l, r) = bar_span(layout, i, style);
-                let (sl, sr) = layout.slot(i);
-                let half = ((r - l) / 2.0).min(widest / 2.0).max(least.min(sr - sl) / 2.0);
+                let half = ((r - l) / 2.0).min(widest / 2.0);
                 let middle = (l + r) / 2.0;
                 (middle - half, middle + half)
             })
             .collect();
     }
     let plot = layout.plot;
-    let widths: Vec<f32> = (0..n)
+    let least = style.min_bar_width.max(0.0).min(widest);
+    let hairline = style.grid_width.max(0.0);
+    (0..n)
         .map(|i| {
-            let (l, r) = bar_span(layout, i, style);
             let x = layout.x(i);
-            ((x - l).min(r - x) * 2.0).min(widest).max(least)
+            let (l, r) = bar_span(layout, i, style);
+            let own = ((x - l).min(r - x) * 2.0).min(widest);
+            // Up to the midpoint with each neighbour, less a hairline; up to the plot's edge at either end.
+            let before = if i == 0 { x - plot.left() } else { (x - layout.x(i - 1)) / 2.0 - hairline / 2.0 };
+            let after = if i + 1 == n { plot.right() - x } else { (layout.x(i + 1) - x) / 2.0 - hairline / 2.0 };
+            let room = before.min(after) * 2.0;
+            // No narrower than a hairline (the thin stroke, a pixel), so no column vanishes.
+            let half = own.max(least.min(room)).max(hairline) / 2.0;
+            (x - half, x + half)
         })
-        .collect();
-    let mut spans: Vec<(f32, f32)> = Vec::with_capacity(n);
-    // Left to right, each column after the one before; then right to left, each before the one after and the plot's
-    // right.
-    let mut reach = plot.left();
-    for (i, w) in widths.iter().enumerate() {
-        let left = (layout.x(i) - w / 2.0).max(reach);
-        spans.push((left, left + w));
-        reach = left + w;
-    }
-    let mut limit = plot.right();
-    for (left, right) in spans.iter_mut().rev() {
-        let w = *right - *left;
-        if *right > limit {
-            *right = limit;
-            *left = limit - w;
-        }
-        *left = left.max(plot.left());
-        limit = *left;
-    }
-    spans
+        .collect()
 }

@@ -244,8 +244,8 @@ pub(crate) fn divider_x(layout: &PlotLayout, at: usize) -> f32 {
 }
 
 /// What a box above the plot is.
-#[derive(Clone, Debug)]
-enum Kind {
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Kind {
     /// The divider's label.
     Divider,
     /// An event mark, by its place in [`Overlay::events`].
@@ -260,8 +260,20 @@ struct Placed {
     x: f32,
     /// Its left and right.
     span: (f32, f32),
-    /// Its row, the first nearest the plot.
-    row: usize,
+    /// Its row, the first nearest the plot; `None` for the divider's label when no row has room, which then sits at the
+    /// plot's top.
+    row: Option<usize>,
+    galley: Arc<Galley>,
+    kind: Kind,
+}
+
+/// A box above the plot as [`fit`] placed it, which [`paint`] draws as it is.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Drawn {
+    /// The x its stem or rule falls at.
+    x: f32,
+    /// Where it is drawn.
+    rect: Rect,
     galley: Arc<Galley>,
     kind: Kind,
 }
@@ -304,7 +316,7 @@ fn place(painter: &Painter, layout: &PlotLayout, style: &ChartStyle, overlay: &O
     let boxed = |x: f32, galley: Arc<Galley>, kind: Kind| {
         let w = galley.size().x + pad * 2.0;
         let left = (x - w / 2.0).min(plot.right() - w).max(plot.left());
-        Placed { x, span: (left, left + w), row: 0, galley, kind }
+        Placed { x, span: (left, left + w), row: Some(0), galley, kind }
     };
     if let Some(divider) = overlay.divider {
         let x = divider_x(layout, divider.at);
@@ -312,9 +324,9 @@ fn place(painter: &Painter, layout: &PlotLayout, style: &ChartStyle, overlay: &O
         let w = galley.size().x;
         // Beside the rule, on the projected side unless it would run past the plot.
         let span = if x + pad + w <= plot.right() { (x + pad, x + pad + w) } else { (x - pad - w, x - pad) };
-        if let Some(row) = take_row(&mut rows, span, pad, most) {
-            placed.push(Placed { x, span, row, galley, kind: Kind::Divider });
-        }
+        // With no row free, the label sits at the plot's top, so the rule is still named.
+        let row = take_row(&mut rows, span, pad, most);
+        placed.push(Placed { x, span, row, galley, kind: Kind::Divider });
     }
     let mut events: Vec<(usize, &EventMark<'_>)> =
         overlay.events.iter().enumerate().filter(|(_, e)| e.period < layout.periods).collect();
@@ -335,9 +347,12 @@ fn place(painter: &Painter, layout: &PlotLayout, style: &ChartStyle, overlay: &O
             let mut fits = true;
             for item in items.iter().take(shown) {
                 match take_row(&mut trial, item.span, pad, most) {
-                    Some(row) => {
-                        taken.push(Placed { row, galley: item.galley.clone(), kind: item.kind.clone(), ..*item })
-                    }
+                    Some(row) => taken.push(Placed {
+                        row: Some(row),
+                        galley: item.galley.clone(),
+                        kind: item.kind.clone(),
+                        ..*item
+                    }),
                     None => fits = false,
                 }
             }
@@ -350,7 +365,7 @@ fn place(painter: &Painter, layout: &PlotLayout, style: &ChartStyle, overlay: &O
                     Kind::More { period, hidden },
                 );
                 match take_row(&mut trial, more.span, pad, most) {
-                    Some(row) => taken.push(Placed { row, ..more }),
+                    Some(row) => taken.push(Placed { row: Some(row), ..more }),
                     None => fits = false,
                 }
             }
@@ -373,21 +388,28 @@ fn box_height(painter: &Painter, style: &ChartStyle) -> f32 {
 /// The box `p` is drawn in, over the plot of `layout`.
 fn box_rect(painter: &Painter, layout: &PlotLayout, style: &ChartStyle, p: &Placed) -> Rect {
     let h = box_height(painter, style);
-    let bottom = layout.plot.top() - style.gap - p.row as f32 * h;
+    let bottom = match p.row {
+        Some(row) => layout.plot.top() - style.gap - row as f32 * h,
+        None => layout.plot.top() + h,
+    };
     Rect::from_min_max(pos2(p.span.0, bottom - (h - style.gap)), pos2(p.span.1, bottom))
 }
 
 /// Makes room above the plot of `layout` for the boxes, and records where each event mark, and each box of marks with
-/// no room of their own, is drawn. When the plot is left with no room, nothing is drawn and no place is recorded.
+/// no room of their own, is drawn, and every box as [`paint`] draws it: the rows are decided here, once. When the plot
+/// is left with no room, nothing is drawn and no place is recorded.
 pub(crate) fn fit(painter: &Painter, layout: &mut PlotLayout, style: &ChartStyle, overlay: &Overlay<'_>) {
     let (placed, height) = place(painter, layout, style, overlay);
     let plot = layout.plot;
     layout.plot = Rect::from_min_max(pos2(plot.left(), (plot.top() + height).min(plot.bottom())), plot.max);
     let mut marks = vec![Rect::NOTHING; overlay.events.len()];
     let mut more = Vec::new();
-    // `place` puts no box over a plot with no room, and leaves the plot at least half its height.
-    for p in &placed {
-        let rect = box_rect(painter, layout, style, p);
+    let mut drawn = Vec::new();
+    // `place` puts no box over a plot with no room, and leaves the plot at least half its height; only the divider's
+    // label, which sits inside the plot, needs the plot to have room.
+    let room = layout.plot.width() > 0.0 && layout.plot.height() > 0.0;
+    for p in placed.into_iter().filter(|_| room) {
+        let rect = box_rect(painter, layout, style, &p);
         match &p.kind {
             Kind::Event(k) => {
                 if let Some(slot) = marks.get_mut(*k) {
@@ -397,9 +419,11 @@ pub(crate) fn fit(painter: &Painter, layout: &mut PlotLayout, style: &ChartStyle
             Kind::More { period, hidden } => more.push(MoreMarks { period: *period, rect, hidden: hidden.clone() }),
             Kind::Divider => {}
         }
+        drawn.push(Drawn { x: p.x, rect, galley: p.galley, kind: p.kind });
     }
     layout.marks = marks;
     layout.more = more;
+    layout.drawn = drawn;
 }
 
 /// Paints the marks over a chart already painted in `layout`; `drawn` are the periods whose labels were drawn, which
@@ -439,33 +463,30 @@ pub(crate) fn paint(
             painter.galley(at, galley, style.text);
         }
     }
-    // The boxes above the plot, and the divider's rule. A box has no room when the plot has none.
-    if plot.width() > 0.0 && plot.height() > 0.0 {
-        let (placed, _) = place(painter, layout, style, overlay);
-        // The stems and the rule first, then the boxes over them: a stem that passes behind another box shows reaching
-        // its own.
-        for p in &placed {
-            let r = box_rect(painter, layout, style, p);
-            match p.kind {
-                Kind::Divider => {
-                    dashed(painter, vec![pos2(p.x, r.top()), pos2(p.x, plot.bottom())], rule, Dash::Dashed, style)
-                }
-                _ => {
-                    painter.line_segment([pos2(p.x, r.bottom()), pos2(p.x, plot.top())], thin);
-                }
+    // The boxes above the plot, and the divider's rule, as `fit` placed them. The stems and the rule first, then the
+    // boxes over them: a stem that passes behind another box shows reaching its own.
+    for p in &layout.drawn {
+        let r = p.rect;
+        match p.kind {
+            Kind::Divider => {
+                let top = r.top().min(plot.top());
+                dashed(painter, vec![pos2(p.x, top), pos2(p.x, plot.bottom())], rule, Dash::Dashed, style)
+            }
+            _ => {
+                painter.line_segment([pos2(p.x, r.bottom()), pos2(p.x, plot.top())], thin);
             }
         }
-        for p in &placed {
-            let r = box_rect(painter, layout, style, p);
-            if matches!(p.kind, Kind::Divider) {
-                painter.galley(pos2(r.left(), r.center().y - p.galley.size().y / 2.0), p.galley.clone(), style.text);
-                continue;
-            }
-            painter.rect_filled(r, 0.0, style.surface);
-            painter.rect_stroke(r, 0.0, thin, egui::StrokeKind::Inside);
-            let at = pos2(r.center().x - p.galley.size().x / 2.0, r.center().y - p.galley.size().y / 2.0);
-            painter.galley(at, p.galley.clone(), style.text);
+    }
+    for p in &layout.drawn {
+        let r = p.rect;
+        if matches!(p.kind, Kind::Divider) {
+            painter.galley(pos2(r.left(), r.center().y - p.galley.size().y / 2.0), p.galley.clone(), style.text);
+            continue;
         }
+        painter.rect_filled(r, 0.0, style.surface);
+        painter.rect_stroke(r, 0.0, thin, egui::StrokeKind::Inside);
+        let at = pos2(r.center().x - p.galley.size().x / 2.0, r.center().y - p.galley.size().y / 2.0);
+        painter.galley(at, p.galley.clone(), style.text);
     }
     // The rows under the period labels, each named in the gutter.
     let row_h = row_height(painter, style);

@@ -83,6 +83,7 @@ impl<'a> Line<'a> {
             places: self.places.to_vec(),
             marks: Vec::new(),
             more: Vec::new(),
+            drawn: Vec::new(),
         };
         crate::marks::fit(painter, &mut layout, style, &self.overlay);
         layout

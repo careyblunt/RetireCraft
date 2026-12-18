@@ -7,6 +7,7 @@
 //! their period's row and readout, and each age is a column. Each mark is a target of its own that the keyboard
 //! reaches by Tab, named by its label and period; choosing it puts the readout on its period and says so.
 
+use super::assumptions::listed;
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use craft::egui::accesskit::Role;
@@ -109,12 +110,17 @@ impl<'a> ChartParts<'a> {
         said
     }
 
-    /// The lines on how to read the parts that are on, for the chart's key line: what is drawn hollow, what the dashed
-    /// line is, what the strips and the boxes are.
-    pub fn key(&self) -> Vec<String> {
+    /// The lines on how to read the parts that are on, for the chart's key line: what is drawn hollow, what the line is,
+    /// what the strips and the boxes are. Over `stacked` bars the line has its own dash and markers; on a line chart it
+    /// is one more line, styled as a series.
+    pub fn key(&self, stacked: bool) -> Vec<String> {
         let mut said = Vec::new();
         if let Some(line) = self.line {
-            said.push(trf("The dashed line with diamond markers is {line}.", &[("line", line.label())]));
+            said.push(if stacked {
+                trf("The dashed line with diamond markers is {line}.", &[("line", line.label())])
+            } else {
+                trf("{line} is one of the lines, named in the legend.", &[("line", line.label())])
+            });
         }
         if let Some(divider) = self.divider {
             said.push(trf(
@@ -152,7 +158,11 @@ impl<'a> ChartParts<'a> {
             }
         }
         if !readout.stages.is_empty() {
-            said.push(trf("stage: {stage}", &[("stage", &readout.stages.join(", "))]));
+            let stages: Vec<String> = readout.stages.iter().map(|s| (*s).to_owned()).collect();
+            said.push(match stages.as_slice() {
+                [one] => trf("stage: {stage}", &[("stage", one)]),
+                _ => trf("stages: {stages}", &[("stages", &listed(&stages))]),
+            });
         }
         match readout.recorded {
             Some(true) => said.push(tr("recorded").to_owned()),

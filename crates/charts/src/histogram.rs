@@ -167,6 +167,7 @@ impl<'a> Histogram<'a> {
             places: Vec::new(),
             marks: Vec::new(),
             more: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 
