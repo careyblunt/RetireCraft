@@ -701,13 +701,15 @@ impl AccountsScreen {
             .iter()
             .map(|s| {
                 let month = labels.get(s.period).cloned().unwrap_or_default();
-                let words = [("account", s.name.as_str()), ("month", month.as_str()), ("group", s.group.as_str())];
                 if s.opens {
-                    trf("{account} was first recorded in {month}: {group}'s line starts there.", &words)
+                    trf(
+                        "{account} was first recorded in {month}: {group}'s line starts there.",
+                        &[("account", &s.name), ("month", &month), ("group", &s.group)],
+                    )
                 } else {
                     trf(
                         "{account} was first recorded in {month}: {group} counts it from there, so the rise is not growth.",
-                        &words,
+                        &[("account", &s.name), ("month", &month), ("group", &s.group)],
                     )
                 }
             })

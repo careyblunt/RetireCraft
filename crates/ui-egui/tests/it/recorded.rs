@@ -136,7 +136,7 @@ fn an_account_first_recorded_later_changes_no_earlier_month_and_is_marked_where_
     let start = format!("{} was first recorded in {month_label}: {}'s line starts there.", opens.name, opens.group);
     let shown = texts(&window);
     assert!(shown.iter().any(|t| t.starts_with(&rise)), "{rise}: {shown:?}");
-    assert!(shown.iter().any(|t| *t == start), "{start}: {shown:?}");
+    assert!(shown.contains(&start), "{start}: {shown:?}");
     assert!(!shown.iter().any(|t| t.starts_with(&format!("{} was", opens.name)) && t.contains("growth")));
     press(&mut window, &format!("Show as table: {CHART}"))?;
     let tree = window.tree();
