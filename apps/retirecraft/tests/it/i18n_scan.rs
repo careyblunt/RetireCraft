@@ -154,6 +154,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.rail-row",
     // The ids of the hub's tile grid and of a task screen's parts (#455).
     "retirecraft.income.tiles",
+    // The key the Income hub's income by year keeps its view under (#539).
+    "retirecraft.income.by_year",
     "retirecraft.accounts.tiles",
     "retirecraft.homedebts.tiles",
     "retirecraft.spending.tiles",
@@ -372,7 +374,9 @@ const NOT_TEXT: &[&str] = &[
     "assumption_not_entered",
     // The prefix of the id the core gives a survivor's continuation of a stream (#508).
     "survivor-",
-    // The suffixes of the ids the core gives an annuity's guaranteed period and its survivor's share (#539).
+    // The prefix of the id the core gives an annuity bought in the run, and the suffixes of its guaranteed period and
+    // its survivor's share (#539).
+    "annuity.",
     ".guarantee",
     ".survivor",
 ];
