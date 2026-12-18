@@ -10,7 +10,7 @@
 use egui::{Painter, Pos2, Rect, Stroke, pos2};
 
 use crate::data::{DataTable, Readout, Series, Summary};
-use crate::frame::{PlotLayout, Swatch, paint_labels_at, paint_legend, paint_value_axis, plan_with};
+use crate::frame::{PlotLayout, Swatch, paint_labels_at, paint_legend_with, paint_value_axis, plan_with};
 use crate::marks::Overlay;
 use crate::style::{ChartStyle, dashed, paint_marker_as};
 
@@ -21,12 +21,13 @@ pub struct Line<'a> {
     series: &'a [Series<'a>],
     places: &'a [f64],
     overlay: Overlay<'a>,
+    hidden: &'a [usize],
 }
 
 impl<'a> Line<'a> {
     /// A line chart over periods named `labels`, a line for each of `series`.
     pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-        Line { labels, series, places: &[], overlay: Overlay::default() }
+        Line { labels, series, places: &[], overlay: Overlay::default(), hidden: &[] }
     }
 
     /// The same chart with each period placed at its place in `places` rather than evenly, such as months since a
@@ -42,6 +43,15 @@ impl<'a> Line<'a> {
     #[must_use]
     pub fn overlay(mut self, overlay: Overlay<'a>) -> Self {
         self.overlay = overlay;
+        self
+    }
+
+    /// The same chart with the legend entries of the series at `hidden` marked hidden: each stays in the legend, its
+    /// swatch emptied and crossed and its name struck through, so it is told from a shown one by more than colour. The
+    /// chart draws what the series hold; a layer hidden by the app holds no values.
+    #[must_use]
+    pub fn hidden(mut self, hidden: &'a [usize]) -> Self {
+        self.hidden = hidden;
         self
     }
 
@@ -136,7 +146,7 @@ impl<'a> Line<'a> {
             return layout;
         }
         let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
-        paint_legend(painter, rect, style, &names, Swatch::Line);
+        paint_legend_with(painter, rect, style, &names, Swatch::Line, None, self.hidden);
         paint_value_axis(painter, &layout, style, value_label);
         let places: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
         let drawn = paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places);

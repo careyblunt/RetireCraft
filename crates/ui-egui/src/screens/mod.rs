@@ -10,6 +10,7 @@ pub mod balance_task_view;
 pub mod cash_flow;
 pub mod cash_flow_view;
 pub mod chart_parts;
+pub mod chart_view;
 pub mod common;
 pub mod compare;
 pub mod contributions_task;

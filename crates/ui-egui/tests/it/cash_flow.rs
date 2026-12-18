@@ -234,7 +234,7 @@ fn a_run_that_finishes_behind_another_view_is_taken_and_announced() -> Got<()> {
 // The view: names, roles and the keyboard (C9).
 
 /// The shell on `view` over the England sample, drawn until the Cash flow run has landed.
-fn landed(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn landed(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut window, shell) = window(view)?;
     for _ in 0..6000 {
         window.idle(1);

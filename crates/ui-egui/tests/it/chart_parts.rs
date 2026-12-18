@@ -35,6 +35,7 @@ fn window(parts: bool, table: bool) -> Fixture {
                 stages: &stages,
                 ages: &rows,
                 places: &[],
+                controls: None,
             }
         } else {
             ChartParts::default()

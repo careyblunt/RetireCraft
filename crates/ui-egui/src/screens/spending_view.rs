@@ -15,13 +15,14 @@
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::cash_flow::CashFlowRun;
+use super::chart_view::plan_ranges;
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{chart_heading, series_names};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices, removal_question,
-    series_chart_headed, series_chart_with, what_if_notice,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
+    removal_question, series_chart_headed, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::rule_hub::{cuts_chart, headline};
@@ -526,6 +527,15 @@ impl SpendingScreen {
                 (discretionary.to_owned(), yearly.discretionary.clone()),
             ]
         };
+        // The layer switches, and the years to each person's retirement and the next ten (#536). No switch of money
+        // basis: the run is in one basis, and no screen runs it in the other.
+        let ranges = landed
+            .map(|landed| {
+                let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
+                let household = self.model.reading().map(|r| &r.household);
+                plan_ranges(household, &landed.output.scenario.id, &starts)
+            })
+            .unwrap_or_default();
         let chart = SeriesChart {
             heading: &heading,
             labels: &yearly.labels,
@@ -534,7 +544,7 @@ impl SpendingScreen {
             currency: self.model.currency(),
             shares: false,
             point: tr("Tax year on the spending chart"),
-            parts: ChartParts::default(),
+            parts: ChartParts { controls: Some(ChartControls { ranges: &ranges }), ..ChartParts::default() },
         };
         let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
         let events_error = self.model.events_error().map(str::to_owned);

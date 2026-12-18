@@ -177,10 +177,12 @@ pub(crate) fn legend_height(painter: &Painter, width: f32, style: &ChartStyle, l
 
 /// Paints the legend at the top of `rect`: a swatch and the name of each series.
 pub(crate) fn paint_legend(painter: &Painter, rect: Rect, style: &ChartStyle, labels: &[&str], swatch: Swatch) {
-    paint_legend_with(painter, rect, style, labels, swatch, None);
+    paint_legend_with(painter, rect, style, labels, swatch, None, &[]);
 }
 
-/// [`paint_legend`], with the entry for the line over the bars, named `over`, last.
+/// [`paint_legend`], with the entry for the line over the bars, named `over`, last, and the entries at `hidden` (an
+/// index past the labels for the line) marked hidden: an emptied, crossed swatch and the name struck through, both in
+/// the text colour, which holds its contrast on the surface.
 pub(crate) fn paint_legend_with(
     painter: &Painter,
     rect: Rect,
@@ -188,6 +190,7 @@ pub(crate) fn paint_legend_with(
     labels: &[&str],
     swatch: Swatch,
     over: Option<&str>,
+    hidden: &[usize],
 ) {
     let side = text_height(painter, style);
     let all: Vec<&str> = labels.iter().copied().chain(over).collect();
@@ -195,13 +198,30 @@ pub(crate) fn paint_legend_with(
     for (i, offset, galley) in flow {
         let at = rect.left_top() + offset;
         let rect = Rect::from_min_size(at, vec2(side * 2.0, side));
+        let text = pos2(rect.right() + style.gap, at.y);
+        if hidden.contains(&i) {
+            hidden_swatch(painter, rect, style);
+            let width = galley.size().x;
+            let y = text.y + side / 2.0;
+            let stroke = Stroke::new(style.grid_width, style.text);
+            painter.galley(text, galley, style.text);
+            painter.line_segment([pos2(text.x, y), pos2(text.x + width, y)], stroke);
+            continue;
+        }
         match swatch {
             _ if i >= labels.len() => over_swatch(painter, rect, style),
             Swatch::Fill => fill_swatch(painter, rect, style, i),
             Swatch::Line => line_swatch(painter, rect, style, i),
         }
-        painter.galley(pos2(rect.right() + style.gap, at.y), galley, style.text);
+        painter.galley(text, galley, style.text);
     }
+}
+
+/// A hidden entry's swatch: an empty box, crossed, in the text colour.
+fn hidden_swatch(painter: &Painter, rect: Rect, style: &ChartStyle) {
+    let stroke = Stroke::new(style.grid_width, style.text);
+    painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
+    painter.line_segment([rect.left_bottom(), rect.right_top()], stroke);
 }
 
 /// The room a chart's marks ([`crate::Overlay`]) take beyond the plot: names that the value axis's gutter must hold,

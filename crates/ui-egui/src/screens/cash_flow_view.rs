@@ -7,7 +7,12 @@
 //! change is announced. The picker changes the year there.
 
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
-use super::fields::{Buffers, ChartKind, ChartNotes, ChartParts, SeriesChart, series_chart_with, what_if_notice};
+use super::chart_view::plan_ranges;
+use super::common::{Stamp, read_household, stamp};
+use super::data::HouseholdData;
+use super::fields::{
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, series_chart_with, what_if_notice,
+};
 use super::needs::{self, AddForm};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -38,6 +43,9 @@ pub struct CashFlowScreen {
     buffers: Buffers,
     /// The inspector was opened and its year picker is to take the focus once it has drawn.
     focus_picker: bool,
+    /// The household as last read, and what the shell showed then: for each person's retirement, a range the chart
+    /// offers (#536). Read again when the shell's generation, household or scenario moves on.
+    household: Option<(Stamp, Option<HouseholdData>)>,
 }
 
 /// What one pass drew: the year picked, whether the inspector or another run was asked for, and the picker to focus.
@@ -65,10 +73,16 @@ impl CashFlowScreen {
             return None;
         }
         let spending = !needs::no_spending(&needs);
+        let now = stamp(shell);
+        if now.is_some() && self.household.as_ref().map(|(seen, _)| seen) != now.as_ref() {
+            let household = read_household(shell).ok().map(|reading| reading.household);
+            self.household = now.map(|now| (now, household));
+        }
         let run = shell.cash_flow()?;
         if run.running() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
+        let household = self.household.as_ref().and_then(|(_, h)| h.as_ref());
         let buffers = &mut self.buffers;
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn { run_again: run_status(ui, run), ..Drawn::default() };
@@ -77,7 +91,7 @@ impl CashFlowScreen {
             }
             match view {
                 View::TaxYear => inspector(ui, run, &mut drawn),
-                _ => cash_flow(ui, run, buffers, spending, &mut drawn),
+                _ => cash_flow(ui, run, buffers, (spending, household), &mut drawn),
             }
             if let Some(landed) = run.landed() {
                 figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
@@ -193,9 +207,24 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
 }
 
 /// The Cash flow screen: money in and out by tax year, as stacked bars or a table, and the way into the inspector.
-/// `spending`: whether the plan has spending, against which shortfalls are measured.
-fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, spending: bool, drawn: &mut Drawn) {
+/// `spending`: whether the plan has spending, against which shortfalls are measured. The chart has its layer switches
+/// and offers the years to each person's retirement in `household`, and the next ten (#536). It has no switch of money
+/// basis: the run is in one basis, and no screen runs it in the other.
+fn cash_flow(
+    ui: &mut Ui,
+    run: &CashFlowRun,
+    buffers: &mut Buffers,
+    (spending, household): (bool, Option<&HouseholdData>),
+    drawn: &mut Drawn,
+) {
     let Some(model) = run.model() else { return };
+    let ranges = run
+        .landed()
+        .map(|landed| {
+            let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
+            plan_ranges(household, &landed.output.scenario.id, &starts)
+        })
+        .unwrap_or_default();
     let labels: Vec<String> = model.years.iter().map(|y| y.label.clone()).collect();
     let series: Vec<(String, Vec<f64>)> = model.series.iter().map(|s| (s.name.clone(), s.values.clone())).collect();
     let heading = trf("Money in and out by tax year, {basis}", &[("basis", basis(model.real))]);
@@ -208,7 +237,7 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, spending: bo
         currency: &model.currency,
         shares: false,
         point: tr("Year on the chart"),
-        parts: ChartParts::default(),
+        parts: ChartParts { controls: Some(ChartControls { ranges: &ranges }), ..ChartParts::default() },
     };
     // The key, the way into the inspector and the shortfalls are the chart's own: in its panel.
     let mut inspect = false;
