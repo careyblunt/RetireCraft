@@ -318,7 +318,7 @@ impl StackedArea<'_> {
                 if self.overlay.hollow(i + 1) {
                     hatch(painter, &corners, style.pattern(s), style.edge(s), style);
                 } else {
-                    fill_polygon(painter, &corners, style.fill(s), style.pattern(s), style.edge(s), style);
+                    fill_polygon(painter, &corners, style.fill(s), style.fill_pattern(s), style.edge(s), style);
                 }
             }
             // Each run of periods with a value is its own pair of edges, so a gap shows as a gap.
@@ -379,7 +379,7 @@ impl StackedBar<'_> {
                 if self.overlay.hollow(i) {
                     hatch(painter, &corners, style.pattern(s), style.edge(s), style);
                 } else {
-                    fill_polygon(painter, &corners, style.fill(s), style.pattern(s), style.edge(s), style);
+                    fill_polygon(painter, &corners, style.fill(s), style.fill_pattern(s), style.edge(s), style);
                 }
                 painter.rect_stroke(bar, 0.0, Stroke::new(style.grid_width, style.edge(s)), egui::StrokeKind::Inside);
             }

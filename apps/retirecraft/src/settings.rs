@@ -43,11 +43,14 @@ impl Default for General {
 pub struct Appearance {
     /// `light`, `dark` or `system`.
     pub mode: String,
+    /// Whether the charts' fills carry patterns (#556). Off by default: a lead's decision, and a departure from AGENTS.md
+    /// rule 21's SHOULD that colour is not the only signal, which docs/07 §11.2 records.
+    pub patterns: bool,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Appearance { mode: "system".to_owned() }
+        Appearance { mode: "system".to_owned(), patterns: false }
     }
 }
 

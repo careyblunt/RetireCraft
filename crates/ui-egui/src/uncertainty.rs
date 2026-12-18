@@ -794,8 +794,9 @@ fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mu
         table(ui, &data, &TableOptions::full_height());
     } else {
         let (summary, labels) = (histogram_summary(heading, depletion), ages.clone());
+        let patterns = crate::chart::patterns(ui);
         Picture::painter(summary, ThumbAspect::new(3, 1), move |cx: &ContentPainterCx<'_>, rect| {
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+            let style = ChartStyle::from_tokens(cx.style_cx().tokens).with_patterns(patterns);
             let count = |v: f64| integer(v.max(0.0) as u64);
             let edge = |v: f64| labels.get(v.round().max(0.0) as usize).cloned().unwrap_or_default();
             Histogram::new(&edges, &counts).paint(&cx.painter, rect, &style, &count, &edge, Some(index));

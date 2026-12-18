@@ -19,6 +19,7 @@ use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use craft::ui::tabs::TextTabLook;
 use retirecraft_ops::Session;
+use retirecraft_ui::chart::ChartPatterns;
 use retirecraft_ui::screens::settings::{Preferences, RunChoices, Theme};
 use retirecraft_ui::shell::{AccentSeed, Intent, Shell, ShellModel, Source, key_overrides};
 use std::sync::{Arc, PoisonError};
@@ -53,6 +54,8 @@ pub struct App {
     /// Whether the last save of the settings failed.
     save_failed: bool,
     mode: ModeChoice,
+    /// Whether the charts draw fill patterns (#556): the setting, else what the run chose.
+    patterns: bool,
     lang: Lang,
     /// What this run uses in place of a saved setting, because a variable chose it; each until the user changes it.
     run: RunChoices,
@@ -81,6 +84,7 @@ impl App {
         set_lang(lang);
         set_region(&Region::from_setting(launch.region.as_deref().unwrap_or(&prefs.general.region)));
         let mode = launch.mode.unwrap_or_else(|| prefs.appearance.mode_choice());
+        let patterns = launch.patterns.unwrap_or(prefs.appearance.patterns);
         // Households are read from and saved to the data folder, which Start lists (#389). A data root that can't be
         // found leaves households in memory only, and Start says why.
         let mut model = match &launch.data {
@@ -116,11 +120,13 @@ impl App {
             notes: crate::settings::problems(report),
             save_failed: false,
             mode,
+            patterns,
             lang,
             run: RunChoices {
                 language: launch.language.clone(),
                 region: launch.region.clone(),
                 theme: launch.mode.map(Theme::of_mode),
+                patterns: launch.patterns,
             },
             shell,
             capture: None,
@@ -135,8 +141,8 @@ impl App {
     }
 
     /// The root values of every frame: the theme's mode, the app's accent (for the theme and for the rail's selected row)
-    /// and look of text tabs, the text direction of the language, and today, which an empty date field's calendar
-    /// opens on (#470).
+    /// and look of text tabs, the text direction of the language, today, which an empty date field's calendar opens on
+    /// (#470), and whether the charts draw fill patterns (#556), read here once a frame for every chart.
     pub fn root(&self) -> RootEnv {
         let direction = if catalogues().rtl(self.lang) { Direction::Rtl } else { Direction::Ltr };
         let mut root = RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction).today(self.today);
@@ -144,6 +150,7 @@ impl App {
         // The same seed again for the rail, whose selected row takes a light tone of it from the theme's ramp (#375).
         // craft-libs CL-19: craft-ui keeps the seed `accent` sets private, so it is given a second time.
         root.values.set(AccentSeed(Some(ACCENT)));
+        root.values.set(ChartPatterns(self.patterns));
         root
     }
 
@@ -207,6 +214,11 @@ impl App {
         self.mode
     }
 
+    /// Whether the charts draw fill patterns (#556).
+    pub fn patterns(&self) -> bool {
+        self.patterns
+    }
+
     /// Saves each setting the Settings screen changed, and only those, and puts it in use from the next frame, in place
     /// of what a variable chose for the run. A setting the user did not change is neither written nor put in use, so a
     /// run's own choice of it stays. Each is set on its own: the language never sets the region, nor the region the
@@ -229,6 +241,11 @@ impl App {
             store.update(|prefs| prefs.appearance.mode = changed.theme.key().to_owned());
             self.mode = changed.theme.mode();
             self.run.theme = None;
+        }
+        if changed.patterns != before.appearance.patterns {
+            store.update(|prefs| prefs.appearance.patterns = changed.patterns);
+            self.patterns = changed.patterns;
+            self.run.patterns = None;
         }
     }
 }
@@ -289,6 +306,7 @@ impl ShellApp for App {
                 language: prefs.general.language.clone(),
                 region: prefs.general.region.clone(),
                 theme: Theme::from_key(&prefs.appearance.mode),
+                patterns: prefs.appearance.patterns,
             },
             self.run.clone(),
         );

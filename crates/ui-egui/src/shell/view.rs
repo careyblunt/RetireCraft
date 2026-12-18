@@ -298,7 +298,7 @@ impl Shell {
         let ctx = ui.ctx().clone();
         // F6 is read before anything is drawn, so no control sees it.
         let step = take_f6(&ctx);
-        let title = self.model.view().title();
+        let title = self.model.view().heading();
         let panel = self.model.panel();
         let output = AppShell::new(WindowKey::main())
             .window_title(tr("RetireCraft"))
@@ -702,7 +702,7 @@ impl Shell {
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
-        outline::screen_heading(ui, view.title(), &mut self.keep.focus_screen);
+        outline::screen_heading(ui, view.heading(), &mut self.keep.focus_screen);
         let mut shown = Stack::new().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             // A destination of one view has no strip of one tab, which would repeat the rail's entry (rule 21).

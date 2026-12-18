@@ -1233,14 +1233,17 @@ const TALL_ASPECT: (u16, u16) = (5, 2);
 /// Draws the line on how to read `chart`: what its key names, how its series are told apart, and what its parts that
 /// are on show.
 fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
+    // The bars' fills carry a pattern only with "Patterns on charts" on (#556); the lines keep theirs either way.
+    let patterns = crate::chart::patterns(ui);
     let text = match chart.kind {
-        ChartKind::Stacked => {
+        ChartKind::Stacked if patterns => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
         }
+        ChartKind::Stacked => tr("Each bar piles the series named in the legend; each series has its own colour."),
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
     };
     let mut text = text.to_owned();
-    for line in chart.parts.key(matches!(chart.kind, ChartKind::Stacked)) {
+    for line in chart.parts.key(matches!(chart.kind, ChartKind::Stacked), patterns) {
         text.push(' ');
         text.push_str(&line);
     }
@@ -1370,8 +1373,9 @@ fn series_body(
     let kind = chart.kind;
     // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
     let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);
+    let patterns = crate::chart::patterns(ui);
     let picture = Picture::painter(name, ThumbAspect::new(aspect.0, aspect.1), |cx: &ContentPainterCx<'_>, rect| {
-        let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+        let style = ChartStyle::from_tokens(cx.style_cx().tokens).with_patterns(patterns);
         let layout = match kind {
             ChartKind::Stacked => bars().paint(&cx.painter, rect, &style, &axis, Some(index)),
             ChartKind::Lines => lines().paint(&cx.painter, rect, &style, &axis, Some(index)),
@@ -1705,11 +1709,12 @@ fn timeline_body(
     *selected = selected.clamp(0.0, top);
     let index = (selected.round().max(0.0) as usize).min(entries.len().saturating_sub(1));
     // As high as its rows need and no higher (the lead, 2026-12-15), up to the 4:1 it had: a crowded chart squeezes.
-    let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
+    let patterns = crate::chart::patterns(ui);
+    let style = ChartStyle::from_tokens(&Env::of(ui).tokens).with_patterns(patterns);
     let high = timeline.height(ui.painter(), &style);
     let aspect = if high > 0.0 { (ui.available_width() / high).max(4.0) } else { 4.0 };
     Picture::painter(name, ThumbAspect::from_ratio(aspect), |cx: &ContentPainterCx<'_>, rect| {
-        let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+        let style = ChartStyle::from_tokens(cx.style_cx().tokens).with_patterns(patterns);
         Timeline::new(&chart).paint(&cx.painter, rect, &style, &year_text, Some(index));
     })
     .extent(PictureSize::Fill)

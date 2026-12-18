@@ -632,24 +632,24 @@ impl SpendingScreen {
                     .show(ui);
                 }
                 if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
-                    let text = if layered.over() {
+                    let (n, most, items) =
+                        ((layered.series.len() - 1).to_string(), MOST_LAYERS.to_string(), layered.other.join(", "));
+                    // What layers past the last colour share: a fill pattern too only with "Patterns on charts" on
+                    // (#556).
+                    let text = if layered.over() && crate::chart::patterns(ui) {
                         trf(
                             "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour and a fill pattern.",
-                            &[
-                                ("layer", &other.0),
-                                ("items", &layered.other.join(", ")),
-                                ("n", &(layered.series.len() - 1).to_string()),
-                                ("most", &MOST_LAYERS.to_string()),
-                            ],
+                            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
+                        )
+                    } else if layered.over() {
+                        trf(
+                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour.",
+                            &[("layer", &other.0), ("items", &items), ("n", &n), ("most", &most)],
                         )
                     } else {
                         trf(
                             "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
-                            &[
-                                ("layer", &other.0),
-                                ("most", &MOST_LAYERS.to_string()),
-                                ("items", &layered.other.join(", ")),
-                            ],
+                            &[("layer", &other.0), ("most", &most), ("items", &items)],
                         )
                     };
                     Text::new(text).shade(Shade::Muted).show(ui);

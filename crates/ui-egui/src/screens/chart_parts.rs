@@ -116,8 +116,8 @@ impl<'a> ChartParts<'a> {
 
     /// The lines on how to read the parts that are on, for the chart's key line: what is drawn hollow, what the line is,
     /// what the strips and the boxes are. Over `stacked` bars the line has its own dash and markers; on a line chart it
-    /// is one more line, styled as a series.
-    pub fn key(&self, stacked: bool) -> Vec<String> {
+    /// is one more line, styled as a series. The strips are called patterned only with fill `patterns` on (#556).
+    pub fn key(&self, stacked: bool, patterns: bool) -> Vec<String> {
         let mut said = Vec::new();
         if let Some(line) = self.line {
             said.push(if stacked {
@@ -133,9 +133,13 @@ impl<'a> ChartParts<'a> {
             ));
         }
         if !self.stages.is_empty() {
-            said.push(
-                tr("The patterned strips under the chart are the stages, each named under its strip.").to_owned(),
-            );
+            // A stage's strip is hatched only with "Patterns on charts" on (#556).
+            let strips = if patterns {
+                tr("The patterned strips under the chart are the stages, each named under its strip.")
+            } else {
+                tr("The strips under the chart are the stages, each named under its strip.")
+            };
+            said.push(strips.to_owned());
         }
         if !self.events.is_empty() {
             said.push(

@@ -16,7 +16,8 @@
 //!   translation, so the app writes the words from the numbers).
 //!
 //! Every colour, stroke width, size and font comes from theme tokens ([`ChartStyle`]). Series differ by pattern, dash
-//! or marker shape as well as colour, and a legend names them. Input that is empty, has one point, or holds NaN or
+//! or marker shape as well as colour, and a legend names them; the caller may turn fill patterns off
+//! ([`ChartStyle::with_patterns`]). Input that is empty, has one point, or holds NaN or
 //! infinite values draws without panicking: such values count as missing ([`drawable`]).
 #![warn(missing_docs)]
 

@@ -12,6 +12,7 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_charts::{AxisRow, EventMark, LegendSwatch, Overline, StackedBar};
 use retirecraft_ops::households;
+use retirecraft_ui::chart::ChartPatterns;
 use retirecraft_ui::screens::chart_view::{Shown, plan_ranges, retirement_ranges, swatches};
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::fields::{
@@ -481,7 +482,43 @@ fn each_switch_and_the_key_line_say_a_name_can_be_selected_only_when_the_control
         };
         series_chart(ui, "test.plain", &chart, &mut buffers.borrow_mut());
     });
+    // With patterns on, as this test was written for: the key line names the fill patterns (#556).
+    plain.root_value(ChartPatterns(true));
     plain.window(vec2(1280.0, 1400.0)).idle(4);
     assert!(plain.texts().iter().any(|t| t.text.contains("fill pattern")), "the key line is drawn");
     assert!(!says(&plain), "but says nothing of selecting with no controls");
+}
+
+/// The chart's key line says how its bars are told apart as the "Patterns on charts" setting has them (#556): by fill
+/// pattern with it on, by colour alone with it off, the default.
+#[test]
+fn the_key_line_names_the_fill_patterns_only_while_they_are_drawn() {
+    let draw = |patterns: Option<bool>| {
+        let (labels, series) = (labels(), series());
+        let mut window = Fixture::new(move |ui| {
+            let chart = SeriesChart {
+                heading: HEADING,
+                labels: &labels,
+                series: &series,
+                kind: ChartKind::Stacked,
+                currency: "GBP",
+                shares: false,
+                point: "Year shown",
+                parts: ChartParts::default(),
+            };
+            series_chart(ui, "test.key", &chart, &mut Buffers::default());
+        });
+        if let Some(on) = patterns {
+            window.root_value(ChartPatterns(on));
+        }
+        window.window(vec2(1280.0, 1400.0)).idle(4);
+        let texts = window.texts();
+        (
+            texts.iter().any(|t| t.text.contains("its own fill pattern")),
+            texts.iter().any(|t| t.text.contains("its own colour")),
+        )
+    };
+    assert_eq!(draw(Some(true)), (true, false), "on, the key line names the patterns");
+    assert_eq!(draw(Some(false)), (false, true), "off, it names the colours");
+    assert_eq!(draw(None), (false, true), "and off is where nothing sets it");
 }

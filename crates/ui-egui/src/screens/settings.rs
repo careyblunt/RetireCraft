@@ -1,9 +1,10 @@
-//! The Settings screen's view model (docs/07 §11.2 "Settings", §11.7 C1, §12.1): the app's own settings, which the app
-//! keeps in `config.toml` (§8.1), and what the screen says about the household's currency, updates and agents. Plain
-//! Rust: no egui.
+//! The Settings tab of Preferences: its view model (docs/07 §11.2 "Settings", §11.7 C1, §12.1): the app's own settings,
+//! which the app keeps in `config.toml` (§8.1), and what the screen says about the household's currency, updates and
+//! agents. Plain Rust: no egui.
 //!
 //! Language, region, jurisdiction and currency are four separate settings, and none is ever set from another (R15).
-//! Language and region are the app's: the screen changes them, and the theme, as [`Preferences`] that the app takes with
+//! Language and region are the app's: the screen changes them, the theme and "Patterns on charts" (#556), as
+//! [`Preferences`] that the app takes with
 //! [`SettingsModel::take_change`] and saves. Jurisdiction and currency belong to a household and are shown, not changed:
 //! no operation changes a household's currency once it is created. The update check is the `updates` operation, the
 //! only network use the app may make (R16), and it is asked for, never run on its own.
@@ -84,11 +85,13 @@ pub struct Preferences {
     pub region: String,
     /// The theme.
     pub theme: Theme,
+    /// Whether the charts' fills carry patterns (#556): off by default.
+    pub patterns: bool,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
-        Preferences { language: AUTO.to_owned(), region: AUTO.to_owned(), theme: Theme::System }
+        Preferences { language: AUTO.to_owned(), region: AUTO.to_owned(), theme: Theme::System, patterns: false }
     }
 }
 
@@ -102,14 +105,14 @@ pub struct RunChoices {
     pub region: Option<String>,
     /// The theme `RETIRECRAFT_THEME` chose.
     pub theme: Option<Theme>,
+    /// Whether `RETIRECRAFT_PATTERNS` turned the charts' patterns on or off.
+    pub patterns: Option<bool>,
 }
 
 /// The variable that chose the language for this run.
 pub const LANGUAGE_VARIABLE: &str = "RETIRECRAFT_LANG";
 /// The variable that chose the region for this run.
 pub const REGION_VARIABLE: &str = "RETIRECRAFT_REGION";
-/// The variable that chose the theme for this run.
-pub const THEME_VARIABLE: &str = "RETIRECRAFT_THEME";
 
 impl Theme {
     /// The theme a window mode is.
@@ -131,8 +134,12 @@ pub enum SettingsIntent {
     SetRegion(String),
     /// Use a theme.
     SetTheme(Theme),
+    /// Draw the charts' fills with patterns, or without (#556).
+    SetPatterns(bool),
     /// Ask the `updates` operation whether a newer release exists.
     CheckForUpdates,
+    /// The agents' command was put on the clipboard: say so.
+    CopyAgentCommand,
 }
 
 /// `about`: the parts the screen shows.
@@ -267,6 +274,20 @@ impl SettingsModel {
                     self.changed = true;
                 }
             }
+            SettingsIntent::SetPatterns(on) => {
+                if on != self.prefs.patterns {
+                    self.prefs.patterns = on;
+                    self.changed = true;
+                    // Said, as the check box's own state is, so a screen reader hears what the charts now do (rule 21).
+                    self.announcements.push(
+                        if on { tr("Patterns on charts are on.") } else { tr("Patterns on charts are off.") }
+                            .to_owned(),
+                    );
+                }
+            }
+            SettingsIntent::CopyAgentCommand => {
+                self.announcements.push(tr("Copied the command.").to_owned());
+            }
             SettingsIntent::CheckForUpdates => {
                 let answer = match retirecraft_ops::call(shell.session(), UPDATES, json!({})) {
                     Err(OpError::NotYet { .. }) => {
@@ -299,6 +320,11 @@ impl SettingsModel {
             out.push((saved.to_owned(), trf("{tag} (not installed, so English is shown)", &[("tag", saved)])));
         }
         out
+    }
+
+    /// Whether the charts draw patterns in this run: as a variable chose for the run, else as the setting is.
+    pub fn patterns(&self) -> bool {
+        self.run.patterns.unwrap_or(self.prefs.patterns)
     }
 
     /// The region this run writes numbers and dates for: the one a variable chose for the run, else the setting's, the

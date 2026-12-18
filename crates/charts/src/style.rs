@@ -152,6 +152,13 @@ pub struct ChartStyle {
     pub font: FontId,
     /// Half the room between the axes' text and the plot; also the gap between bars.
     pub gap: f32,
+    /// Where the series colours came from.
+    pub palette: Palette,
+    /// Whether fills carry their series' pattern (#556): on from the constructors, set by the app's "Patterns on
+    /// charts" setting through [`ChartStyle::with_patterns`]. Off, a fill is its colour alone, its swatch too, and a
+    /// stage's strip a plain fill; lines keep their dashes and markers, and a recorded period, which has no fill, keeps
+    /// its pattern lines either way.
+    pub patterns: bool,
 }
 
 /// The fill opacities to try, the strongest first. A fainter fill leaves the edges more contrast.
@@ -278,7 +285,17 @@ impl ChartStyle {
             min_bar_width: tokens.size.control.md / 4.0,
             font: FontId::new(caption.size, family(caption.font)),
             gap: tokens.space.gap.tight,
+            palette,
+            patterns: true,
         }
+    }
+
+    /// The style with fill patterns on or off (#556). A chart on [`Palette::Accent`] keeps them whatever `on` says: its
+    /// series share one hue, so without patterns its fills could not be told apart.
+    #[must_use]
+    pub fn with_patterns(mut self, on: bool) -> ChartStyle {
+        self.patterns = on || self.palette == Palette::Accent;
+        self
     }
 
     /// Series `i`'s entry of `list`, wrapping round; transparent when the list is empty.
@@ -301,10 +318,16 @@ impl ChartStyle {
         Self::nth(&self.lines, i)
     }
 
-    /// The pattern of series `i`.
+    /// The pattern of series `i`: its own, whether or not fills show it. A recorded period, drawn hollow, shows it
+    /// always (#556).
     pub fn pattern(&self, i: usize) -> Pattern {
         let all = Pattern::ALL;
         all.get(i.checked_rem(all.len()).unwrap_or(0)).copied().unwrap_or(Pattern::Solid)
+    }
+
+    /// The pattern series `i`'s fill and swatch carry: its own with [`ChartStyle::patterns`] on, else none (#556).
+    pub fn fill_pattern(&self, i: usize) -> Pattern {
+        if self.patterns { self.pattern(i) } else { Pattern::Solid }
     }
 
     /// How line series `i` is dashed. With [`ChartStyle::marker_of`], the first eight series each get a pair no other
@@ -498,7 +521,7 @@ pub(crate) fn paint_marker_as(
 /// A legend swatch for an area or bar series: its fill, pattern and outline in `rect`.
 pub(crate) fn fill_swatch(painter: &Painter, rect: Rect, style: &ChartStyle, i: usize) {
     let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-    fill_polygon(painter, &corners, style.fill(i), style.pattern(i), style.edge(i), style);
+    fill_polygon(painter, &corners, style.fill(i), style.fill_pattern(i), style.edge(i), style);
     painter.rect_stroke(rect, 0.0, Stroke::new(style.grid_width, style.edge(i)), egui::StrokeKind::Inside);
 }
 

@@ -17,6 +17,8 @@ pub struct Launch {
     pub screenshot: Option<PathBuf>,
     /// The mode to show instead of the saved one (`RETIRECRAFT_THEME`).
     pub mode: Option<ModeChoice>,
+    /// Whether the charts draw fill patterns, instead of the saved setting (`RETIRECRAFT_PATTERNS`, #556).
+    pub patterns: Option<bool>,
     /// The language to show instead of the saved one (`RETIRECRAFT_LANG`).
     pub language: Option<String>,
     /// The region to write numbers and dates for, instead of the saved one (`RETIRECRAFT_REGION`).
@@ -82,6 +84,8 @@ pub enum LaunchError {
     NotPng(String),
     /// A `RETIRECRAFT_WHAT_IF` that is not `on` or `off`.
     UnknownWhatIf(String),
+    /// A `RETIRECRAFT_PATTERNS` that is not `on` or `off`.
+    UnknownPatterns(String),
     /// A `RETIRECRAFT_WARNINGS` that is not `open` or `closed`.
     UnknownWarnings(String),
     /// A `RETIRECRAFT_FORM` that names no form.
@@ -128,6 +132,9 @@ impl LaunchError {
             }
             LaunchError::UnknownWhatIf(value) => {
                 trf("RETIRECRAFT_WHAT_IF is {value}, but it must be on or off.", &[("value", value)])
+            }
+            LaunchError::UnknownPatterns(value) => {
+                trf("RETIRECRAFT_PATTERNS is {value}, but it must be on or off.", &[("value", value)])
             }
             LaunchError::UnknownWarnings(value) => {
                 trf("RETIRECRAFT_WARNINGS is {value}, but it must be open or closed.", &[("value", value)])
@@ -180,6 +187,9 @@ pub fn parse(
     }
     if let Some(theme) = var("RETIRECRAFT_THEME") {
         launch.mode = Some(crate::settings::mode_of(&theme).ok_or(LaunchError::UnknownTheme(theme))?);
+    }
+    if let Some(value) = var("RETIRECRAFT_PATTERNS") {
+        launch.patterns = Some(switch(&value, "on", "off").ok_or(LaunchError::UnknownPatterns(value))?);
     }
     if let Some(view) = var("RETIRECRAFT_START_VIEW") {
         launch.view = View::from_key(&view).ok_or(LaunchError::UnknownView(view))?;

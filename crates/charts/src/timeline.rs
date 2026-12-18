@@ -303,7 +303,7 @@ impl<'a> Timeline<'a> {
                     painter,
                     &corners,
                     style.fill(entry.row),
-                    style.pattern(entry.row),
+                    style.fill_pattern(entry.row),
                     style.edge(entry.row),
                     style,
                 );

@@ -227,6 +227,40 @@ fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_lef
     assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag(tag), "and money is written for it");
 }
 
+#[test]
+fn patterns_on_charts_set_on_the_settings_screen_are_saved_and_drawn_from_the_next_frame() {
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { view: View::Settings, ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    assert!(!app.borrow().patterns() && !app.borrow().prefs().appearance.patterns, "off by default (#556)");
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Patterns on charts") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(&window).starts_with("Patterns on charts"), "Tab reaches the setting");
+    window.key(Key::Space, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert!(after.appearance.patterns, "the setting is saved");
+    assert!(app.borrow().patterns(), "and the charts draw with it");
+    assert_eq!(after.appearance.mode, "system", "the theme is left alone");
+}
+
+#[test]
+fn a_run_that_chose_the_patterns_uses_them_over_the_saved_setting() {
+    let (mut store, report) = open(false);
+    store.update(|prefs| prefs.appearance.patterns = true);
+    let app = App::new(store, &report, &Launch { patterns: Some(false), ..Launch::default() });
+    assert!(!app.patterns(), "RETIRECRAFT_PATTERNS=off is drawn");
+    assert!(app.prefs().appearance.patterns, "and the saved setting is not written");
+}
+
 /// The window on Settings for a run whose environment chose `language` and `region`, over saved settings that follow
 /// the system, but for the language `saved_language` when one is given.
 fn settings_run(

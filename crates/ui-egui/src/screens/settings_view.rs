@@ -1,27 +1,73 @@
-//! The Settings screen's view (docs/07 §11.2 "Settings", §11.7 C1, C7, C9): language, region, the household's currency,
-//! theme, updates and agents, one section each. It reads the [`SettingsModel`] and turns what the user does into
-//! [`SettingsIntent`]s; it changes nothing itself.
+//! The Settings tab of Preferences: its view (docs/07 §11.2 "Settings", §11.7 C1, C7, C9; #563). Four panels, each a
+//! group of settings with its icon and title, two to a row where the window is wide enough and one to a row where it is
+//! not: language and region, with the household's currency as one line; appearance, the theme and "Patterns on charts"
+//! (#556); updates and privacy; and AI agents, with how to connect one in a fold. It reads the [`SettingsModel`] and
+//! turns what the user does into [`SettingsIntent`]s; it changes nothing itself.
 
-use super::settings::{AUTO, LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, THEME_VARIABLE, Theme};
+use super::settings::{LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, Theme};
 use crate::flat;
 use crate::format::money;
 use crate::i18n::{tr, trf};
-use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
+use craft::behavior::{ColumnWidth, IconId};
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{
+    Bind, Entry, Gap, LeastWidth, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing,
+};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, Help};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout::CellAlign;
+use craft::ui::layout_components::{Grid, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Env;
+use craft::ui::sections::Section;
 use craft::ui::text::TextField;
 use retirecraft_money::Style;
 
 /// The command an agent's client runs, which is a command and not a translation.
-const MCP_COMMAND: &str = "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>";
+pub const MCP_COMMAND: &str = "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>";
+
+/// The icon of the Language and region panel.
+const LANGUAGE_ICON: IconId = IconId::new("globe");
+/// The icon of the Appearance panel.
+const APPEARANCE_ICON: IconId = IconId::new("palette");
+/// The icon of the Updates and privacy panel.
+const UPDATES_ICON: IconId = IconId::new("refresh");
+/// The icon of the AI agents panel.
+const AGENTS_ICON: IconId = IconId::new("sparkles");
+
+/// The panels' columns: two where two fit, else one.
+const ONE: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
+const TWO: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// The panels, in reading order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    LanguageAndRegion,
+    Appearance,
+    Updates,
+    Agents,
+}
+
+impl Group {
+    const ALL: [Group; 4] = [Group::LanguageAndRegion, Group::Appearance, Group::Updates, Group::Agents];
+
+    /// The panel's title and icon.
+    fn panel(self) -> Panel {
+        let (title, icon) = match self {
+            Group::LanguageAndRegion => (tr("Language and region"), LANGUAGE_ICON),
+            Group::Appearance => (tr("Appearance"), APPEARANCE_ICON),
+            Group::Updates => (tr("Updates and privacy"), UPDATES_ICON),
+            Group::Agents => (tr("AI agents"), AGENTS_ICON),
+        };
+        Panel::new(title).icon(icon)
+    }
+}
 
 /// The Settings screen: its view model and the region as typed.
 #[derive(Default)]
@@ -53,29 +99,70 @@ impl SettingsScreen {
         // The body may run twice in a pass: what the real run asked for is what counts.
         let intents = shown.settle(|_, intents| std::mem::take(intents)).unwrap_or_default();
         for intent in intents {
+            if intent == SettingsIntent::CopyAgentCommand {
+                ui.ctx().copy_text(MCP_COMMAND.to_owned());
+            }
             self.model.apply(intent, shell);
         }
         // A measuring run makes no announcement and leaves them for the real run.
         pass::announce(ui.ctx(), || self.model.take_announcements());
     }
 
-    /// The page; what the user asked.
+    /// The page: the four panels, two to a row where two fit, each row as high as its taller panel; what the user
+    /// asked.
     fn page(&mut self, ui: &mut Ui, shell: &ShellModel) -> Vec<SettingsIntent> {
         let mut intents = Vec::new();
-        self.language_and_region(ui, &mut intents);
-        currency(ui, &self.model);
-        self.theme(ui, &mut intents);
-        self.updates(ui, shell, &mut intents);
-        agents(ui);
+        // The grid takes the whole width it is given, else a measuring run sizes its columns from the panels' own width.
+        let room = ui.available_width();
+        if room.is_finite() {
+            ui.set_min_width(room);
+        }
+        let tokens = Env::of(ui).tokens.clone();
+        let (least, gap) = (LeastWidth::Dialog.points(&tokens), tokens.space.gap.section);
+        let columns = if ui.available_width() >= 2.0 * least + gap { 2 } else { 1 };
+        let id = ui.scope_id().with("settings-panel-heights").with(columns);
+        let kept: Vec<f32> = ui.ctx().data(|d| d.get_temp::<Vec<f32>>(id)).unwrap_or_default();
+        let mut heights = vec![0.0_f32; Group::ALL.len().div_ceil(columns)];
+        let layout = if columns == 2 { TWO } else { ONE };
+        Grid::new(layout).sizing(Sizing::FillWidth).cells(CellAlign::Top).gap(Gap::Section).show(ui, |ui, _| {
+            for (at, group) in Group::ALL.into_iter().enumerate() {
+                let row = at / columns;
+                let mut panel = group.panel();
+                // Side by side, a panel is as high as the taller of its row, as the last pass measured them.
+                if columns > 1
+                    && let Some(height) = kept.get(row).copied().filter(|h| *h > 0.0)
+                {
+                    panel = panel.least_height(height);
+                }
+                let (asked, natural) = panel.show_measured(ui, |ui| {
+                    let mut asked = Vec::new();
+                    match group {
+                        Group::LanguageAndRegion => self.language_and_region(ui, &mut asked),
+                        Group::Appearance => self.appearance(ui, &mut asked),
+                        Group::Updates => self.updates(ui, shell, &mut asked),
+                        Group::Agents => agents(ui, &mut asked),
+                    }
+                    asked
+                });
+                intents.extend(asked.unwrap_or_default());
+                if let Some(tallest) = heights.get_mut(row) {
+                    *tallest = tallest.max(natural);
+                }
+            }
+        });
+        // A height that changed is the panels' next pass's: the window draws again to give it them (as the task tiles
+        // do, until craft-libs gives a grid with equal heights, CL-29).
+        let moved = kept.len() != heights.len() || kept.iter().zip(&heights).any(|(was, now)| (was - now).abs() > 0.5);
+        if columns > 1 && pass::real(ui.ctx()) && moved {
+            ui.ctx().data_mut(|d| d.insert_temp(id, heights));
+            ui.ctx().request_discard("the settings panels' row heights changed");
+        }
         intents
     }
 
-    /// Language and region: two settings, neither set from the other (§12.1, R15).
+    /// Language and region: two settings, neither set from the other (§12.1, R15), and the household's currency as a
+    /// line, shown and not changed, for it belongs to the household.
     fn language_and_region(&mut self, ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
-        outline::heading(ui, tr("Language and region"));
-        Text::new(tr("Language, region and currency are separate settings: changing one never changes another."))
-            .shade(Shade::Muted)
-            .show(ui);
         let entries: Vec<Entry<String>> =
             self.model.languages().into_iter().map(|(tag, name)| Entry::new(tag, name)).collect();
         let mut language = self.model.language_key();
@@ -91,13 +178,15 @@ impl SettingsScreen {
             run_note(ui, used, LANGUAGE_VARIABLE);
         }
 
+        // craft-libs CL-34: craft-i18n gives no list of the regions it can format, with their names, so the region is
+        // typed as a tag. Undo: a list of regions by name, "Follow the system (…)" first and "Other…" last.
         let label = tr("Region");
         let help = match self.model.region_problem() {
             Some(problem) => Help::Status(Tone::Bad, problem.to_owned().into()),
             None => Help::Text(
                 trf(
-                    "How numbers and dates are written: a locale tag such as en-GB, or {auto} to follow the system ({system}). Press Enter to apply.",
-                    &[("auto", AUTO), ("system", &SettingsModel::system_region())],
+                    "A region code such as en-GB or en-US, or auto to follow the system ({system}). It applies when you press Enter or leave the box.",
+                    &[("system", &SettingsModel::system_region())],
                 )
                 .into(),
             ),
@@ -110,12 +199,20 @@ impl SettingsScreen {
         if let Some(used) = &run.region {
             run_note(ui, used, REGION_VARIABLE);
         }
-        Text::new(trf("A number in this region: {example}", &[("example", &self.model.number_example())])).show(ui);
+        let number = self.model.number_example();
+        let example = match self.model.currency() {
+            Some(Ok(found)) => trf(
+                "Numbers look like {number} and amounts like {amount}.",
+                &[("number", &number), ("amount", &money(&found.code, 1_234_567.89, Style::Full))],
+            ),
+            _ => trf("Numbers look like {number}.", &[("number", &number)]),
+        };
+        Text::new(example).show(ui);
+        currency(ui, &self.model);
     }
 
-    /// The theme.
-    fn theme(&mut self, ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
-        outline::heading(ui, tr("Appearance"));
+    /// Appearance: the theme, and whether the charts' fills carry patterns (#556).
+    fn appearance(&mut self, ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
         let entries: Vec<Entry<Theme>> = Theme::ALL.iter().map(|theme| Entry::new(*theme, theme.title())).collect();
         let mut theme = self.model.prefs().theme;
         let label = tr("Theme");
@@ -126,17 +223,37 @@ impl SettingsScreen {
             intents.push(SettingsIntent::SetTheme(theme));
         }
         if let Some(used) = self.model.run().theme {
-            run_note(ui, used.title(), THEME_VARIABLE);
+            launch_note(
+                ui,
+                trf("This window started in {theme}, from its launch settings.", &[("theme", used.title())]),
+            );
+        }
+
+        let mut patterns = self.model.prefs().patterns;
+        let help = tr(
+            "Adds a hatched pattern to each part of a chart, so the parts can be told apart without relying on colour.",
+        );
+        let out = Checkbox::new(Bind::bound(&mut patterns)).label(tr("Patterns on charts")).description(help).show(ui);
+        if let Some(on) = out.events.committed().copied() {
+            intents.push(SettingsIntent::SetPatterns(on));
+        }
+        Text::new(help).shade(Shade::Muted).show(ui);
+        if let Some(used) = self.model.run().patterns {
+            let note = if used {
+                tr("This window started with patterns on charts, from its launch settings.")
+            } else {
+                tr("This window started without patterns on charts, from its launch settings.")
+            };
+            launch_note(ui, note.to_owned());
         }
     }
 
-    /// Updates: the version, and the update check, which runs only when asked for (R16).
+    /// Updates and privacy: the version, and the update check, which runs only when asked for (R16).
     fn updates(&mut self, ui: &mut Ui, shell: &ShellModel, intents: &mut Vec<SettingsIntent>) {
-        outline::heading(ui, tr("Updates"));
         match self.model.about(shell) {
             Ok(about) => {
                 Text::new(trf(
-                    "This is RetireCraft {version}, with engine {engine}.",
+                    "RetireCraft {version} (engine {engine})",
                     &[("version", &about.version), ("engine", &about.engine_version)],
                 ))
                 .show(ui);
@@ -145,11 +262,6 @@ impl SettingsScreen {
                 Notice::new(Tone::Bad, trf("The version could not be read: {why}", &[("why", why)])).show(ui);
             }
         }
-        Text::new(tr(
-            "The update check is the only thing RetireCraft would ever use the network for, and only when you ask. RetireCraft sends no telemetry.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
         let check = flat::icon_button(tr("Check for updates"), flat::AGAIN)
             .description(tr("Asks whether a newer release of RetireCraft exists."))
             .show(ui);
@@ -159,6 +271,11 @@ impl SettingsScreen {
         if let Some(status) = self.model.update_status() {
             Text::new(status.to_owned()).show(ui);
         }
+        Text::new(tr(
+            "RetireCraft uses the network only to check for updates, and only when you ask. It sends no telemetry.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
     }
 }
 
@@ -172,25 +289,21 @@ fn run_note(ui: &mut Ui, used: &str, variable: &str) {
     .show(ui);
 }
 
-/// The household's currency: shown, not changed, for it belongs to the household (§12.1).
+/// Says what the window started with in place of the saved setting above, in muted type.
+fn launch_note(ui: &mut Ui, note: String) {
+    Text::new(note).shade(Shade::Muted).show(ui);
+}
+
+/// The household's currency, one muted line: shown, not changed, for it belongs to the household (§12.1).
 fn currency(ui: &mut Ui, model: &SettingsModel) {
-    outline::heading(ui, tr("Currency"));
     match model.currency() {
         None => {
-            Text::new(tr("No household is open, so there is no currency to show.")).show(ui);
+            Text::new(tr("No household is open, so there is no currency to show.")).shade(Shade::Muted).show(ui);
         }
         Some(Ok(found)) => {
             Text::new(trf(
-                "{household} plans in {currency}. An amount in this region: {example}",
-                &[
-                    ("household", &found.household),
-                    ("currency", &found.code),
-                    ("example", &money(&found.code, 1_234_567.89, Style::Full)),
-                ],
-            ))
-            .show(ui);
-            Text::new(tr(
-                "The currency belongs to the household and is chosen when the household is created. It can't be changed here, and it is never taken from the region or the language.",
+                "{household} plans in {currency}. A household's currency is set when it is created.",
+                &[("household", &found.household), ("currency", &found.code)],
             ))
             .shade(Shade::Muted)
             .show(ui);
@@ -201,17 +314,23 @@ fn currency(ui: &mut Ui, model: &SettingsModel) {
     }
 }
 
-/// Agents: how an agent reaches RetireCraft, and the folders it may use, which are given each time it starts.
-fn agents(ui: &mut Ui) {
-    outline::heading(ui, tr("Agents"));
-    Text::new(trf(
-        "An AI agent uses RetireCraft through its MCP server, which the agent's client starts with {command}. The agent may read files only inside the read folder and write files only inside the write folder, and the server refuses to start without both.",
-        &[("command", MCP_COMMAND)],
-    ))
-    .show(ui);
-    Text::new(tr(
-        "The folders are given each time the server starts. They can't be chosen here yet, and the window itself does not let agents in.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
+/// AI agents: one line, and how to connect one in a fold that starts closed: the command, which can be copied, and the
+/// folders it may use, which are given each time it starts.
+fn agents(ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
+    Text::new(tr("An AI agent can use RetireCraft through its MCP server, limited to folders you name.")).show(ui);
+    Section::new(tr("How to connect an agent")).id_salt("settings_agents").initially_open(false).show(ui, |ui, _| {
+        Text::new(tr("The agent's client starts the server with this command:")).show(ui);
+        Text::new(MCP_COMMAND).show(ui);
+        let copy = flat::icon_button(tr("Copy the command"), flat::COPY)
+            .description(tr("Puts the command on the clipboard, to paste into the agent's client."))
+            .show(ui);
+        if copy.clicks > 0 {
+            intents.push(SettingsIntent::CopyAgentCommand);
+        }
+        Text::new(tr(
+            "The agent may read files only inside the read folder and write files only inside the write folder, and the server refuses to start without both. The folders are given each time the server starts, not here, and the window itself does not let agents in.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    });
 }
