@@ -1,4 +1,4 @@
-//! The screens of the left rail (docs/07 §11.1, §11.2): eight destinations in three groups, each with its views,
+//! The screens of the left rail (docs/07 §11.1, §11.2): nine destinations in three groups, each with its views,
 //! Preferences at the rail's foot, and Start, which is shown when no household is open.
 
 use crate::i18n::tr;
@@ -20,6 +20,8 @@ pub enum View {
     TaxYear,
     /// The timeline of dated entries.
     Timeline,
+    /// Net worth by kind of wealth, from the recorded history to the plan's end (#537).
+    NetWorth,
     /// The Events hub: a table of the events, then its task tiles.
     Events,
     /// Accounts and their balances.
@@ -56,6 +58,8 @@ pub enum Destination {
     Events,
     /// The timeline.
     Timeline,
+    /// Net worth by kind of wealth, from the recorded history to the plan's end (#537).
+    NetWorth,
     /// Cash flow and the Tax year inspector.
     CashFlow,
     /// Scenarios and Withdrawals.
@@ -97,7 +101,7 @@ impl Group {
             Group::YourDetails => {
                 &[Destination::Income, Destination::Accounts, Destination::Spending, Destination::Events]
             }
-            Group::Check => &[Destination::Timeline, Destination::CashFlow],
+            Group::Check => &[Destination::Timeline, Destination::NetWorth, Destination::CashFlow],
             Group::YourPlan => &[Destination::Scenarios, Destination::Overview],
         }
     }
@@ -105,12 +109,13 @@ impl Group {
 
 impl Destination {
     /// The rail's destinations, in its order (§11.1): the groups' top to bottom, then Preferences at the foot.
-    pub const ALL: [Destination; 9] = [
+    pub const ALL: [Destination; 10] = [
         Destination::Income,
         Destination::Accounts,
         Destination::Spending,
         Destination::Events,
         Destination::Timeline,
+        Destination::NetWorth,
         Destination::CashFlow,
         Destination::Scenarios,
         Destination::Overview,
@@ -125,6 +130,7 @@ impl Destination {
             Destination::Spending => &[View::Expenses, View::SpendingRule],
             Destination::Events => &[View::Events],
             Destination::Timeline => &[View::Timeline],
+            Destination::NetWorth => &[View::NetWorth],
             Destination::CashFlow => &[View::CashFlow, View::TaxYear],
             Destination::Scenarios => &[View::Scenarios, View::Withdrawals],
             Destination::Overview => &[View::Overview, View::Uncertainty],
@@ -152,7 +158,9 @@ impl Destination {
             Destination::Scenarios => tr("Plans"),
             Destination::Preferences => tr("Preferences"),
             Destination::Spending => tr("Spending"),
-            Destination::Income | Destination::Events | Destination::Timeline => self.first().title(),
+            Destination::Income | Destination::Events | Destination::Timeline | Destination::NetWorth => {
+                self.first().title()
+            }
         }
     }
 
@@ -164,6 +172,7 @@ impl Destination {
             Destination::Spending => "droplet",
             Destination::Events => "flag",
             Destination::Timeline => "calendar",
+            Destination::NetWorth => "chart_line",
             Destination::CashFlow => "list",
             Destination::Scenarios => "compass",
             Destination::Overview => "gauge",
@@ -189,6 +198,7 @@ impl View {
         View::CashFlow,
         View::TaxYear,
         View::Timeline,
+        View::NetWorth,
         View::Events,
         View::Accounts,
         View::HomeAndDebts,
@@ -210,6 +220,7 @@ impl View {
             View::CashFlow => "cashflow",
             View::TaxYear => "taxyear",
             View::Timeline => "timeline",
+            View::NetWorth => "networth",
             View::Events => "events",
             View::Accounts => "accounts",
             View::HomeAndDebts => "homedebts",
@@ -238,6 +249,7 @@ impl View {
             View::CashFlow => tr("Cash flow"),
             View::TaxYear => tr("Tax year"),
             View::Timeline => tr("Timeline"),
+            View::NetWorth => tr("Net worth"),
             View::Events => tr("Events"),
             View::Accounts => tr("Accounts"),
             View::HomeAndDebts => tr("Home and debts"),

@@ -1136,6 +1136,9 @@ pub struct ChartPick {
     pub index: usize,
     /// The period whose bar or point was clicked this pass. The slider reaches the same periods by keyboard.
     pub clicked: Option<usize>,
+    /// The chart's first Tab stop: its first layer switch, with the controls on, else its slider. `None` when nothing
+    /// was charted, or in a measuring run.
+    pub first: Option<Id>,
 }
 
 /// Draws `chart` in a panel titled by its heading (#347): the picture named by a summary in words, a key, a slider that
@@ -1258,9 +1261,12 @@ fn series_body(
         return ChartPick::default();
     }
     // The controls first, after the heading and before the picture in the order of Tab (#536).
-    let (view, ranges) = match chart.parts.controls {
-        Some(controls) => (controls_row(ui, key, chart, controls, buffers), controls.ranges),
-        None => (ChartView::default(), &[][..]),
+    let (view, ranges, first_switch) = match chart.parts.controls {
+        Some(controls) => {
+            let (view, first) = controls_row(ui, key, chart, controls, buffers);
+            (view, controls.ranges, first)
+        }
+        None => (ChartView::default(), &[][..], None),
     };
     let shown = Shown::of(chart, &view, ranges);
     let parts = shown.parts();
@@ -1419,12 +1425,15 @@ fn series_body(
         let said = current.clone();
         pass::announce(ui.ctx(), || [said]);
     }
+    let mut slider_id = None;
     Field::new(chart.point.to_owned()).show(ui, |ui, _| {
-        Slider::new(Bind::bound(&mut selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        let slider = Slider::new(Bind::bound(&mut selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        slider_id = Some(slider.response.id);
     });
     let local = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
     *buffers.points.entry(key.to_owned()).or_default() = (first + local) as f64;
-    let pick = ChartPick { index: first + local, clicked: clicked.map(|at| first + at) };
+    let pick =
+        ChartPick { index: first + local, clicked: clicked.map(|at| first + at), first: first_switch.or(slider_id) };
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
     // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.

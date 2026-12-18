@@ -299,6 +299,14 @@ impl Recorded {
     }
 }
 
+/// Where each of `months` falls on a chart's axis of time: the months since the first, so two months two years apart
+/// lie twelve times as far apart as two a month apart. The one place every chart of dated months takes it from.
+pub fn month_places(months: &[Month]) -> Vec<f64> {
+    let count = |m: &Month| i64::from(m.year) * 12 + i64::from(m.month);
+    let Some(first) = months.first().map(count) else { return Vec::new() };
+    months.iter().map(|m| (count(m) - first) as f64).collect()
+}
+
 /// The amount recorded latest on or before `month`.
 fn at_or_before(observations: &[(Month, f64)], month: Month) -> Option<f64> {
     observations.iter().filter(|(m, _)| *m <= month).max_by_key(|(m, _)| *m).map(|(_, v)| *v)

@@ -208,7 +208,7 @@ const LAST: &str = "Simulated paths that last";
 fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'static str])> {
     let means: &[&str] = &["Add spending", "Add an account", "Add income"];
     Some(match view {
-        View::Overview | View::Uncertainty | View::CashFlow | View::TaxYear => (&[NEEDS], means),
+        View::Overview | View::Uncertainty | View::CashFlow | View::TaxYear | View::NetWorth => (&[NEEDS], means),
         View::Withdrawals => (&[NEEDS, "No conversions: no money is moved between accounts."], means),
         // Spending's own need is added on Expenses, in the expense task its tile opens, which says there is nothing yet;
         // the hub's chart, the projection's spending, says in its place what the plan still needs, linking to the rest

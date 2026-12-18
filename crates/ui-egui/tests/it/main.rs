@@ -23,6 +23,7 @@ mod household;
 mod hub;
 mod income;
 mod manage;
+mod net_worth;
 mod outline;
 mod override_task;
 mod overview;

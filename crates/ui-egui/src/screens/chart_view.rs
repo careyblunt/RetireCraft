@@ -29,7 +29,7 @@ use crate::pass;
 use crate::shell::results::Month;
 use craft::egui::accesskit::Role;
 use craft::egui::{
-    Color32, CornerRadius, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -300,21 +300,22 @@ fn layers<'a>(chart: &SeriesChart<'a>) -> Vec<&'a str> {
     chart.series.iter().map(|(name, _)| name.as_str()).chain(chart.parts.line.map(|l| l.label())).collect()
 }
 
-/// Draws the row of `controls` over `chart`, kept under `key`, and returns what they are set to after this pass: a
-/// switch for each layer, "Show all layers" while one is hidden, and the years shown when the screen offers a range.
-/// Each change is said through a live region.
+/// Draws the row of `controls` over `chart`, kept under `key`, and returns what they are set to after this pass, with
+/// the first switch, the row's first Tab stop: a switch for each layer, "Show all layers" while one is hidden, and the
+/// years shown when the screen offers a range. Each change is said through a live region.
 pub(super) fn controls_row(
     ui: &mut Ui,
     key: &str,
     chart: &SeriesChart<'_>,
     controls: ChartControls<'_>,
     buffers: &mut Buffers,
-) -> ChartView {
+) -> (ChartView, Option<Id>) {
     let mut view = buffers.chart_view(key);
     let names = layers(chart);
     let mut said: Option<String> = None;
     let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
     let swatches = swatches(chart);
+    let mut first_switch = None;
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
         flat(ui, |ui| {
             let mut first: Option<Response> = None;
@@ -323,6 +324,7 @@ pub(super) fn controls_row(
                 let switch = layer_switch(ui, (key, k), &style, name, *swatch, on);
                 if first.is_none() {
                     first = switch.clone();
+                    first_switch = first.as_ref().map(|f| f.id);
                 }
                 if switch.is_some_and(|s| s.clicked()) {
                     if on {
@@ -374,7 +376,7 @@ pub(super) fn controls_row(
         pass::announce(ui.ctx(), || [said]);
     }
     buffers.set_chart_view(key, view.clone());
-    view
+    (view, first_switch)
 }
 
 /// The ranges a plan's chart over periods starting at `starts` (each `YYYY-MM`) offers: to each person's retirement

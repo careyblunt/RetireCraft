@@ -10,6 +10,7 @@
 //! thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
+use crate::flat;
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
 use crate::overview::{self, Facts, OverviewModel};
@@ -207,6 +208,8 @@ pub struct ProjectionScreen {
     needs: Vec<Need>,
     /// The form a button of what the plan still needs asked for, for the shell to open.
     wants_form: Option<AddForm>,
+    /// The link to Net worth was pressed, for the shell to open it (#537).
+    wants_net_worth: bool,
 }
 
 impl ProjectionScreen {
@@ -255,6 +258,7 @@ impl ProjectionScreen {
             panel_count: None,
             needs: Vec::new(),
             wants_form: None,
+            wants_net_worth: false,
         };
         screen.start(false);
         screen
@@ -307,6 +311,11 @@ impl ProjectionScreen {
     /// Whether the screen's "Show all warnings" was pressed since the last call, for the shell to open its panel.
     pub fn take_panel_request(&mut self) -> bool {
         std::mem::take(&mut self.wants_panel)
+    }
+
+    /// Whether the link to Net worth was pressed since the last call, for the shell to open it (#537).
+    pub fn take_net_worth_request(&mut self) -> bool {
+        std::mem::take(&mut self.wants_net_worth)
     }
 
     /// Shows the fan as a table, or as the chart: what the "Show as table" toggle does, for scripts and tests.
@@ -549,6 +558,7 @@ impl ProjectionScreen {
             let mut edits: Vec<(String, Value)> = Vec::new();
             let mut panel = false;
             let mut form = None;
+            let mut net_worth = false;
             if let Some(output) = &self.output {
                 heading(ui, output, self.shown_what_if);
             }
@@ -573,6 +583,15 @@ impl ProjectionScreen {
                         needs::needs_spending(ui);
                     }
                     overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table);
+                    // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
+                    if self.hosted {
+                        let link = flat::icon_button(tr("See what net worth is made of"), flat::ROW_CLOSED)
+                            .description(tr(
+                                "Opens Net worth: accounts, property and debts on one path, from what is recorded to the plan's end.",
+                            ))
+                            .show(ui);
+                        net_worth = link.clicks > 0;
+                    }
                     overview::show_key_dates(ui, model);
                     let total = self.panel_count.unwrap_or(model.warning_total);
                     panel = overview::show_top_warnings(ui, model, total);
@@ -580,11 +599,12 @@ impl ProjectionScreen {
                 });
                 figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
-            (edits, panel, form)
+            (edits, panel, form, net_worth)
         });
         // The real run's edits, once, after it (`Inner::settle`).
-        let (edits, panel, form) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
+        let (edits, panel, form, net_worth) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
         self.wants_panel |= panel;
+        self.wants_net_worth |= net_worth;
         self.wants_form = self.wants_form.or(form);
         let edits = match &self.output {
             Some(output) => scenario_edits(&output.scenario_fields, &values(output, &self.draft), edits),
@@ -836,7 +856,7 @@ fn field_control(
 }
 
 /// Why the last run failed, in words for the person, with each problem's path.
-fn failure_notice(ui: &mut Ui, failure: &Failure) {
+pub(crate) fn failure_notice(ui: &mut Ui, failure: &Failure) {
     if let Some((index, op)) = &failure.edit {
         Notice::new(Tone::Warn, what_if_refusal(*index, op, failure)).show(ui);
         return;
