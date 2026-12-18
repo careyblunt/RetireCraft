@@ -12,6 +12,7 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_charts::{AxisRow, EventMark, LegendSwatch, Overline, StackedBar};
 use retirecraft_ops::households;
+use retirecraft_ui::chart::ChartPatterns;
 use retirecraft_ui::screens::chart_view::{Shown, plan_ranges, retirement_ranges, swatches};
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::fields::{
@@ -481,7 +482,121 @@ fn each_switch_and_the_key_line_say_a_name_can_be_selected_only_when_the_control
         };
         series_chart(ui, "test.plain", &chart, &mut buffers.borrow_mut());
     });
+    // With patterns on, as this test was written for: the key line names the fill patterns (#556).
+    plain.root_value(ChartPatterns(true));
     plain.window(vec2(1280.0, 1400.0)).idle(4);
     assert!(plain.texts().iter().any(|t| t.text.contains("fill pattern")), "the key line is drawn");
     assert!(!says(&plain), "but says nothing of selecting with no controls");
+}
+
+/// The chart's key line says how its bars are told apart as the "Patterns on charts" setting has them (#556): by fill
+/// pattern with it on, by colour alone with it off, the default.
+#[test]
+fn the_key_line_names_the_fill_patterns_only_while_they_are_drawn() {
+    let draw = |patterns: Option<bool>| {
+        key_line_says(patterns, series())
+            .map(|said| (said.contains("its own fill pattern"), said.contains("its own colour")))
+    };
+    assert_eq!(draw(Some(true)), Some((true, false)), "on, the key line names the patterns");
+    assert_eq!(draw(Some(false)), Some((false, true)), "off, it names the colours");
+    assert_eq!(draw(None), Some((false, true)), "and off is where nothing sets it");
+}
+
+/// With patterns off, a chart of more layers than colours hatches those whose colour repeats (#201), and its key line
+/// says so.
+#[test]
+fn the_key_line_says_a_layer_whose_colour_repeats_is_hatched_when_patterns_are_off() {
+    let many: Vec<(String, Vec<f64>)> = (0..12).map(|i| (format!("Layer {i}"), vec![10.0; 6])).collect();
+    let said = key_line_says(Some(false), many).unwrap_or_default();
+    assert!(said.contains("repeats an earlier series' is hatched"), "{said}");
+    let said = key_line_says(Some(false), series()).unwrap_or_default();
+    assert!(!said.contains("hatched"), "a chart whose layers each have a colour says nothing of it: {said}");
+}
+
+/// The key line of a stacked chart of `series`, drawn with patterns as `patterns` sets them.
+fn key_line_says(patterns: Option<bool>, series: Vec<(String, Vec<f64>)>) -> Option<String> {
+    let labels = labels();
+    let mut window = Fixture::new(move |ui| {
+        let chart = SeriesChart {
+            heading: HEADING,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Stacked,
+            currency: "GBP",
+            shares: false,
+            point: "Year shown",
+            parts: ChartParts::default(),
+        };
+        series_chart(ui, "test.key", &chart, &mut Buffers::default());
+    });
+    if let Some(on) = patterns {
+        window.root_value(ChartPatterns(on));
+    }
+    window.window(vec2(1280.0, 1400.0)).idle(4);
+    window.texts().iter().map(|t| t.text.clone()).find(|t| t.starts_with("Each bar piles"))
+}
+
+/// The straight segments painted in `window` whose bounds `within` takes, nested lists opened: the pattern lines among
+/// them come and go with the "Patterns on charts" setting (#556), while the axes and the grid stay.
+pub fn segments_in(window: &mut Fixture, within: &dyn Fn(craft::egui::Rect) -> bool) -> usize {
+    use craft::egui::Shape;
+    let mut shapes: Vec<Shape> = window.frame_shapes();
+    let mut count = 0;
+    while let Some(shape) = shapes.pop() {
+        match shape {
+            Shape::Vec(inner) => shapes.extend(inner),
+            Shape::LineSegment { .. } if within(shape.visual_bounding_rect()) => count += 1,
+            _ => {}
+        }
+    }
+    count
+}
+
+/// The rects of the nodes with `role` whose name `pick` takes.
+pub fn rects_of(window: &mut Fixture, role: AccessRole, pick: &dyn Fn(&str) -> bool) -> Vec<craft::egui::Rect> {
+    let tree = window.tree();
+    let keys: Vec<_> =
+        tree.with_role(Role::Node(role)).into_iter().filter(|k| tree.name_of(*k).is_some_and(pick)).collect();
+    keys.into_iter().filter_map(|k| window.target(k).map(|t| t.rect)).collect()
+}
+
+/// The pattern lines (as segments) in a stacked chart with its switches, drawn with patterns as `on` sets them: those
+/// in the picture, then those in the switches' swatches.
+fn chart_and_swatch_lines(on: bool) -> (usize, usize) {
+    let buffers = Rc::new(RefCell::new(Buffers::default()));
+    let (labels, series, ranges) = (labels(), series(), ranges());
+    let mut window = Fixture::new(move |ui| {
+        let chart = SeriesChart {
+            heading: HEADING,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Stacked,
+            currency: "GBP",
+            shares: false,
+            point: "Year shown",
+            parts: ChartParts {
+                controls: Some(ChartControls { ranges: &ranges, kept: None, lead: None }),
+                ..ChartParts::default()
+            },
+        };
+        series_chart(ui, "test.patterns", &chart, &mut buffers.borrow_mut());
+    });
+    window.root_value(ChartPatterns(on));
+    window.window(vec2(1280.0, 1400.0)).idle(4);
+    let names: Vec<String> = self::series().into_iter().map(|(name, _)| name).collect();
+    let picture = rects_of(&mut window, AccessRole::Image, &|n| n.starts_with(HEADING));
+    let switches = rects_of(&mut window, AccessRole::Button, &|n| names.iter().any(|s| s == n));
+    assert!(!picture.is_empty() && switches.len() == names.len(), "the picture and a switch for each layer");
+    let inside =
+        |rects: &[craft::egui::Rect], r: craft::egui::Rect| rects.iter().any(|a| a.expand(1.0).contains_rect(r));
+    (segments_in(&mut window, &|r| inside(&picture, r)), segments_in(&mut window, &|r| inside(&switches, r)))
+}
+
+/// The series chart and each switch's swatch draw the fill patterns as the setting has them (#556): more lines with
+/// it on, in the picture and in the swatches.
+#[test]
+fn the_chart_and_its_switches_draw_fill_patterns_only_with_the_setting_on() {
+    let (off, on) = (chart_and_swatch_lines(false), chart_and_swatch_lines(true));
+    assert!(on.0 > off.0, "the picture's layers are hatched with it on: {off:?} → {on:?}");
+    assert!(on.1 > off.1, "and so are the swatches: {off:?} → {on:?}");
 }

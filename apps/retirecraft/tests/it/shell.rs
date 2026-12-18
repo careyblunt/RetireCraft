@@ -227,6 +227,76 @@ fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_lef
     assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag(tag), "and money is written for it");
 }
 
+#[test]
+fn patterns_on_charts_set_on_the_settings_screen_are_saved_and_drawn_from_the_next_frame() {
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { view: View::Settings, ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    assert!(!app.borrow().patterns() && !app.borrow().prefs().appearance.patterns, "off by default (#556)");
+    assert!(!drawn_patterns(&app.borrow()), "and a chart under the app's root draws none");
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Patterns on charts") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(&window).starts_with("Patterns on charts"), "Tab reaches the setting");
+    window.key(Key::Space, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert!(after.appearance.patterns, "the setting is saved");
+    assert!(app.borrow().patterns(), "and the charts draw with it");
+    assert!(drawn_patterns(&app.borrow()), "a chart under the app's next root draws them");
+    assert_eq!(after.appearance.mode, "system", "the theme is left alone");
+}
+
+/// Whether a chart drawn under `app`'s root for the next frame draws fill patterns, as every chart reads them.
+fn drawn_patterns(app: &App) -> bool {
+    let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+    let probe = seen.clone();
+    let mut window = Fixture::new(move |ui| probe.set(retirecraft_ui::chart::patterns(ui)));
+    window.root(app.root()).idle(1);
+    seen.get()
+}
+
+/// A run that chose the patterns says so until the setting is changed on the screen, which then is the one in use.
+#[test]
+fn the_patterns_launch_note_goes_once_the_setting_is_changed() {
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { view: View::Settings, patterns: Some(false), ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let note = "started without patterns on charts";
+    assert!(labels(&window).iter().any(|l| l.contains(note)), "the run's choice is said: {:?}", labels(&window));
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Patterns on charts") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    window.key(Key::Space, Modifiers::NONE).idle(3);
+    assert!(app.borrow().patterns(), "the change is in use");
+    let shown = labels(&window);
+    assert!(!shown.iter().any(|l| l.contains("patterns on charts, from its launch")), "the note is gone: {shown:?}");
+}
+
+#[test]
+fn a_run_that_chose_the_patterns_uses_them_over_the_saved_setting() {
+    let (mut store, report) = open(false);
+    store.update(|prefs| prefs.appearance.patterns = true);
+    let app = App::new(store, &report, &Launch { patterns: Some(false), ..Launch::default() });
+    assert!(!app.patterns(), "RETIRECRAFT_PATTERNS=off is drawn");
+    assert!(app.prefs().appearance.patterns, "and the saved setting is not written");
+}
+
 /// The window on Settings for a run whose environment chose `language` and `region`, over saved settings that follow
 /// the system, but for the language `saved_language` when one is given.
 fn settings_run(

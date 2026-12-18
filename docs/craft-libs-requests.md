@@ -52,6 +52,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-31 | craft-ui `ui-contract`: icons | Icons that show a person: `person`, `people` and `child` | Create steps 2 and 3 use `star` and `sun` (#427) | Low |
 | CL-32 | craft-ui `ui-widgets`: list row trailing parts | A trailing part the app can give the focus to, by an id the row reports for it | When a task opened from a row's trailing part closes, the focus goes back to the row, not to the part (Households' "Change", #457) | Low |
 | CL-33 | craft-ui `ui-widgets`: `DatePicker` | Open an empty field's calendar on a month the app gives, other than today | None; an empty retirement month's calendar opens on today (#470) | Visible gap |
+| CL-34 | craft-i18n `Region` | A list of the regions it can format, each with its tag and a name | Preferences takes the region as a tag in a box, with clearer help (#563) | Visible gap |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -403,6 +404,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** a prop on `DatePicker`, such as `opens_at(PickedDate)`, for the page an empty field's calendar opens on. It would neither set the value nor change today: the field stays empty until a month is picked, and today keeps its ring and its link.
 - **Workaround:** none. An empty retirement month's calendar opens on today, which the window now sets (#470). `docs/gaps.d/470-retirement-calendar-page.md` tracks it.
 - **Undo:** give the retirement month fields (Create step 4, and Plans' retirement dates) the month to open on, and remove the gap entry. Which month that is also needs a pack to name its retirement-like milestone, a contract change that entry describes.
+
+### CL-34: craft-i18n gives no list of the regions it can format, with their names
+
+- **Part:** craft-i18n `Region` (`crates/i18n/src/region.rs`), at rev 58cc5b8.
+- **Problem:** `Region` is made from a tag (`Region::from_tag`, `Region::from_setting`, `Region::system`), and nothing public lists the regions craft-i18n can format or names them. Its number data is a private blob (`data/numbers.postcard`), and its locale tables (`data/locales.rs`) are crate-private. #563 asked Preferences to offer the region as a list of regions by name ("Follow the system (United Kingdom)", "United Kingdom", "United States", …), and few users know a locale tag. The app could build a list from ICU data itself, but that would be an app copy of what belongs in craft-i18n (AGENTS rule 9).
+- **We ask for:** a public list of the regions craft-i18n can format, each with its tag, a display name in a given language, and whether it is the system's region.
+- **Workaround (#563):** the Region box on Preferences still takes a tag, with clearer help ("A region code such as en-GB or en-US, or auto to follow the system (…)"), and applies when Enter is pressed or the box loses the focus (`language_and_region` in `crates/ui-egui/src/screens/settings_view.rs`). `docs/gaps.d/563-region-list.md` tracks it.
+- **Undo:** replace the box with a list of the regions by name, "Follow the system (…)" first, and "Other…", which still takes a tag; remove the gap entry.
 
 ## Smaller notes
 

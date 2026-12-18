@@ -1910,7 +1910,7 @@ pub fn named_by_its_heading(window: &Fixture, view: View) {
     let titled: Vec<usize> = headings
         .iter()
         .enumerate()
-        .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+        .filter(|(_, (name, level))| name == view.heading() && *level == Some(1))
         .map(|(at, _)| at)
         .collect();
     assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
@@ -1923,7 +1923,7 @@ pub fn named_by_its_heading(window: &Fixture, view: View) {
 /// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
 fn heads_the_content(window: &Fixture, view: View) -> bool {
     let tree = window.tree();
-    let named = |key| tree.name_of(key) == Some(view.title());
+    let named = |key| tree.name_of(key) == Some(view.heading());
     let content = tree.with_role(Role::GROUP).into_iter().find(|key| named(*key));
     let first = content.and_then(|key| tree.seen_children_of(key).into_iter().next());
     first.is_some_and(|key| {

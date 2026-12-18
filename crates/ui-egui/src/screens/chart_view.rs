@@ -335,7 +335,7 @@ pub(super) fn controls_row(
     let mut view = buffers.chart_view(kept);
     let names = layers(chart);
     let mut said: Option<String> = None;
-    let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
+    let style = crate::chart::with_setting(ui, ChartStyle::from_tokens(&Env::of(ui).tokens));
     let swatches = swatches(chart);
     let mut first_switch = None;
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {

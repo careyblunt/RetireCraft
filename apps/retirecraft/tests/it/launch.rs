@@ -37,6 +37,15 @@ fn a_theme_other_than_light_or_dark_is_refused() {
 }
 
 #[test]
+fn patterns_are_turned_on_or_off_for_a_run_and_any_other_value_is_refused() {
+    let read = |value: &str| parse(args(&[]), env(&[("RETIRECRAFT_PATTERNS", value)]));
+    assert_eq!(read("ON").map(|l| l.patterns), Ok(Some(true)));
+    assert_eq!(read("off").map(|l| l.patterns), Ok(Some(false)));
+    assert_eq!(parse(args(&[]), env(&[])).map(|l| l.patterns), Ok(None), "left out, the saved setting is used");
+    assert_eq!(read("striped").err(), Some(LaunchError::UnknownPatterns("striped".to_owned())));
+}
+
+#[test]
 fn the_language_and_the_region_are_asked_for_apart() {
     let launch = parse(args(&[]), env(&[("RETIRECRAFT_LANG", "en-GB")])).unwrap_or_default();
     assert_eq!((launch.language.as_deref(), launch.region.as_deref()), (Some("en-GB"), None));

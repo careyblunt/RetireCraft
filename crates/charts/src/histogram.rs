@@ -204,7 +204,7 @@ impl<'a> Histogram<'a> {
             }
             let bar = Rect::from_min_max(pos2(left, top), pos2(right, layout.y(0.0)));
             let corners = [bar.left_top(), bar.right_top(), bar.right_bottom(), bar.left_bottom()];
-            fill_polygon(painter, &corners, style.fill(0), style.pattern(0), style.edge(0), style);
+            fill_polygon(painter, &corners, style.fill(0), style.fill_pattern(0), style.edge(0), style);
             painter.rect_stroke(bar, 0.0, Stroke::new(style.grid_width, style.edge(0)), egui::StrokeKind::Inside);
         }
         if let Some(index) = selected.filter(|i| *i < n) {

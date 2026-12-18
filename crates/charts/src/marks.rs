@@ -6,7 +6,7 @@
 //! None of them is told apart by colour alone. The line over the bars has its own dash and marker and a legend entry;
 //! the divider is a dashed rule with its label, and the periods before it are drawn hollow (bars and areas without
 //! their fill, a line's markers as outlines); an event mark is a box holding its label; a stage is a strip with its
-//! own pattern and its label under it. Their colours are [`ChartStyle::overline`] and [`ChartStyle::rule`], which hold
+//! own pattern, or a plain fill with fill patterns off, and its label under it. Their colours are [`ChartStyle::overline`] and [`ChartStyle::rule`], which hold
 //! their contrast over the surface and every fill, and the text colour, which holds its contrast on the surface: the
 //! boxes, strips and rows lie on the surface, outside the plot.
 //!
@@ -452,9 +452,14 @@ pub(crate) fn paint(
         let (_, right) = layout.slot(stage.last.min(layout.periods.saturating_sub(1)));
         let band = Rect::from_min_max(pos2(left, top), pos2(right, top + strip));
         let corners = [band.left_top(), band.right_top(), band.right_bottom(), band.left_bottom()];
-        // Every pattern but the plain one, so each stage shows lines and two side by side differ.
-        let pattern = Pattern::ALL.get(1 + i % (Pattern::ALL.len() - 1)).copied().unwrap_or(Pattern::Diagonal);
-        hatch(painter, &corners, pattern, style.rule, style);
+        if style.patterns {
+            // Every pattern but the plain one, so each stage shows lines and two side by side differ.
+            let pattern = Pattern::ALL.get(1 + i % (Pattern::ALL.len() - 1)).copied().unwrap_or(Pattern::Diagonal);
+            hatch(painter, &corners, pattern, style.rule, style);
+        } else {
+            // Patterns off (#556): a plain fill in the grid's colour; its outline and its label under it name it.
+            painter.rect_filled(band, 0.0, style.grid);
+        }
         painter.rect_stroke(band, 0.0, thin, egui::StrokeKind::Inside);
         let room = band.width() - style.gap * 2.0;
         if room > text_height(painter, style) {

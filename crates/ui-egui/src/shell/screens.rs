@@ -263,6 +263,15 @@ impl View {
         }
     }
 
+    /// The screen's heading, which also names the content region: the view's title, except that Settings and Figures are
+    /// tabs of one screen, Preferences, named as the rail names it (#563).
+    pub fn heading(self) -> &'static str {
+        match self.destination() {
+            Some(Destination::Preferences) => Destination::Preferences.title(),
+            _ => self.title(),
+        }
+    }
+
     /// The destination of the rail that holds the view; none for Start.
     pub fn destination(self) -> Option<Destination> {
         Destination::ALL.into_iter().find(|destination| destination.views().contains(&self))

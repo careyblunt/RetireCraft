@@ -164,13 +164,18 @@ fn checking_for_updates_says_what_the_operation_answered_and_announces_it() -> G
 
 /// The shell over the England sample on Settings, in a window drawn for a few frames.
 fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_sized(vec2(1280.0, 720.0))
+}
+
+/// [`window`] in a window `size` points.
+fn window_sized(size: craft::egui::Vec2) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     model.apply(Intent::Show(View::Settings));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     shell.borrow_mut().set_preferences(Preferences::default(), RunChoices::default());
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    fixture.overrides(key_overrides()).window(size).idle(4);
     Ok((dir, fixture, shell))
 }
 
@@ -194,7 +199,8 @@ fn the_settings_name_their_controls_by_their_labels_and_the_runtime_finds_nothin
     assert!(buttons.iter().any(|n| n.starts_with("Check for updates")), "{buttons:?}");
     let labels = named(&window, AccessRole::Label);
     assert!(!labels.iter().any(|l| l.contains("is not built yet") && l.starts_with("Settings")), "no placeholder");
-    assert!(labels.iter().any(|l| l.contains("--automation-read-root")), "agents are told how they reach the app");
+    // The command itself is in the agents' fold, which starts closed (#563): see the test of the fold.
+    assert!(labels.iter().any(|l| l.contains("MCP server")), "agents are told how they reach the app");
 }
 
 #[test]
@@ -239,4 +245,143 @@ fn a_refused_region_is_announced_and_the_focus_stays_in_the_field() {
     assert_eq!(said.iter().filter(|s| s.contains("no such place!")).count(), 1, "once: {said:?}");
     assert!(focused_name(&window).starts_with("Region"), "the focus stays in the field to type again");
     assert!(shell.borrow_mut().take_preferences().is_none(), "and nothing is saved");
+}
+
+// Patterns on charts (#556) and the panels (#563).
+
+#[test]
+fn patterns_on_charts_start_off_and_a_change_is_given_to_the_app_once_and_said() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    assert!(!model.prefs().patterns, "off by default");
+    model.apply(SettingsIntent::SetPatterns(false), &shell);
+    assert!(model.take_change().is_none() && model.take_announcements().is_empty(), "off again changes nothing");
+    model.apply(SettingsIntent::SetPatterns(true), &shell);
+    let changed = model.take_change().ok_or("the change is given to the app")?;
+    assert!(changed.patterns, "turned on");
+    assert_eq!((changed.theme, changed.region.as_str()), (Theme::System, AUTO), "and nothing else changed");
+    let said = model.take_announcements();
+    assert!(said.iter().any(|s| s.contains("Patterns on charts") && s.contains("on")), "{said:?}");
+    // A run's own choice is kept beside the saved setting, which it does not change; the app draws with it
+    // (apps/retirecraft `a_run_that_chose_the_patterns_uses_them_over_the_saved_setting`).
+    model.set(Preferences::default(), RunChoices { patterns: Some(true), ..RunChoices::default() });
+    assert!(
+        model.run().patterns == Some(true) && !model.prefs().patterns,
+        "the run's choice, beside the saved setting"
+    );
+    Ok(())
+}
+
+/// The rectangle of the group named `name`.
+fn group(window: &Fixture, name: &str) -> Got<craft::egui::Rect> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some(name))
+        .and_then(|k| tree.bounds_of(k))
+        .ok_or_else(|| format!("a panel named {name}").into())
+}
+
+const PANELS: [&str; 4] = ["Language and region", "Appearance", "Updates and privacy", "AI agents"];
+
+#[test]
+fn each_group_of_settings_is_a_panel_with_its_heading_under_the_preferences_heading() -> Got<()> {
+    let (_dir, window, _shell) = window()?;
+    let headings = named(&window, AccessRole::Heading);
+    assert!(headings.iter().any(|h| h == "Preferences"), "the screen is headed Preferences: {headings:?}");
+    for panel in PANELS {
+        group(&window, panel)?;
+        assert!(headings.iter().any(|h| h == panel), "the panel {panel} has its heading: {headings:?}");
+    }
+    let tabs = named(&window, AccessRole::Tab);
+    assert!(["Settings", "Figures"].iter().all(|t| tabs.iter().any(|n| n == t)), "the tabs keep their names: {tabs:?}");
+    Ok(())
+}
+
+#[test]
+fn the_panels_sit_two_to_a_row_in_a_wide_window_and_one_to_a_row_in_a_narrow_one() -> Got<()> {
+    let (_dir, wide, _shell) = window_sized(vec2(1920.0, 1080.0))?;
+    let [language, appearance, updates, agents] = PANELS.map(|p| group(&wide, p));
+    let (language, appearance, updates, agents) = (language?, appearance?, updates?, agents?);
+    assert!(appearance.left() > language.right(), "Appearance beside Language and region");
+    assert!(agents.left() > updates.right(), "AI agents beside Updates and privacy");
+    assert!(updates.top() >= language.bottom(), "the second row under the first");
+    assert!((language.height() - appearance.height()).abs() < 1.0, "a row's panels are as high as each other");
+    let (_dir, narrow, _shell) = window_sized(vec2(800.0, 900.0))?;
+    let [language, appearance, _, _] = PANELS.map(|p| group(&narrow, p));
+    let (language, appearance) = (language?, appearance?);
+    assert!(appearance.top() >= language.bottom(), "narrow, Appearance under Language and region");
+    assert!(appearance.left() < language.right(), "in the same column");
+    Ok(())
+}
+
+#[test]
+fn the_currency_line_names_the_open_household_s_currency() -> Got<()> {
+    let (_dir, window, _shell) = window()?;
+    let labels = named(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("plans in GBP")), "the England sample plans in GBP: {labels:?}");
+    Ok(())
+}
+
+#[test]
+fn the_agents_fold_starts_closed_and_holds_the_command_which_can_be_copied() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    let has_command = |w: &Fixture| named(w, AccessRole::Label).iter().any(|l| l.contains("--automation-read-root"));
+    assert!(!has_command(&window), "the fold starts closed");
+    let reached = tab_to(&mut window, "How to connect an agent");
+    assert!(focused_name(&window).starts_with("How to connect an agent"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(has_command(&window), "open, it holds the command");
+    let reached = tab_to(&mut window, "Copy the command");
+    assert!(focused_name(&window).starts_with("Copy the command"), "{reached:?}");
+    take_output(window.ctx());
+    // The press and the release one frame each, so the clipboard of each frame is seen.
+    let enter = |pressed| craft::egui::Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    let (mut said, mut copied) = (Vec::new(), Vec::new());
+    for events in [vec![enter(true)], vec![enter(false)], vec![], vec![], vec![]] {
+        window.frame(events);
+        said.extend(take_output(window.ctx()).announcements);
+        copied.extend(window.copied().iter().cloned());
+    }
+    assert!(said.iter().any(|s| s.contains("Copied")), "the copy is said: {said:?}");
+    let command = named(&window, AccessRole::Label).into_iter().find(|l| l.contains("--automation-read-root"));
+    assert!(command.is_some(), "the command is shown");
+    assert_eq!(copied, command.into_iter().collect::<Vec<_>>(), "the command shown is what is copied, once");
+    Ok(())
+}
+
+#[test]
+fn a_region_typed_applies_when_the_box_loses_the_focus() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Region");
+    assert!(focused_name(&window).starts_with("Region"), "{reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).idle(1);
+    window.type_text("en-US").idle(1);
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    let changed = shell.borrow_mut().take_preferences();
+    assert_eq!(changed.map(|p| p.region), Some("en-US".to_owned()), "Tab away applies it, with no Enter");
+}
+
+#[test]
+fn patterns_on_charts_is_reached_by_tab_and_a_press_changes_it_says_so_and_keeps_the_focus() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Patterns on charts");
+    assert!(focused_name(&window).starts_with("Patterns on charts"), "{reached:?}");
+    take_output(window.ctx());
+    window.key(Key::Space, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..3 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    let changed = shell.borrow_mut().take_preferences();
+    assert_eq!(changed.map(|p| p.patterns), Some(true), "the setting is given to the app, on");
+    assert!(said.iter().any(|s| s.contains("Patterns on charts")), "and said: {said:?}");
+    assert!(focused_name(&window).starts_with("Patterns on charts"), "the focus stays on it");
 }

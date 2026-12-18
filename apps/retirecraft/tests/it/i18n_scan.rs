@@ -71,6 +71,11 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_LANG",
     "RETIRECRAFT_REGION",
     "RETIRECRAFT_THEME",
+    // Turns the charts' fill patterns on or off for a run (#556).
+    "RETIRECRAFT_PATTERNS",
+    // Region tags the region help gives as examples (#563): codes, not words.
+    "en-GB",
+    "en-US",
     "RETIRECRAFT_START_VIEW",
     "RETIRECRAFT_SAMPLE",
     "RETIRECRAFT_WHAT_IF",
@@ -174,6 +179,14 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.events.table",
     // Why the tile grid discards a frame: for egui's debugging, never shown (#465 review).
     "the task tiles' row heights changed",
+    // The Settings tab's panels (#563): their icons, the key their row heights are kept under, why a frame is
+    // discarded when they change, and the id of the agents' fold.
+    "globe",
+    "palette",
+    "sparkles",
+    "settings-panel-heights",
+    "the settings panels' row heights changed",
+    "settings_agents",
     // The Create form (#391): the paths of its inputs, as `create_household`'s issues name them, the names in its
     // arguments, and the codes of the issues it says in a sentence.
     ".pack.",

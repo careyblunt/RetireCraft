@@ -95,3 +95,15 @@ fn a_value_that_cannot_be_read_is_counted_and_reset() {
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes.iter().all(|n| n.contains('1') && !n.contains('{')), "{notes:?}");
 }
+
+#[test]
+fn patterns_on_charts_start_off_and_are_kept_across_a_restart() {
+    let folder = Folder::new("patterns");
+    let mut store = folder.open();
+    assert!(!store.get().appearance.patterns, "off by default (#556)");
+    store.update(|prefs| prefs.appearance.patterns = true);
+    assert!(store.flush().is_ok());
+    let store = folder.open();
+    assert!(store.get().appearance.patterns, "kept in config.toml");
+    assert_eq!(store.get().appearance.mode, Prefs::default().appearance.mode, "beside the theme, which is unchanged");
+}

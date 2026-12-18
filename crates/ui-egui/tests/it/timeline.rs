@@ -592,3 +592,26 @@ fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in
     }
     Ok(())
 }
+
+/// The pattern lines (as segments) in the timeline's picture, drawn with patterns as `on` sets them.
+fn timeline_lines(on: bool) -> Got<usize> {
+    // A bar in Ellis's lane, the first, and one in the household's own lane after it.
+    let mut shared = spending("upkeep", 3000.0);
+    if let Some(about) = shared.get_mut("about") {
+        *about = Value::Null;
+    }
+    let (_dir, mut window, _) = window_of(View::Timeline, &[spending("fees", 9000.0), shared])?;
+    window.root_value(retirecraft_ui::chart::ChartPatterns(on));
+    window.idle(4);
+    let pictures = crate::chart_view::rects_of(&mut window, AccessRole::Image, &|_| true);
+    assert!(!pictures.is_empty(), "the timeline is drawn");
+    Ok(crate::chart_view::segments_in(&mut window, &|r| pictures.iter().any(|p| p.expand(1.0).contains_rect(r))))
+}
+
+/// The timeline's bars carry their fill patterns only with "Patterns on charts" on (#556).
+#[test]
+fn the_timeline_draws_fill_patterns_only_with_the_setting_on() -> Got<()> {
+    let (off, on) = (timeline_lines(false)?, timeline_lines(true)?);
+    assert!(on > off, "the lanes are hatched with the setting on: {off} → {on}");
+    Ok(())
+}

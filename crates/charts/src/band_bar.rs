@@ -250,7 +250,7 @@ impl<'a> BandBar<'a> {
             if reach > cell.left() {
                 let part = Rect::from_min_max(cell.left_top(), pos2(reach, cell.bottom()));
                 let corners = [part.left_top(), part.right_top(), part.right_bottom(), part.left_bottom()];
-                fill_polygon(painter, &corners, style.fill(i), style.pattern(i), style.edge(i), style);
+                fill_polygon(painter, &corners, style.fill(i), style.fill_pattern(i), style.edge(i), style);
             }
             painter.rect_stroke(cell, 0.0, Stroke::new(style.line_width, style.edge(i)), egui::StrokeKind::Inside);
         }

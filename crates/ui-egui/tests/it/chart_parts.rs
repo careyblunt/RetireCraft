@@ -264,3 +264,15 @@ fn marks_with_no_room_are_gathered_in_a_box_named_with_them_that_reads_out_their
     let readout = texts(&window).into_iter().find(|t| t.starts_with("2027:")).unwrap_or_default();
     assert!((0..10).all(|i| readout.contains(&format!("Event {i}"))), "the readout lists every mark: {readout}");
 }
+
+/// The key line calls the stage strips patterned only while "Patterns on charts" draws them so (#556).
+#[test]
+fn the_key_line_calls_the_stage_strips_patterned_only_with_the_patterns_on() {
+    let stages = [Stage { label: "Working", first: 0, last: 1 }];
+    let parts = ChartParts { stages: &stages, ..ChartParts::default() };
+    let strips =
+        |patterns: bool| parts.key(true, patterns).into_iter().find(|l| l.contains("stages")).unwrap_or_default();
+    let (on, off) = (strips(true), strips(false));
+    assert!(on.contains("patterned strips"), "on: {on}");
+    assert!(!off.is_empty() && !off.contains("patterned"), "off, the strips are still named: {off}");
+}

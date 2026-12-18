@@ -9,6 +9,8 @@ mod legend;
 #[cfg(test)]
 mod marks;
 #[cfg(test)]
+mod patterns;
+#[cfg(test)]
 mod series_charts;
 #[cfg(test)]
 mod style;

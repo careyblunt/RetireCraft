@@ -13,8 +13,37 @@ use craft::ui::contract::{
     Bind, ColumnAlign, ColumnSpec, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing,
 };
 use craft::ui::list::ListRow;
+use craft::ui::runtime::env::{Env, EnvValue};
 use craft::ui::table::Table;
+use retirecraft_charts::ChartStyle;
 use std::borrow::Cow;
+
+/// Whether the charts draw fill patterns: the app's "Patterns on charts" setting (#556), which the app sets at the root
+/// of every frame, so each chart reads the same value in a frame. Off where nothing sets it, as the setting is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChartPatterns(pub bool);
+
+impl EnvValue for ChartPatterns {
+    fn root() -> Self {
+        ChartPatterns(false)
+    }
+}
+
+impl craft::ui::contract::MemoProps for ChartPatterns {
+    fn key(&self, key: &mut craft::ui::contract::MemoKey) {
+        key.write(&[u8::from(self.0)]);
+    }
+}
+
+/// Whether the charts under `ui` draw fill patterns ([`ChartPatterns`]).
+pub fn patterns(ui: &Ui) -> bool {
+    Env::of(ui).get::<ChartPatterns>().0
+}
+
+/// `style` with fill patterns as the setting has them under `ui`.
+pub fn with_setting(ui: &Ui, style: ChartStyle) -> ChartStyle {
+    style.with_patterns(patterns(ui))
+}
 
 /// A table's numbers as rows of text: a heading for each column, the first naming the rows.
 #[derive(Clone, Debug, Default, PartialEq)]

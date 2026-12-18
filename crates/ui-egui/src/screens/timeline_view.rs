@@ -177,8 +177,9 @@ impl TimelineScreen {
         let index = (self.selected.round().max(0.0) as usize).min(entries.len() - 1);
         // Wide and low: about a line and a half a lane, with the axis under them, so the readout stays in view.
         let ratio = (32.0 / (1.0 + rows.len() as f32)).clamp(3.0, 10.0);
+        let patterns = crate::chart::patterns(ui);
         Picture::painter(name, ThumbAspect::from_ratio(ratio), |cx: &ContentPainterCx<'_>, rect| {
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+            let style = ChartStyle::from_tokens(cx.style_cx().tokens).with_patterns(patterns);
             chart.paint(&cx.painter, rect, &style, &year_text, Some(index));
         })
         .extent(PictureSize::Fill)
