@@ -4,7 +4,9 @@
 //! switches and years shown work on it.
 
 use crate::QUICK_PATHS;
-use crate::accounts::{Got, UK, add, focused_name, record_elsewhere, screen, tab_to, uk_shell, window_over};
+use crate::accounts::{
+    Got, UK, add, focused_name, record_elsewhere, said_after, screen, tab_to, uk_shell, window_over,
+};
 use crate::event_tiles::{event_of, flow, shell_with};
 use crate::events::{field_value, pick, type_into};
 use craft::egui::accesskit::Role as AccessRole;
@@ -471,12 +473,20 @@ fn two_events() -> Got<(tempfile::TempDir, Fixture, std::rc::Rc<std::cell::RefCe
     Ok((dir, window, shell))
 }
 
-/// Presses the mark of the event `name` by keyboard, then its "Open … on Events" under the chart.
-fn open_from_mark(window: &mut Fixture, name: &str) {
+/// Presses the mark of the event `name` by keyboard, then its "Open … on Events" under the chart. What the window
+/// announced as the mark was pressed, and in the frames after it before Open is reached.
+fn open_from_mark(window: &mut Fixture, name: &str) -> (Vec<String>, Vec<String>) {
     let open = format!("Open {name} on Events");
     assert!(window.by_label(&open).is_none(), "no Open before the readout is on its period");
-    press_by_keyboard(window, &format!("{name}, "), Key::Enter);
+    let mark = format!("{name}, ");
+    let reached = tab_to(window, &mark);
+    assert!(focused_name(window).starts_with(&mark), "Tab reaches {mark}: {reached:?}");
+    let pressed = said_after(window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE);
+    });
+    let after = said_after(window, 6, |_| {});
     press_by_keyboard(window, &open, Key::Enter);
+    (pressed, after)
 }
 
 /// The names of the window's headings.
@@ -490,7 +500,12 @@ fn headings(window: &Fixture) -> Vec<String> {
 fn a_mark_s_event_opens_its_own_task_on_events_with_it_chosen() -> Got<()> {
     for (name, other) in [("Gap year", "Course fees"), ("Course fees", "Gap year")] {
         let (_dir, mut window, shell) = two_events()?;
-        open_from_mark(&mut window, name);
+        let (pressed, after) = open_from_mark(&mut window, name);
+        // The button under the chart is away from the focus, on the mark: it is said once, as the mark is pressed.
+        let line = format!("Under the chart: open {name} on Events.");
+        let count = |said: &[String]| said.iter().filter(|s| **s == line).count();
+        assert_eq!(count(&pressed), 1, "{name}: said once as the mark is pressed: {pressed:?}");
+        assert_eq!(count(&after), 0, "{name}: and not again: {after:?}");
         assert_eq!(shell.borrow().model.view(), View::Events, "{name}: the Events screen is shown");
         // A period of spending each year: the tile's task, its heading focused.
         assert_eq!(

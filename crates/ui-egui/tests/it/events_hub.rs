@@ -393,13 +393,23 @@ fn what_each_event_does_says_its_amounts_and_one_with_none_keeps_its_words() -> 
     let mut events = with_property_events();
     let part = json!([{ "Overpay": { "liability": "flat-loan", "amount": { "Fixed": 10_000.0 }, "from": null } }]);
     events.push(event_of("part", "Pay some of the flat loan", part));
+    // A purchase and a sale with no costs: no costs are said.
+    let bare = json!([{ "BuyProperty": {
+        "property": { "id": "plot", "name": "Plot", "usage": "Other", "owners": [["ellis", 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 80_000.0, "costs": 0.0, "from": null, "loan": null,
+    } }]);
+    events.push(event_of("plot", "Buy a plot", bare));
+    let sale =
+        json!([{ "SellProperty": { "property": "home", "share": 0.25, "costs": 0.0, "proceeds_to": "ellis-cash" } }]);
+    events.push(event_of("quarter", "Sell a quarter", sale));
     let (_dir, mut shell) = shell_with(&events)?;
     let model = model_of(&mut shell);
     let currency = model.currency().to_owned();
     let table = model.events_table();
     let does =
         |name: &str| table.rows.iter().find(|r| r.first().is_some_and(|n| n == name)).and_then(|r| r.get(3)).cloned();
-    let expected: [(&str, &[f64]); 9] = [
+    let expected: [(&str, &[f64]); 11] = [
         ("Wedding", &[20_000.0]),
         ("Legacy", &[50_000.0]),
         ("School fees", &[9_000.0]),
@@ -411,6 +421,8 @@ fn what_each_event_does_says_its_amounts_and_one_with_none_keeps_its_words() -> 
         ("Sell the home", &[1_000.0]),
         ("Pay some of the flat loan", &[10_000.0]),
         ("Clear the flat loan", &[]),
+        ("Buy a plot", &[80_000.0]),
+        ("Sell a quarter", &[]),
     ];
     for (name, amounts) in expected {
         let words = does(name).ok_or(format!("{name} is in the table: {:?}", table.rows))?;
@@ -419,6 +431,16 @@ fn what_each_event_does_says_its_amounts_and_one_with_none_keeps_its_words() -> 
             assert!(found.iter().any(|f| (f - amount).abs() < 0.005), "{name} says {amount}: {words}");
         }
         assert_eq!(found.len(), amounts.len(), "{name} says no other amount: {words}");
+    }
+    // No costs clause where the costs are nothing.
+    for name in ["Buy a plot", "Sell a quarter"] {
+        let words = does(name).ok_or(format!("{name} is in the table"))?;
+        assert!(!words.contains("costs"), "{name} says no costs: {words}");
+    }
+    // A price, costs, a loan and a repayment of a fixed amount are in the money of the event's date, and say so.
+    for name in ["Buy a flat", "Sell the home", "Pay some of the flat loan", "Buy a plot"] {
+        let words = does(name).ok_or(format!("{name} is in the table"))?;
+        assert!(words.contains("in the money of its date"), "{name} says its money: {words}");
     }
     let nothing = does("Grandchild born").ok_or("the event that does nothing")?;
     assert!(amounts_in(&nothing, &currency).is_empty(), "{nothing}");
