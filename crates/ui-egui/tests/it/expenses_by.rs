@@ -210,16 +210,42 @@ fn group_spending_is_chosen_by_keyboard_said_and_changes_nothing_in_the_househol
     Ok(())
 }
 
+/// How many tax years the chart's picture says it shows.
+fn points(window: &Fixture) -> Option<usize> {
+    let name = picture(window);
+    let (_, rest) = name.split_once(": ")?;
+    rest.split(' ').next()?.parse().ok()
+}
+
 #[test]
 fn each_grouping_keeps_its_own_hidden_layers_and_the_years_shown_are_the_chart_s() -> Got<()> {
-    let (_dir, mut window, _shell) = settled()?;
+    let (_dir, mut window, shell) = settled()?;
+    let (yearly, _, _) = by_year(&mut shell.borrow_mut().model)?;
+    let first = yearly.by_expense.first().map(|l| l.name.clone()).ok_or("a layer")?;
     let reached = tab_to(&mut window, "Essential");
     assert_eq!(focused_name(&window), "Essential", "Tab reaches the switch: {reached:?}");
     window.key(Key::Space, Modifiers::NONE).idle(4);
     assert!(picture(&window).contains("Hidden: Essential"), "hidden: {}", picture(&window));
+    // The years shown narrowed by kind are the years shown by expense.
+    let whole = points(&window).ok_or(format!("a count of years: {}", picture(&window)))?;
+    let reached = tab_to(&mut window, "Years shown");
+    assert!(focused_name(&window).starts_with("Years shown"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let narrowed = points(&window).ok_or("a count of years")?;
+    assert!(narrowed < whole, "a range narrows the chart: {narrowed} of {whole}");
     group(&mut window, 1);
+    assert_eq!(points(&window), Some(narrowed), "the same years by expense: {}", picture(&window));
     assert!(!picture(&window).contains("Hidden:"), "by expense, nothing is hidden: {}", picture(&window));
-    assert!(!buttons(&window).iter().any(|b| b == "Show all layers"), "{:?}", buttons(&window));
+    // A layer hidden by expense, then every one shown again there, leaves the other grouping's as it was.
+    let reached = tab_to(&mut window, &first);
+    assert_eq!(focused_name(&window), first, "Tab reaches the switch: {reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    assert!(picture(&window).contains(&format!("Hidden: {first}")), "hidden: {}", picture(&window));
+    let reached = tab_to(&mut window, "Show all layers");
+    assert_eq!(focused_name(&window), "Show all layers", "{reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    assert!(!picture(&window).contains("Hidden:"), "every layer shown: {}", picture(&window));
     group(&mut window, -1);
     assert!(picture(&window).contains("Hidden: Essential"), "kept for its grouping: {}", picture(&window));
     Ok(())
