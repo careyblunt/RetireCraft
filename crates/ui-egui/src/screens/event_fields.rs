@@ -734,9 +734,9 @@ pub(super) fn named(options: &[(String, String)], id: &str) -> String {
     options.iter().find(|(o, _)| o == id).map_or_else(|| id.to_owned(), |(_, name)| name.clone())
 }
 
-/// An effect in words.
+/// An effect in words, its amounts in whole units of the currency (the lead, 2026-12-18).
 pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> String {
-    let amount = |v: f64| money(currency, v, Style::Full);
+    let amount = |v: f64| money(currency, v, Style::NoMinor);
     let account = |id: &str| {
         anchors.accounts.iter().find(|(a, _, _)| a == id).map_or_else(|| id.to_owned(), |(_, name, _)| name.clone())
     };
