@@ -15,11 +15,11 @@
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::cash_flow::CashFlowRun;
-use super::chart_view::plan_ranges;
+use super::chart_view::{Lead, plan_ranges};
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
-use super::expenses_hub::{chart_heading, series_names};
+use super::expenses_hub::{Grouping, LayerKind, MOST_LAYERS, chart_heading, grouped, series_names};
 use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
     removal_question, series_chart_headed, series_chart_with, what_if_notice,
@@ -46,14 +46,16 @@ use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
+use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// The Spending screen: its view model and what its view keeps between passes.
@@ -132,8 +134,11 @@ pub(super) struct Drawn {
 const CUTS: &str = "#";
 /// The key of the Expenses hub's tile grid.
 const TILES: &str = "retirecraft.spending.tiles";
-/// The key the Expenses hub's chart keeps its readout, its table and its fold under.
+/// The key the Expenses hub's chart keeps its readout, its table and its fold under, and its controls grouped as
+/// essential and discretionary.
 const EXPENSES: &str = "$";
+/// The key the Expenses hub's chart keeps its controls under grouped by expense, so each grouping keeps its own (#540).
+const BY_EXPENSE: &str = "$/";
 /// The icon of the "Add or change an expense" tile: the rail's Spending icon.
 const EXPENSE_ICON: IconId = IconId::new("droplet");
 
@@ -165,7 +170,7 @@ pub(super) fn opens_tiles(ui: &mut Ui, key: &str, tiles: &[(TaskTile, Opens)], o
 }
 
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
-fn source(what_if: bool) -> &'static str {
+pub(super) fn source(what_if: bool) -> &'static str {
     if what_if { tr("what-if copy, not saved") } else { tr("the household's own") }
 }
 
@@ -517,10 +522,18 @@ impl SpendingScreen {
         let warnings = run.map(|run| said_warnings(run.warnings(), &self.warning_context)).unwrap_or_default();
         // The lines that can't be sorted by kind are warnings of the chart's own: counted outside the fold with the run's,
         // and opening it when they change (ui-style-guide §2).
+        // The same lines whichever the grouping, so a change of grouping does not open the fold.
         let said: Vec<String> = warnings.iter().map(|w| w.line()).chain(yearly.unsorted.iter().cloned()).collect();
+        let grouping = self.model.grouping();
+        let by_expense = grouping == Grouping::Expense;
+        // Grouped by expense, each line that can't be sorted is charted as a layer of its own, and the fold says so.
+        let unsorted = if by_expense { &yearly.unsorted_charted } else { &yearly.unsorted };
         let [essential, discretionary] = series_names();
+        let layered = grouped(&yearly.by_expense);
         let series = if yearly.labels.is_empty() {
             Vec::new()
+        } else if by_expense {
+            layered.series.clone()
         } else {
             vec![
                 (essential.to_owned(), yearly.essential.clone()),
@@ -528,7 +541,8 @@ impl SpendingScreen {
             ]
         };
         // The layer switches, and the years to each person's retirement and the next ten (#536). No switch of money
-        // basis: the run is in one basis, and no screen runs it in the other.
+        // basis: the run is in one basis, and no screen runs it in the other. Each grouping keeps its own hidden layers;
+        // the years shown are the chart's, whichever grouping shows them.
         let ranges = landed
             .map(|landed| {
                 let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
@@ -536,6 +550,29 @@ impl SpendingScreen {
                 plan_ranges(household, &landed.output.scenario.id, &starts)
             })
             .unwrap_or_default();
+        let kept = if by_expense { BY_EXPENSE } else { EXPENSES };
+        // The years shown are kept under the chart's own key, and the grouping's controls start from them.
+        if kept != EXPENSES {
+            let range = self.buffers.chart_view(EXPENSES).range;
+            let mut view = self.buffers.chart_view(kept);
+            view.range = range;
+            self.buffers.set_chart_view(kept, view);
+        }
+        let entries = [
+            Entry::new(Grouping::Kind, tr("Essential and discretionary").to_owned()),
+            Entry::new(Grouping::Expense, tr("By expense").to_owned()),
+        ];
+        let picked: Cell<Option<Grouping>> = Cell::new(None);
+        // The way of grouping leads the chart's row of controls, over the picture and outside the fold (#540), its label
+        // beside it as "Years shown" has, so the row stays one line and the tile in view.
+        let lead = |ui: &mut Ui| {
+            Text::new(tr("Group spending:")).show(ui);
+            let mut chosen = grouping;
+            Select::new(tr("Group spending").to_owned(), Bind::bound(&mut chosen), &entries).show(ui);
+            if chosen != grouping {
+                picked.set(Some(chosen));
+            }
+        };
         let chart = SeriesChart {
             heading: &heading,
             labels: &yearly.labels,
@@ -544,7 +581,10 @@ impl SpendingScreen {
             currency: self.model.currency(),
             shares: false,
             point: tr("Tax year on the spending chart"),
-            parts: ChartParts { controls: Some(ChartControls { ranges: &ranges }), ..ChartParts::default() },
+            parts: ChartParts {
+                controls: Some(ChartControls { ranges: &ranges, kept: Some(kept), lead: Some(Lead(&lead)) }),
+                ..ChartParts::default()
+            },
         };
         let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
         let events_error = self.model.events_error().map(str::to_owned);
@@ -565,10 +605,56 @@ impl SpendingScreen {
             ))
             .shade(Shade::Muted)
             .show(ui);
-            for line in &yearly.unsorted {
+            for line in unsorted {
                 Notice::new(Tone::Warn, line.clone()).show(ui);
             }
-            if !yearly.left_out.is_empty() {
+            if by_expense {
+                Text::new(tr(
+                    "Grouped by expense, each layer is one expense with its survivor's share, one event's spending, one debt's payments or one event's one-time costs, so each bar is the year's spending in all, as Cash flow shows it.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+                let named_by_run: Vec<&str> =
+                    yearly.by_expense.iter().filter(|l| l.kind == LayerKind::Other).map(|l| l.name.as_str()).collect();
+                if !named_by_run.is_empty() {
+                    Text::new(trf(
+                        "These layers are lines the projection names that no item of the plan does, under the projection's own names: {items}.",
+                        &[("items", &named_by_run.join(", "))],
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                }
+                if yearly.by_expense.iter().any(|l| l.kind == LayerKind::Unsorted) {
+                    Text::new(tr(
+                        "A layer marked \"not sorted by kind\" holds an expense together with a debt or an event that has the same id: the projection adds their spending up as one. Its warning above says which.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                }
+                if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
+                    let text = if layered.over() {
+                        trf(
+                            "{layer} piles every other layer: {items}. The {n} lines that can't be sorted by kind each keep a layer of their own, so the chart draws more than {most} layers and some share a colour and a fill pattern.",
+                            &[
+                                ("layer", &other.0),
+                                ("items", &layered.other.join(", ")),
+                                ("n", &(layered.series.len() - 1).to_string()),
+                                ("most", &MOST_LAYERS.to_string()),
+                            ],
+                        )
+                    } else {
+                        trf(
+                            "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
+                            &[
+                                ("layer", &other.0),
+                                ("most", &MOST_LAYERS.to_string()),
+                                ("items", &layered.other.join(", ")),
+                            ],
+                        )
+                    };
+                    Text::new(text).shade(Shade::Muted).show(ui);
+                }
+            } else if !yearly.left_out.is_empty() {
                 Text::new(trf(
                     "Not on this chart, as they are no expense of either kind: {items}. Cash flow shows them with the rest of the plan's spending.",
                     &[("items", &yearly.left_out.join(", "))],
@@ -580,6 +666,16 @@ impl SpendingScreen {
                 figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
             }
         });
+        // And a change of the years shown under this grouping is the chart's.
+        if kept != EXPENSES {
+            let range = self.buffers.chart_view(kept).range;
+            let mut view = self.buffers.chart_view(EXPENSES);
+            view.range = range;
+            self.buffers.set_chart_view(EXPENSES, view);
+        }
+        if let Some(grouping) = picked.get() {
+            out.intents.push(SpendingIntent::GroupSpending(grouping));
+        }
     }
 
     /// The Spending rule hub (docs/ui-style-guide.md §2, #509): its output, the headline and the cuts chart
@@ -939,9 +1035,33 @@ impl Runs<'_> {
     }
 }
 
-/// The Expenses chart's run: whose result it shows, how far the run going now has gone, why the last one failed or that
-/// it was cancelled, with the way to run again. Whether "Run again" was pressed.
+/// The Expenses chart's run, in the words of [`chart_run_status`]. Whether "Run again" was pressed.
 fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
+    let failed = |message: &str, code: &str| {
+        trf("The plan's spending could not be worked out: {message} ({code})", &[("message", message), ("code", code)])
+    };
+    let words = RunWords {
+        progress: tr("Spending chart progress"),
+        cancelled: tr("The run was cancelled, so there is no spending to chart."),
+        failed: &failed,
+    };
+    chart_run_status(ui, run, &words)
+}
+
+/// What [`chart_run_status`] says that is the chart's own.
+pub(super) struct RunWords<'a> {
+    /// The name of the run's progress bar.
+    pub progress: &'a str,
+    /// That the run was cancelled before it gave any result, so there is nothing to chart.
+    pub cancelled: &'a str,
+    /// That the run failed, given its message, translated, and its code.
+    pub failed: &'a dyn Fn(&str, &str) -> String,
+}
+
+/// The run of a chart read from the shell's Cash flow run (Expenses', Income's by year): whose result it shows, how far
+/// the run going now has gone, why the last one failed or that it was cancelled, with the way to run again, in the
+/// chart's `words`. Whether "Run again" was pressed.
+pub(super) fn chart_run_status(ui: &mut Ui, run: &CashFlowRun, words: &RunWords<'_>) -> bool {
     if let Some(landed) = run.landed() {
         if run.shows_other_mode() {
             let text = if landed.what_if.is_some() {
@@ -969,7 +1089,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         };
         Text::new(text).show(ui);
         let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
-        Progress::new(share as f32).label(tr("Spending chart progress")).show(ui);
+        Progress::new(share as f32).label(words.progress.to_owned()).show(ui);
         if run.landed().is_some() {
             Text::new(tr("Updating: the chart below is the last one, until the new run finishes."))
                 .shade(Shade::Muted)
@@ -977,10 +1097,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         }
     }
     if let Some(failure) = run.failure() {
-        let text = trf(
-            "The plan's spending could not be worked out: {message} ({code})",
-            &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
-        );
+        let text = (words.failed)(&tr_text(&failure.message), &failure.code);
         Notice::new(Tone::Warn, text).show(ui);
         if run.landed().is_some() {
             Notice::new(
@@ -995,8 +1112,9 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
             tr(
                 "The run was cancelled. The chart below is from the run before it, so it may not show the latest changes.",
             )
+            .to_owned()
         } else {
-            tr("The run was cancelled, so there is no spending to chart.")
+            words.cancelled.to_owned()
         };
         Notice::new(Tone::Warn, text).show(ui);
     }
@@ -1011,7 +1129,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
 
 /// The `warnings` of a run, a line a code as the Overview says them: its first warning, with the tax year it first arose
 /// in and how many times.
-fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences::Context) -> Vec<Said> {
+pub(super) fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences::Context) -> Vec<Said> {
     let mut codes: Vec<(OpWarning, usize)> = Vec::new();
     for warning in warnings {
         match codes.iter_mut().find(|(first, _)| first.code == warning.code) {

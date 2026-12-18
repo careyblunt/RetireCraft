@@ -17,7 +17,7 @@ use super::data::{
     ListEvents, PutEvent, Who, args,
 };
 use super::events::{EffectDraft, EffectField, EventKey, EventsModel, NewEffect};
-use super::home_debts_tasks::told_apart;
+use super::home_debts_tasks::{told_apart, told_apart_all};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::ShellModel;
@@ -423,7 +423,7 @@ pub fn fits(event: &EventData, preset: Option<NewEffect>) -> bool {
 
 /// The key a row's event is told apart by among the rows: its scope's mark and its id, since a plan's own copy of a
 /// shared event has the shared event's id.
-fn row_key(key: &EventKey) -> String {
+pub(super) fn row_key(key: &EventKey) -> String {
     match key.scope {
         EventScope::Household => format!("#{}", key.id),
         EventScope::Scenario => format!("&{}", key.id),
@@ -439,12 +439,6 @@ pub(super) fn kind_words(row: &EventRow) -> &'static str {
         (EventScope::Household, true, true) => tr("shared by every plan, changed in this plan"),
         (EventScope::Household, true, false) => tr("shared by every plan"),
     }
-}
-
-/// `items`, each an id and a name, with two of one name told apart by their place among them: "(2)" and so on.
-fn told_apart_all(items: &[(String, String)]) -> Vec<(String, String)> {
-    let named: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
-    items.iter().map(|(id, _)| (id.clone(), told_apart(&named, id))).collect()
 }
 
 /// A count as the plural rules take it.

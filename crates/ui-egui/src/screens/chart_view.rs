@@ -58,6 +58,22 @@ pub struct ChartRange {
 pub struct ChartControls<'a> {
     /// The ranges the screen offers besides the whole plan, which is always offered first.
     pub ranges: &'a [ChartRange],
+    /// The key what the controls are set to is kept under, when it is not the chart's: for a chart whose layers are
+    /// grouped one of several ways, each grouping keeping its own (#540). `None` for the chart's own key.
+    pub kept: Option<&'a str>,
+    /// What the screen draws first in the row, before the switches: a way of viewing the chart, such as how its layers
+    /// are grouped (#540), in the one row so the tiles under the chart stay in view.
+    pub lead: Option<Lead<'a>>,
+}
+
+/// A screen's own control drawn first in a chart's row of controls ([`ChartControls::lead`]).
+#[derive(Clone, Copy)]
+pub struct Lead<'a>(pub &'a dyn Fn(&mut Ui));
+
+impl std::fmt::Debug for Lead<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(std::any::type_name::<Self>())
+    }
 }
 
 /// What a chart's controls are set to: the view only.
@@ -315,13 +331,19 @@ pub(super) fn controls_row(
     controls: ChartControls<'_>,
     buffers: &mut Buffers,
 ) -> (ChartView, Option<Id>) {
-    let mut view = buffers.chart_view(key);
+    let kept = controls.kept.unwrap_or(key);
+    let mut view = buffers.chart_view(kept);
     let names = layers(chart);
     let mut said: Option<String> = None;
     let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
     let swatches = swatches(chart);
     let mut first_switch = None;
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
+        if let Some(Lead(lead)) = controls.lead {
+            lead(ui);
+            // A section's gap after it, so it and the switches read as two groups.
+            ui.add_space(Env::of(ui).tokens.space.gap.section);
+        }
         flat(ui, |ui| {
             let mut first: Option<Response> = None;
             for (k, (name, swatch)) in names.iter().zip(&swatches).enumerate() {
@@ -384,7 +406,7 @@ pub(super) fn controls_row(
     if let Some(said) = said {
         pass::announce(ui.ctx(), || [said]);
     }
-    buffers.set_chart_view(key, view.clone());
+    buffers.set_chart_view(kept, view.clone());
     (view, first_switch)
 }
 

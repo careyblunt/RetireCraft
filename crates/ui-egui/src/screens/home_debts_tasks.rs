@@ -156,6 +156,12 @@ pub(super) fn told_apart(named: &[(&str, &str)], id: &str) -> String {
     }
 }
 
+/// `items`, each an id and a name, with two of one name told apart by their place among them: "(2)" and so on.
+pub(super) fn told_apart_all(items: &[(String, String)]) -> Vec<(String, String)> {
+    let named: Vec<(&str, &str)> = items.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
+    items.iter().map(|(id, _)| (id.clone(), told_apart(&named, id))).collect()
+}
+
 /// Whether `owners` are people of the household, each named once with a share above none and at most all, the shares
 /// adding up to all of it.
 pub(super) fn owners_hold(owners: &[(String, f64)], people: &[String]) -> bool {
