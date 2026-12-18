@@ -237,7 +237,10 @@ fn cash_flow(
         currency: &model.currency,
         shares: false,
         point: tr("Year on the chart"),
-        parts: ChartParts { controls: Some(ChartControls { ranges: &ranges, kept: None }), ..ChartParts::default() },
+        parts: ChartParts {
+            controls: Some(ChartControls { ranges: &ranges, kept: None, lead: None }),
+            ..ChartParts::default()
+        },
     };
     // The key, the way into the inspector and the shortfalls are the chart's own: in its panel.
     let mut inspect = false;

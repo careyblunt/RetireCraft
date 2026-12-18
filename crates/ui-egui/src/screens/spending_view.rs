@@ -15,14 +15,14 @@
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
 use super::cash_flow::CashFlowRun;
-use super::chart_view::plan_ranges;
+use super::chart_view::{Lead, plan_ranges};
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{Grouping, MOST_LAYERS, chart_heading, grouped, series_names};
 use super::fields::{
-    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, choice, reading_notices,
-    removal_question, series_chart_headed, what_if_notice,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
+    removal_question, series_chart_headed, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::rule_hub::{cuts_chart, headline};
@@ -46,14 +46,16 @@ use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
+use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// The Spending screen: its view model and what its view keeps between passes.
@@ -556,6 +558,21 @@ impl SpendingScreen {
             view.range = range;
             self.buffers.set_chart_view(kept, view);
         }
+        let entries = [
+            Entry::new(Grouping::Kind, tr("Essential and discretionary").to_owned()),
+            Entry::new(Grouping::Expense, tr("By expense").to_owned()),
+        ];
+        let picked: Cell<Option<Grouping>> = Cell::new(None);
+        // The way of grouping leads the chart's row of controls, over the picture and outside the fold (#540), its label
+        // beside it as "Years shown" has, so the row stays one line and the tile in view.
+        let lead = |ui: &mut Ui| {
+            Text::new(tr("Group spending:")).show(ui);
+            let mut chosen = grouping;
+            Select::new(tr("Group spending").to_owned(), Bind::bound(&mut chosen), &entries).show(ui);
+            if chosen != grouping {
+                picked.set(Some(chosen));
+            }
+        };
         let chart = SeriesChart {
             heading: &heading,
             labels: &yearly.labels,
@@ -565,26 +582,13 @@ impl SpendingScreen {
             shares: false,
             point: tr("Tax year on the spending chart"),
             parts: ChartParts {
-                controls: Some(ChartControls { ranges: &ranges, kept: Some(kept) }),
+                controls: Some(ChartControls { ranges: &ranges, kept: Some(kept), lead: Some(Lead(&lead)) }),
                 ..ChartParts::default()
             },
         };
         let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
         let events_error = self.model.events_error().map(str::to_owned);
-        let entries = [
-            Entry::new(Grouping::Kind, tr("Essential and discretionary")),
-            Entry::new(Grouping::Expense, tr("By expense")),
-        ];
-        let mut picked = None;
-        // The way of grouping is over the picture, outside the fold, with the chart's other controls (#540); only once
-        // there is spending to group.
-        let charted = !series.is_empty();
-        let head = |ui: &mut Ui| {
-            if charted && let Some(grouping) = choice(ui, tr("Group spending"), grouping, &entries) {
-                picked = Some(grouping);
-            }
-        };
-        series_chart_headed(ui, EXPENSES, &chart, &mut self.buffers, notes, head, |ui, _| {
+        series_chart_with(ui, EXPENSES, &chart, &mut self.buffers, notes, |ui, _| {
             if !warnings.is_empty() {
                 let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                 // A plain line: the fold's own heading is the outline's level here.
@@ -641,7 +645,7 @@ impl SpendingScreen {
             view.range = range;
             self.buffers.set_chart_view(EXPENSES, view);
         }
-        if let Some(grouping) = picked {
+        if let Some(grouping) = picked.get() {
             out.intents.push(SpendingIntent::GroupSpending(grouping));
         }
     }
