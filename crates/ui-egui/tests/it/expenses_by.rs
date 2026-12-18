@@ -510,3 +510,18 @@ fn of_two_layers_the_same_the_one_piled_first_is_kept() -> Got<()> {
     assert!(drawn.other.iter().any(|n| n == "Tied second"), "{drawn:?}");
     Ok(())
 }
+
+#[test]
+fn unsorted_layers_count_within_the_eight_and_past_eight_of_them_the_chart_says_it_draws_more() -> Got<()> {
+    let unsorted = |n: usize| (0..n).map(|i| layer(&format!("U{i}"), LayerKind::Unsorted, &[1.0])).collect::<Vec<_>>();
+    let sorted = |n: usize| (0..n).map(|i| layer(&format!("E{i}"), LayerKind::Expense, &[10.0])).collect::<Vec<_>>();
+    // Seven that can't be sorted and three expenses: the seven and one pile of the three.
+    let drawn = grouped(&[unsorted(7), sorted(3)].concat());
+    assert_eq!(drawn.series.len(), MOST_LAYERS, "{drawn:?}");
+    assert!(!drawn.over(), "the eight hold");
+    // Nine that can't be sorted: each keeps its layer, every expense is piled, and the chart says it draws more.
+    let drawn = grouped(&[unsorted(9), sorted(2)].concat());
+    assert_eq!(drawn.other.len(), 2, "{drawn:?}");
+    assert!(drawn.over() && drawn.series.len() > MOST_LAYERS, "{drawn:?}");
+    Ok(())
+}
