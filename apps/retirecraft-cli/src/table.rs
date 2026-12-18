@@ -6,7 +6,7 @@ use std::io::{self, Write};
 
 use craft::i18n::Region;
 use retirecraft_money::{Currency, Money, Style};
-use retirecraft_ops::project::{Method, Output};
+use retirecraft_ops::project::{Method, Output, PartOut, PeriodOut};
 
 /// Writes `output` as a table.
 pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
@@ -38,29 +38,28 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
 
     let people: Vec<&str> = output.people.iter().map(|p| p.name.as_str()).collect();
     let age_head = if people.len() == 1 { "Age".to_owned() } else { format!("Ages ({})", people.join(", ")) };
-    let header = [
-        "Tax year".to_owned(),
-        age_head,
-        "Net worth".into(),
-        "Income".into(),
-        "Spending".into(),
-        "Tax".into(),
-        "Shortfall".into(),
-    ];
-    let rows: Vec<[String; 7]> = output
+    // Net worth's parts, each kind summed (#534); a kind the plan never holds has no column. `--json` gives each one.
+    let kinds: Vec<(&str, PartsOf)> = [("Accounts", accounts as PartsOf), ("Property", properties), ("Debts", debts)]
+        .into_iter()
+        .filter(|(_, of)| output.periods.iter().any(|p| !of(p).is_empty()))
+        .collect();
+    let mut header = vec!["Tax year".to_owned(), age_head, "Net worth".into()];
+    header.extend(kinds.iter().map(|(name, _)| (*name).to_owned()));
+    header.extend(["Income".into(), "Spending".into(), "Tax".into(), "Shortfall".into()]);
+    let rows: Vec<Vec<String>> = output
         .periods
         .iter()
         .map(|p| {
             let ages: Vec<String> = p.ages.iter().map(u16::to_string).collect();
-            [
-                p.label.clone(),
-                ages.join(", "),
-                money(p.net_worth),
+            let mut row = vec![p.label.clone(), ages.join(", "), money(p.net_worth)];
+            row.extend(kinds.iter().map(|(_, of)| money(of(p).iter().map(|part| part.amount).sum())));
+            row.extend([
                 money(p.income),
                 money(p.expenses),
                 money(p.taxes),
                 if p.shortfall > 0.0 { money(p.shortfall) } else { "-".to_owned() },
-            ]
+            ]);
+            row
         })
         .collect();
     let width = |column: usize| {
@@ -137,6 +136,21 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     }
     writeln!(out)?;
     writeln!(out, "{}", output.disclaimer.text)
+}
+
+/// One kind of net worth's parts in a period.
+type PartsOf = fn(&PeriodOut) -> &[PartOut];
+
+fn accounts(p: &PeriodOut) -> &[PartOut] {
+    &p.accounts
+}
+
+fn properties(p: &PeriodOut) -> &[PartOut] {
+    &p.properties
+}
+
+fn debts(p: &PeriodOut) -> &[PartOut] {
+    &p.debts
 }
 
 /// A share as a whole percentage, rounded down so that a share short of all paths never reads as 100%, and a share
