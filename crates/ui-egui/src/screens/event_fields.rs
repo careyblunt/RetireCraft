@@ -786,13 +786,26 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
         EffectData::Overpay { liability, amount: OverpaymentData::ClearInFull, .. } => {
             trf("Clears {debt} in full", &[("debt", &debt(liability))])
         }
-        EffectData::SellProperty { property, share, .. } => trf(
-            "Sells {share} of the property {property}",
-            &[("share", &rate_trimmed(*share, 2)), ("property", &named(&anchors.properties, property))],
-        ),
-        EffectData::BuyProperty { property, price, loan, .. } => {
+        // The costs are said when there are any (#541): what the sale brings in is the projection's, not the event's.
+        EffectData::SellProperty { property, share, costs, .. } => {
+            let sold = trf(
+                "Sells {share} of the property {property}",
+                &[("share", &rate_trimmed(*share, 2)), ("property", &named(&anchors.properties, property))],
+            );
+            if *costs > 0.0 {
+                trf("{sold}, with selling costs of {costs}", &[("sold", &sold), ("costs", &amount(*costs))])
+            } else {
+                sold
+            }
+        }
+        EffectData::BuyProperty { property, price, costs, loan, .. } => {
             let bought =
                 trf("Buys {property} for {price}", &[("property", &property.name), ("price", &amount(*price))]);
+            let bought = if *costs > 0.0 {
+                trf("{bought} plus {costs} in buying costs", &[("bought", &bought), ("costs", &amount(*costs))])
+            } else {
+                bought
+            };
             match loan {
                 Some(loan) => {
                     trf("{bought}, with a loan of {loan}", &[("bought", &bought), ("loan", &amount(loan.amount))])

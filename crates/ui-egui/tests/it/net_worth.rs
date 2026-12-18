@@ -5,7 +5,8 @@
 
 use crate::QUICK_PATHS;
 use crate::accounts::{Got, UK, add, focused_name, record_elsewhere, screen, tab_to, uk_shell, window_over};
-use crate::events::pick;
+use crate::event_tiles::{event_of, flow, shell_with};
+use crate::events::{field_value, pick, type_into};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, Rect};
 use craft::ui::contract::Role;
@@ -17,10 +18,10 @@ use retirecraft_store::Store;
 use retirecraft_ui::format::month_text;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::common::read_household;
-use retirecraft_ui::screens::net_worth::{NetWorthModel, debts_layer, property_layer};
+use retirecraft_ui::screens::net_worth::{Dated, NetWorthModel, debts_layer, property_layer};
 use retirecraft_ui::screens::net_worth_view::NetWorthScreen;
 use retirecraft_ui::shell::results::Month;
-use retirecraft_ui::shell::{Destination, Intent, ShellModel, Source, View};
+use retirecraft_ui::shell::{Destination, Intent, Shell, ShellModel, Source, View};
 use serde_json::json;
 
 /// `n` months before `month`.
@@ -413,10 +414,12 @@ fn the_highest_year_is_the_first_of_the_highest_and_events_are_marked_in_the_per
     let start = |k: usize| month_of(&output.periods[k].start);
     let within = Month { year: start(4).year, month: start(4).month % 12 + 1 };
     let after = Month { year: start(output.periods.len() - 1).year + 2, month: 1 };
-    let events = [("Within".to_owned(), within), ("After".to_owned(), after)];
+    let dated = |id: &str, month| Dated { id: id.to_owned(), name: id.to_owned(), month };
+    let events = [dated("Within", within), dated("After", after)];
     let model = NetWorthModel::of(&output, &household, &scenario, &events);
     assert_eq!(model.highest, Some((output.periods[3].label.clone(), top)), "the first of two highest");
-    assert_eq!(model.events, vec![("Within".to_owned(), model.recorded + 4)], "in the period it starts in, none after");
+    let marked: Vec<(&str, usize)> = model.events.iter().map(|e| (e.id.as_str(), e.period)).collect();
+    assert_eq!(marked, vec![("Within", model.recorded + 4)], "in the period it starts in, none after");
     Ok(())
 }
 
@@ -432,5 +435,78 @@ fn in_the_what_if_mode_it_shows_the_what_if_result() -> Got<()> {
     assert!(now(&after) > now(&before), "the held account counts: {} against {}", now(&after), now(&before));
     let first = |m: &NetWorthModel| m.series.iter().filter_map(|(_, v)| v.get(m.recorded)).sum::<f64>();
     assert!(first(&after) > first(&before), "and the what-if projection: {} against {}", first(&after), first(&before));
+    Ok(())
+}
+
+/// A shared event `id` named `name`, spending £1,000 a year for two years from January of `year`.
+fn spending_from(id: &str, name: &str, year: i32) -> serde_json::Value {
+    let mut event = event_of(id, name, json!([flow("Expense", 1_000.0)]));
+    event["start"] = json!({ "Date": { "year": year, "month": 1 } });
+    event
+}
+
+/// The England sample with two events in different years, "Course fees" then "Gap year", over Net worth in a window,
+/// once its projection has landed.
+fn two_events() -> Got<(tempfile::TempDir, Fixture, std::rc::Rc<std::cell::RefCell<Shell>>)> {
+    let (dir, mut shell) =
+        shell_with(&[spending_from("fees", "Course fees", 2030), spending_from("gap", "Gap year", 2034)])?;
+    let (model, _) = model_of(&mut shell)?;
+    let names: Vec<&str> = model.events.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["Course fees", "Gap year"], "both are marked");
+    let (mut window, shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    Ok((dir, window, shell))
+}
+
+/// Presses the mark of the event `name` by keyboard, then its "Open … on Events" under the chart.
+fn open_from_mark(window: &mut Fixture, name: &str) {
+    let open = format!("Open {name} on Events");
+    assert!(window.by_label(&open).is_none(), "no Open before the readout is on its period");
+    press_by_keyboard(window, &format!("{name}, "), Key::Enter);
+    press_by_keyboard(window, &open, Key::Enter);
+}
+
+/// The names of the window's headings.
+fn headings(window: &Fixture) -> Vec<String> {
+    names_of(window, AccessRole::Heading)
+}
+
+/// #541 (epic #533 R3): a mark's event opens its own task on Events, with it chosen and its heading focused; with two
+/// events, the second's mark opens the second, not the first.
+#[test]
+fn a_mark_s_event_opens_its_own_task_on_events_with_it_chosen() -> Got<()> {
+    for (name, other) in [("Gap year", "Course fees"), ("Course fees", "Gap year")] {
+        let (_dir, mut window, shell) = two_events()?;
+        open_from_mark(&mut window, name);
+        assert_eq!(shell.borrow().model.view(), View::Events, "{name}: the Events screen is shown");
+        // A period of spending each year: the tile's task, its heading focused.
+        assert_eq!(
+            focused_name(&window),
+            "Events: add a period of extra spending",
+            "{name}: its heading has the focus"
+        );
+        let shown = headings(&window);
+        assert!(shown.iter().any(|h| h == name), "{name} is chosen: {shown:?}");
+        assert!(!shown.iter().any(|h| h == other), "not {other}: {shown:?}");
+    }
+    Ok(())
+}
+
+/// #541: arriving from Net worth keeps what was typed in an open Events task, and says why.
+#[test]
+fn an_event_opened_from_net_worth_keeps_what_was_typed_in_an_open_task() -> Got<()> {
+    let (_dir, mut window, shell) = two_events()?;
+    shell.borrow_mut().model.apply(Intent::Show(View::Events));
+    window.idle(4);
+    press_by_keyboard(&mut window, "Add a period of extra income", Key::Enter);
+    type_into(&mut window, "Name", "Sabbatical")?;
+    shell.borrow_mut().model.apply(Intent::Show(View::NetWorth));
+    window.idle(4);
+    open_from_mark(&mut window, "Gap year");
+    assert_eq!(shell.borrow().model.view(), View::Events, "the Events screen is shown");
+    assert_eq!(field_value(&window, "Name").as_deref(), Some("Sabbatical"), "what was typed is kept");
+    let why = "still open with what was typed";
+    assert!(window.texts().iter().any(|t| t.text.contains(why)), "the task says why");
+    assert_eq!(focused_name(&window), "Events: add a period of extra income", "the kept task's heading has the focus");
     Ok(())
 }

@@ -8,6 +8,7 @@
 //! what-if mode it shows the what-if result, as every results screen does (C4). The plan's events are named as the
 //! Events hub names them, so it reads them through the Events hub's own model.
 
+use super::assumptions::listed;
 use super::chart_parts::{AxisRow, Divider, EventMark, Overline, Stage};
 use super::common::{Stamp, stamp};
 use super::events::{EventKey, EventsModel};
@@ -15,13 +16,13 @@ use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, reading_notices, series_chart_headed,
 };
 use super::needs;
-use super::net_worth::{NetWorthModel, debts_layer, property_layer};
+use super::net_worth::{Dated, NetWorthModel, debts_layer, property_layer};
 use crate::flat;
 use crate::format::{basis, money, month_text};
 use crate::i18n::{tr, trf};
 use crate::outline;
+use crate::pass;
 use crate::projection::{Failure, ProjectionScreen, failure_notice, figures_and_disclaimer};
-use crate::shell::results::Month;
 use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
@@ -65,7 +66,7 @@ pub struct NetWorthScreen {
 }
 
 /// Each event on in the plan with a date within it, named as the Events hub names it, with the month it starts.
-fn dated_events(events: &EventsModel) -> Vec<(String, Month)> {
+fn dated_events(events: &EventsModel) -> Vec<Dated> {
     let Ok(spans) = events.spans() else { return Vec::new() };
     events
         .rows()
@@ -73,7 +74,8 @@ fn dated_events(events: &EventsModel) -> Vec<(String, Month)> {
         .filter(|row| row.enabled)
         .filter_map(|row| {
             let span = spans.get(&row.event.id)?;
-            Some((events.task_item_name(&EventKey::of(row)), span.start))
+            let name = events.task_item_name(&EventKey::of(row));
+            Some(Dated { id: row.event.id.clone(), name, month: span.start })
         })
         .collect()
 }
@@ -105,9 +107,9 @@ impl NetWorthScreen {
         self.built = Some((key, built));
     }
 
-    /// Shows the screen over the shell's household and its current plan. The view a link on it asked for: Accounts or
-    /// Home and debts, where the parts are changed.
-    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> Option<View> {
+    /// Shows the screen over the shell's household and its current plan. Where a control on it asked to go: Accounts or
+    /// Home and debts, where the parts are changed, or an event marked on the chart, on Events.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> Option<NetWorthGo> {
         self.first = None;
         // A plan with nothing to project shows what it still needs, not a chart of zeros (#392, rule 15).
         let needs = shell.needs();
@@ -169,12 +171,21 @@ impl NetWorthScreen {
     }
 }
 
+/// Where a control on the Net worth destination asked to go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetWorthGo {
+    /// A view, where a part is changed.
+    View(View),
+    /// The event with this id, opened in its task on Events (#541).
+    Event(String),
+}
+
 /// What one pass drew: the screen's first control, and what was asked.
 #[derive(Default)]
 struct Drawn {
     first: Option<Id>,
-    /// The view a link asked for.
-    go: Option<View>,
+    /// Where a link asked to go.
+    go: Option<NetWorthGo>,
     /// The form a button of what the plan still needs asked for.
     form: Option<needs::AddForm>,
 }
@@ -297,8 +308,11 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
     // layer rises there because it is first counted, not because anything grew.
     let started: Vec<(String, usize)> =
         model.first_recorded.iter().map(|s| (trf("{item} first recorded", &[("item", &s.name)]), s.period)).collect();
-    let events: Vec<EventMark<'_>> =
-        started.iter().chain(&model.events).map(|(label, period)| EventMark { period: *period, label }).collect();
+    let events: Vec<EventMark<'_>> = started
+        .iter()
+        .map(|(label, period)| EventMark { period: *period, label })
+        .chain(model.events.iter().map(|e| EventMark { period: e.period, label: &e.name }))
+        .collect();
     let started_lines: Vec<String> = model
         .first_recorded
         .iter()
@@ -349,7 +363,25 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
             }
         });
     };
-    let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Tall, head, |ui, _| {
+    let mut asked = None;
+    let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Tall, head, |ui, pick| {
+        // The events of the period the readout is on, each a way to its own task on Events (#541, epic #533 R3): a mark
+        // pressed puts the readout on its period, and these follow it.
+        let marked: Vec<_> = model.events_at(pick.index).collect();
+        if pick.clicked.is_some() && !marked.is_empty() {
+            let names: Vec<String> = marked.iter().map(|e| e.name.clone()).collect();
+            pass::announce(ui.ctx(), || {
+                [trf("Under the chart: open {events} on Events.", &[("events", &listed(&names))])]
+            });
+        }
+        for event in marked {
+            let open = flat::icon_button(trf("Open {event} on Events", &[("event", &event.name)]), flat::ROW_CLOSED)
+                .description(tr("Opens the event's own task on Events, where what it does is changed."))
+                .show(ui);
+            if open.clicks > 0 {
+                asked = Some(event.id.clone());
+            }
+        }
         let has = |layer: &str| model.series.iter().any(|(name, _)| name == layer);
         let key = match (has(property_layer()), has(debts_layer())) {
             (true, true) => tr("Above zero: accounts by role, and property. Below zero: debts."),
@@ -376,6 +408,9 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
         }
     });
     drawn.first = drawn.first.or(pick.first);
+    if let Some(id) = asked {
+        drawn.go = Some(NetWorthGo::Event(id));
+    }
     // Where each part is changed (#533 N5).
     // Named as the rail names the destination, with the tab each opens (#549 review).
     Text::new(tr(
@@ -392,9 +427,9 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
         .show(ui);
     drawn.first = drawn.first.or(Some(accounts.response.id));
     if accounts.clicks > 0 {
-        drawn.go = Some(View::Accounts);
+        drawn.go = Some(NetWorthGo::View(View::Accounts));
     }
     if home.clicks > 0 {
-        drawn.go = Some(View::HomeAndDebts);
+        drawn.go = Some(NetWorthGo::View(View::HomeAndDebts));
     }
 }

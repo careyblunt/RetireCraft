@@ -25,7 +25,7 @@ use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::household_view::HouseholdScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::needs;
-use crate::screens::net_worth_view::NetWorthScreen;
+use crate::screens::net_worth_view::{NetWorthGo, NetWorthScreen};
 use crate::screens::scenarios_view::ScenariosScreen;
 use crate::screens::settings::{Preferences, RunChoices};
 use crate::screens::settings_view::SettingsScreen;
@@ -783,10 +783,18 @@ impl Shell {
                 drawn.first = drawn.first.or(timeline.first_control());
             }
             View::NetWorth => {
-                let Shell { model, net_worth, .. } = self;
-                // Its links go where each part is changed; the heading there takes the focus.
-                if let Some(view) = net_worth.show(ui, model) {
-                    model.go_to(view);
+                let Shell { model, net_worth, events, .. } = self;
+                match net_worth.show(ui, model) {
+                    // Its links go where each part is changed; the heading there takes the focus.
+                    Some(NetWorthGo::View(view)) => model.go_to(view),
+                    // An event marked on its chart opens its task on Events, with it chosen, as the Timeline's Open
+                    // does (#541).
+                    Some(NetWorthGo::Event(id)) => {
+                        if events.model.open(model, &id) {
+                            drawn.intents.push(Intent::Show(View::Events));
+                        }
+                    }
+                    None => {}
                 }
                 // With no tab above it, F6 puts the focus on the screen's own first control.
                 drawn.first = drawn.first.or(net_worth.first_control());

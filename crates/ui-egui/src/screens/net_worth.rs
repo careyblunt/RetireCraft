@@ -52,6 +52,28 @@ pub struct AtEnd {
     pub amount: f64,
 }
 
+/// One of the plan's events, with the month it starts: what the chart is given to mark.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dated {
+    /// The event's id, which opens it on Events.
+    pub id: String,
+    /// Its name, as the Events hub names it.
+    pub name: String,
+    /// The month it starts.
+    pub month: Month,
+}
+
+/// One of the plan's events marked on the chart, at the period it starts in (#541).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Marked {
+    /// The event's id, which opens it on Events.
+    pub id: String,
+    /// Its name, as the Events hub names it.
+    pub name: String,
+    /// The period it starts in, as an index into the chart's periods.
+    pub period: usize,
+}
+
 /// What the Net worth destination draws, as plain data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NetWorthModel {
@@ -72,8 +94,8 @@ pub struct NetWorthModel {
     pub first_recorded: Vec<Start>,
     /// Each projected period's first month, `YYYY-MM`, in the order of the projected periods.
     pub starts: Vec<String>,
-    /// The plan's events within the projected periods: each event's name and the period it starts in.
-    pub events: Vec<(String, usize)>,
+    /// The plan's events within the projected periods, each with the period it starts in.
+    pub events: Vec<Marked>,
     /// Each person's stages: a name, and the first and last period of it.
     pub stages: Vec<(String, usize, usize)>,
     /// Each person's name and their age at each period, as text; empty where it is not known.
@@ -113,9 +135,8 @@ fn month_reaching(birth: Birth, age: u8) -> Option<Month> {
 }
 
 impl NetWorthModel {
-    /// The model of `output`, the single path of `scenario` of `household`, with the plan's dated events (each its name
-    /// and the month it starts).
-    pub fn of(output: &Output, household: &HouseholdData, scenario: &str, events: &[(String, Month)]) -> NetWorthModel {
+    /// The model of `output`, the single path of `scenario` of `household`, with the plan's dated events.
+    pub fn of(output: &Output, household: &HouseholdData, scenario: &str, events: &[Dated]) -> NetWorthModel {
         let periods = &output.periods;
         let role_of = |id: &str| household.accounts.iter().find(|a| a.id == id).map_or(Role::Other, |a| a.role());
         // The roles with an account, in the Accounts hub's order; then property and debts when there are any.
@@ -222,7 +243,10 @@ impl NetWorthModel {
 
         let events = events
             .iter()
-            .filter_map(|(name, month)| period_of(*month).map(|at| (name.clone(), recorded + at)))
+            .filter_map(|e| {
+                let at = period_of(e.month)?;
+                Some(Marked { id: e.id.clone(), name: e.name.clone(), period: recorded + at })
+            })
             .collect();
 
         let policy = household.scenarios.iter().find(|s| s.id == scenario);
@@ -358,5 +382,10 @@ impl NetWorthModel {
     /// The month `now` was recorded in, as the region writes it.
     pub fn now_month(&self) -> Option<String> {
         self.now.map(|(m, _)| month_text(m))
+    }
+
+    /// The events marked at period `index`, in the order they were given.
+    pub fn events_at(&self, index: usize) -> impl Iterator<Item = &Marked> {
+        self.events.iter().filter(move |e| e.period == index)
     }
 }
