@@ -25,6 +25,7 @@ mod hub;
 mod income;
 mod income_by_year;
 mod manage;
+mod net_worth;
 mod outline;
 mod override_task;
 mod overview;

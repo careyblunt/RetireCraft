@@ -25,6 +25,7 @@ use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::household_view::HouseholdScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::needs;
+use crate::screens::net_worth_view::NetWorthScreen;
 use crate::screens::scenarios_view::ScenariosScreen;
 use crate::screens::settings::{Preferences, RunChoices};
 use crate::screens::settings_view::SettingsScreen;
@@ -217,6 +218,8 @@ pub struct Shell {
     cash_flow: CashFlowScreen,
     /// The Timeline.
     timeline: TimelineScreen,
+    /// Net worth (#537).
+    net_worth: NetWorthScreen,
     /// The Events hub, whose tasks the Timeline's events open.
     events: EventsScreen,
     /// The Scenarios screen.
@@ -256,6 +259,7 @@ impl Shell {
             spending: SpendingScreen::default(),
             cash_flow: CashFlowScreen::default(),
             timeline: TimelineScreen::default(),
+            net_worth: NetWorthScreen::default(),
             events: EventsScreen::default(),
             scenarios: ScenariosScreen::default(),
             withdrawals: WithdrawalsScreen::default(),
@@ -731,6 +735,7 @@ impl Shell {
                 }
             }
             View::Overview => {
+                let mut to_net_worth = false;
                 // "Show all warnings (n)" says the panel's count, which takes in the Uncertainty run too.
                 let count = self.model.warning_count();
                 if let Some(screen) = self.model.projection() {
@@ -742,6 +747,13 @@ impl Shell {
                     if screen.take_panel_request() {
                         drawn.intents.push(Intent::SetPanel(true));
                     }
+                    // Its link to what net worth is made of opens Net worth, whose heading takes the focus (#537).
+                    if screen.take_net_worth_request() {
+                        to_net_worth = true;
+                    }
+                }
+                if to_net_worth {
+                    self.model.go_to(View::NetWorth);
                 }
             }
             View::Uncertainty => {
@@ -769,6 +781,15 @@ impl Shell {
                 }
                 // With no tab above it, F6 puts the focus on the screen's own first control.
                 drawn.first = drawn.first.or(timeline.first_control());
+            }
+            View::NetWorth => {
+                let Shell { model, net_worth, .. } = self;
+                // Its links go where each part is changed; the heading there takes the focus.
+                if let Some(view) = net_worth.show(ui, model) {
+                    model.go_to(view);
+                }
+                // With no tab above it, F6 puts the focus on the screen's own first control.
+                drawn.first = drawn.first.or(net_worth.first_control());
             }
             View::Events => {
                 let Shell { model, events, .. } = self;

@@ -29,7 +29,7 @@ use crate::pass;
 use crate::shell::results::Month;
 use craft::egui::accesskit::Role;
 use craft::egui::{
-    Color32, CornerRadius, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+    Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
@@ -321,22 +321,23 @@ fn layers<'a>(chart: &SeriesChart<'a>) -> Vec<&'a str> {
     chart.series.iter().map(|(name, _)| name.as_str()).chain(chart.parts.line.map(|l| l.label())).collect()
 }
 
-/// Draws the row of `controls` over `chart`, kept under `key`, and returns what they are set to after this pass: a
-/// switch for each layer, "Show all layers" while one is hidden, and the years shown when the screen offers a range.
-/// Each change is said through a live region.
+/// Draws the row of `controls` over `chart`, kept under `key`, and returns what they are set to after this pass, with
+/// the first switch, the row's first Tab stop: a switch for each layer, "Show all layers" while one is hidden, and the
+/// years shown when the screen offers a range. Each change is said through a live region.
 pub(super) fn controls_row(
     ui: &mut Ui,
     key: &str,
     chart: &SeriesChart<'_>,
     controls: ChartControls<'_>,
     buffers: &mut Buffers,
-) -> ChartView {
+) -> (ChartView, Option<Id>) {
     let kept = controls.kept.unwrap_or(key);
     let mut view = buffers.chart_view(kept);
     let names = layers(chart);
     let mut said: Option<String> = None;
     let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
     let swatches = swatches(chart);
+    let mut first_switch = None;
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
         if let Some(Lead(lead)) = controls.lead {
             lead(ui);
@@ -350,6 +351,7 @@ pub(super) fn controls_row(
                 let switch = layer_switch(ui, (key, k), &style, name, *swatch, on);
                 if first.is_none() {
                     first = switch.clone();
+                    first_switch = first.as_ref().map(|f| f.id);
                 }
                 if switch.is_some_and(|s| s.clicked()) {
                     if on {
@@ -385,9 +387,13 @@ pub(super) fn controls_row(
             // In the switches' row, its label beside it, so the controls take one line (the tiles stay in view), a
             // section's gap after the last switch so the two read as two groups.
             ui.add_space(Env::of(ui).tokens.space.gap.section);
-            Text::new(tr("Years shown:")).show(ui);
             let mut picked = now.clone();
-            Select::new(tr("Years shown").to_owned(), Bind::bound(&mut picked), &entries).show(ui);
+            // The label and its box in a row of their own that does not wrap, so they move to a new line together
+            // when the switches fill the line, never one without the other (#549 review).
+            Row::new().gap(Gap::Item).show(ui, |ui, _| {
+                Text::new(tr("Years shown:")).show(ui);
+                Select::new(tr("Years shown").to_owned(), Bind::bound(&mut picked), &entries).show(ui);
+            });
             if picked != now {
                 said = Some(trf(
                     "Years shown: {range}",
@@ -401,7 +407,7 @@ pub(super) fn controls_row(
         pass::announce(ui.ctx(), || [said]);
     }
     buffers.set_chart_view(kept, view.clone());
-    view
+    (view, first_switch)
 }
 
 /// The ranges a plan's chart over periods starting at `starts` (each `YYYY-MM`) offers: to each person's retirement
@@ -420,6 +426,32 @@ pub fn plan_ranges(household: Option<&HouseholdData>, scenario: &str, starts: &[
     retirement_ranges(&people, starts)
 }
 
+/// The household's people as a chart names them, in household order: a person with no name is "Person {n}", and people
+/// who share a name are each told apart by "(n)", as elsewhere.
+pub fn person_names(names: &[&str]) -> Vec<String> {
+    let names: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            let name = name.trim();
+            if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() }
+        })
+        .collect();
+    names
+        .iter()
+        .enumerate()
+        .map(|(at, name)| {
+            let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
+            match same.iter().position(|i| *i == at) {
+                Some(place) if same.len() > 1 => {
+                    trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())])
+                }
+                _ => name.clone(),
+            }
+        })
+        .collect()
+}
+
 /// The ranges a chart over periods starting at `starts` (each `YYYY-MM`) offers, given each person's name and the
 /// month they retire, in household order: to each person's retirement, ending in the period they retire in, when that
 /// falls within the periods and before the last; then the next ten years, when there are more than ten periods. A
@@ -430,28 +462,17 @@ pub fn retirement_ranges(people: &[(String, Option<Month>)], starts: &[&str]) ->
         Some((year.parse::<i32>().ok()?, month.parse::<u32>().ok()?))
     };
     let starts: Vec<Option<(i32, u32)>> = starts.iter().map(|s| month_of(s)).collect();
-    let names: Vec<String> = people
-        .iter()
-        .enumerate()
-        .map(|(n, (name, _))| {
-            let name = name.trim();
-            if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() }
-        })
-        .collect();
+    let names: Vec<&str> = people.iter().map(|(name, _)| name.as_str()).collect();
+    let names = person_names(&names);
     let mut ranges = Vec::new();
-    for (at, ((_, retires), name)) in people.iter().zip(&names).enumerate() {
+    for ((_, retires), person) in people.iter().zip(&names) {
         let Some(retires) = retires.map(|m| (m.year, m.month)) else { continue };
         // The last period that starts at or before the month they retire: the tax year they retire in.
         let Some(last) = starts.iter().rposition(|s| s.is_some_and(|s| s <= retires)) else { continue };
         if last + 1 >= starts.len() {
             continue;
         }
-        let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
-        let person = match same.iter().position(|i| *i == at) {
-            Some(place) if same.len() > 1 => trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())]),
-            _ => name.clone(),
-        };
-        ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", &person)]), first: 0, last });
+        ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", person)]), first: 0, last });
     }
     const NEXT: usize = 10;
     if starts.len() > NEXT {

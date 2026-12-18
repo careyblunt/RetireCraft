@@ -1,0 +1,1 @@
+- Net worth: its own destination in Check, between Timeline and Cash flow, from recorded history to the plan's end by kind of wealth, with the key figures, the highest year, and links to where each part is changed (#537).

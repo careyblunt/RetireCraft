@@ -591,7 +591,7 @@ fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
     {
         let model = &mut shell.borrow_mut().model;
         match view {
-            View::Overview => {
+            View::Overview | View::NetWorth => {
                 if let Some(screen) = model.projection() {
                     screen.set_paths(QUICK_PATHS);
                     screen.wait();
@@ -772,7 +772,7 @@ fn the_rail_reads_down_as_a_plan_is_built_with_headings_that_tab_passes_and_pref
     // What the plan needs comes first, then what confirms the situation, then the plan and its results (#332).
     let rows = |destinations: &[Destination]| destinations.iter().map(|d| top(d.title())).collect::<Vec<f32>>();
     let details = rows(&[Destination::Income, Destination::Accounts, Destination::Spending, Destination::Events]);
-    let check = rows(&[Destination::Timeline, Destination::CashFlow]);
+    let check = rows(&[Destination::Timeline, Destination::NetWorth, Destination::CashFlow]);
     let plan = rows(&[Destination::Scenarios, Destination::Overview]);
     let below = |above: &[f32], under: &[f32]| above.iter().all(|a| under.iter().all(|u| a < u));
     assert!(below(&details, &check) && below(&check, &plan), "details {details:?}, check {check:?}, plan {plan:?}");

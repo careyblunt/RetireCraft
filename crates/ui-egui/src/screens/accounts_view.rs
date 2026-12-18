@@ -22,6 +22,7 @@ use super::fields::{
 };
 use super::needs::AddForm;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, tile_grid, which_item};
+use crate::flat;
 use crate::format::money;
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -30,7 +31,7 @@ use crate::shell::{ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Gap, Pad, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
@@ -402,6 +403,11 @@ impl AccountsScreen {
         if closes_dialog && task_before.is_some() && self.open_task().is_some() {
             self.focus_back = Some(Back::TaskRemove);
         }
+        // The link to Net worth, in "About this chart": nothing here keeps the focus, which goes to its heading.
+        if drawn.to_net_worth {
+            self.focus_back = None;
+            shell.go_to(View::NetWorth);
+        }
         // The contributions task's link to Plans, once the task has closed.
         if to_plans {
             // Nothing here keeps the focus: it goes to the Plans screen's heading, and coming back finds none pending.
@@ -727,11 +733,21 @@ impl AccountsScreen {
                 picked = Some(grouping);
             }
         };
+        let mut to_net_worth = false;
         series_chart_headed(ui, "accounts", &chart, &mut self.buffers, notes, head, |ui, _| {
             for line in starts.iter().chain(&unrecorded) {
                 Text::new(line.clone()).shade(Shade::Muted).show(ui);
             }
+            // Net worth, with property, debts and the plan's path, is a destination of its own in Check (#537).
+            Text::new(tr("Net worth over time, with property, debts and the plan's path to its end, is on Net worth."))
+                .shade(Shade::Muted)
+                .show(ui);
+            let link = flat::icon_button(tr("Go to Net worth"), flat::ROW_CLOSED)
+                .description(tr("Opens Net worth, in Check."))
+                .show(ui);
+            to_net_worth |= link.clicks > 0;
         });
+        out.to_net_worth |= to_net_worth;
         if let Some(grouping) = picked {
             out.intents.push(AccountsIntent::Group(grouping));
         }
@@ -756,6 +772,8 @@ struct Drawn {
     contributions_tile: Option<Id>,
     /// What the "Add or change contributions" task drew and was asked, while it is open.
     contributions: Option<contributions_task_view::Page>,
+    /// The link to Net worth was pressed (#537).
+    to_net_worth: bool,
 }
 
 /// What a tile of the hub opens.
