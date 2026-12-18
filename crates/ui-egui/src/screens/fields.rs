@@ -1209,7 +1209,7 @@ fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
     };
     let mut text = text.to_owned();
-    for line in chart.parts.key() {
+    for line in chart.parts.key(matches!(chart.kind, ChartKind::Stacked)) {
         text.push(' ');
         text.push_str(&line);
     }

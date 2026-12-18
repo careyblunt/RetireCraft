@@ -22,6 +22,17 @@ fn window(parts: bool, table: bool) -> Fixture {
 
 /// [`window`] with the marks `events` (period, label), `size` large.
 fn window_of(events: Vec<(usize, String)>, size: craft::egui::Vec2, parts: bool, table: bool) -> Fixture {
+    window_as(ChartKind::Stacked, events, size, parts, table)
+}
+
+/// [`window_of`] drawn as a chart of `kind`.
+fn window_as(
+    kind: ChartKind,
+    events: Vec<(usize, String)>,
+    size: craft::egui::Vec2,
+    parts: bool,
+    table: bool,
+) -> Fixture {
     let buffers = Rc::new(RefCell::new(Buffers::default()));
     let labels: Vec<String> = (2026..2030).map(|y| y.to_string()).collect();
     let series = vec![
@@ -54,7 +65,7 @@ fn window_of(events: Vec<(usize, String)>, size: craft::egui::Vec2, parts: bool,
             heading: HEADING,
             labels: &labels,
             series: &series,
-            kind: ChartKind::Stacked,
+            kind,
             currency: "GBP",
             shares: false,
             point: "Year shown",
@@ -151,6 +162,7 @@ fn a_mark_is_a_named_control_that_puts_the_readout_on_its_period_and_says_so() {
     let readout = texts(&window).into_iter().find(|t| t.starts_with("2027:")).unwrap_or_default();
     assert!(readout.contains("marks: Move house, A gift"), "the readout is on the mark's year and names it: {readout}");
     assert!(readout.contains("recorded") && readout.contains("Alex aged 61"), "{readout}");
+    assert!(readout.contains("stages: Working and Part-time"), "every stage of the year, as a list: {readout}");
     assert!(readout.contains("Net worth"), "the line's value is read out: {readout}");
     assert!(!readout.contains("in all"), "the total is said once, as the line's: {readout}");
     let readouts = said.iter().filter(|s| s.starts_with("2027:")).count();
@@ -202,6 +214,11 @@ fn the_key_line_says_what_the_parts_on_show() {
     let plain = window_of(Vec::new(), vec2(1280.0, 1200.0), false, false);
     let key = texts(&plain).into_iter().find(|t| t.starts_with("Each bar piles")).unwrap_or_default();
     assert!(!key.contains("hollow") && !key.contains("stages"), "with no parts, the key is as it was: {key}");
+    // On a line chart the line is one more line, in a series' own style.
+    let lines = window_as(ChartKind::Lines, Vec::new(), vec2(1280.0, 1200.0), true, false);
+    let key = texts(&lines).into_iter().find(|t| t.starts_with("Each line is")).unwrap_or_default();
+    assert!(key.contains("Net worth is one of the lines"), "the line is named as a line: {key}");
+    assert!(!key.contains("diamond"), "and not as the stacks' line: {key}");
 }
 
 #[test]

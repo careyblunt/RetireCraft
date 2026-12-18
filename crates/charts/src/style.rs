@@ -145,8 +145,8 @@ pub struct ChartStyle {
     /// The widest a stacked bar's column is drawn. A period with more room than this, one of a few, keeps a column
     /// this wide in the middle of its slot, so one period does not fill the plot.
     pub bar_width: f32,
-    /// The narrowest a stacked bar's column is drawn, where its neighbours leave it less room (periods placed by date):
-    /// such columns touch rather than shrink.
+    /// The narrowest a stacked bar's column is drawn where its neighbours leave it room (periods placed by date);
+    /// crowded columns are narrower rather than moved off their dates.
     pub min_bar_width: f32,
     /// The axes' and legend's font.
     pub font: FontId,

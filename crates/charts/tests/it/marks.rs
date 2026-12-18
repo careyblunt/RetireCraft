@@ -384,10 +384,14 @@ fn labels_spaced_by_date_are_each_drawn_where_they_fit_and_the_rows_under_them_f
     assert_eq!(drawn_ages, under, "an age is drawn under each label drawn, and only there");
 }
 
+/// Monthly for a year, then yearly to 30 years: the first year's bars crowd, the rest have room.
+fn monthly_then_yearly() -> Vec<f64> {
+    (0..12).map(f64::from).chain((1..=30).map(|y| f64::from(y) * 12.0)).collect()
+}
+
 #[test]
-fn bars_placed_by_date_keep_a_width_of_their_own_and_stay_in_the_plot() {
-    // A month after the first, then a year apart for 29 years: the first two crowd, the rest have room.
-    let places: Vec<f64> = [0.0, 1.0].into_iter().chain((1..30).map(|y| f64::from(y) * 12.0)).collect();
+fn bars_placed_by_date_stand_on_their_own_dates_and_keep_a_width_where_there_is_room() {
+    let places = monthly_then_yearly();
     let n = places.len();
     let names = labels(n);
     let values = vec![1.0; n];
@@ -399,21 +403,92 @@ fn bars_placed_by_date_keep_a_width_of_their_own_and_stay_in_the_plot() {
         let layout = StackedBar::new(&names, &series).places(&places).layout(p, rect(), &style, &fmt);
         let spans = columns(&layout, &style);
         assert_eq!(spans.len(), n);
-        for (i, (l, r)) in spans.iter().enumerate() {
-            assert!(r - l >= least - 1e-3, "column {i} is at least the least width: {}", r - l);
-            assert!(*l >= layout.plot.left() - 1e-3 && *r <= layout.plot.right() + 1e-3, "column {i} is in the plot");
+        for (i, &(l, r)) in spans.iter().enumerate() {
+            let middle = (l + r) / 2.0;
+            assert!((middle - layout.x(i)).abs() < 1e-3, "column {i} is centred on its own x");
+            assert_eq!(layout.index_at(middle), Some(i), "a press on column {i} picks its own period");
+            assert!(r > l, "column {i} has a width");
+            assert!(l >= layout.plot.left() - 1e-3 && r <= layout.plot.right() + 1e-3, "column {i} is in the plot");
         }
-        for w in spans.windows(2) {
-            assert!(w[0].1 <= w[1].0 + 1e-3, "columns touch at most: {:?} {:?}", w[0], w[1]);
+        for (i, w) in spans.windows(2).enumerate() {
+            let gap = layout.x(i + 1) - layout.x(i);
+            if gap > least + style.grid_width {
+                assert!(w[0].1 <= w[1].0 + 1e-3, "columns {i} and {} with room do not overlap", i + 1);
+            }
         }
-        let (fl, fr) = spans[0];
+        // Where both neighbours leave room, a column is at least the least width.
+        for (i, &(l, r)) in spans.iter().enumerate().take(n - 1).skip(1) {
+            let room = (layout.x(i) - layout.x(i - 1)).min(layout.x(i + 1) - layout.x(i));
+            if room >= least + style.grid_width {
+                assert!(r - l >= least - 1e-3, "column {i}, with room, is at least the least width: {}", r - l);
+            }
+        }
         let (ll, lr) = spans[n - 1];
         let (sl, sr) = layout.slot(n - 1);
-        assert!(fr - fl >= least - 1e-3);
-        assert!(lr - ll >= (sr - sl).min(least) - 1e-3 && lr - ll > least, "the last column has its own room");
-        // Where there is room, a column stands on its own x.
-        for (i, &(l, r)) in spans.iter().enumerate().take(n - 1).skip(3) {
-            assert!(((l + r) / 2.0 - layout.x(i)).abs() < 0.5, "column {i} is centred on its x");
+        assert!(lr - ll >= (sr - sl).min(least) - 1e-3, "the last column has its own room");
+        // The crowded months are narrower than the years, not moved.
+        assert!(spans[5].1 - spans[5].0 < spans[20].1 - spans[20].0, "crowded columns are narrower");
+    });
+}
+
+#[test]
+fn a_bar_placed_by_date_is_raised_to_the_least_width_wherever_its_neighbours_leave_room() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let least = style.min_bar_width;
+    // From roomy to crowded, so some spacing lies just above the least width.
+    for n in (10..=200u32).step_by(3) {
+        let places: Vec<f64> = (0..n).map(f64::from).collect();
+        let n = places.len();
+        let names = labels(n);
+        let values = vec![1.0; n];
+        let series = [Series { label: "s", values: &values }];
+        with_painter(|p| {
+            let layout = StackedBar::new(&names, &series).places(&places).layout(p, rect(), &style, &fmt);
+            let spans = columns(&layout, &style);
+            for i in 1..n - 1 {
+                let room = (layout.x(i) - layout.x(i - 1)).min(layout.x(i + 1) - layout.x(i));
+                let (l, r) = spans[i];
+                if room >= least + style.grid_width {
+                    assert!(r - l >= least - 1e-3, "{n} bars: column {i} with room is {} wide", r - l);
+                }
+                assert!(r <= spans[i + 1].0 + 1e-3 || room < least + style.grid_width, "{n} bars: {i} overlaps");
+            }
+        });
+    }
+}
+
+#[test]
+fn hundreds_of_bars_placed_by_date_each_keep_a_width_and_stay_in_the_plot() {
+    let places: Vec<f64> = (0..300).map(f64::from).collect();
+    let names = labels(300);
+    let values = vec![1.0; 300];
+    let series = [Series { label: "s", values: &values }];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let narrow = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series).places(&places).layout(p, narrow, &style, &fmt);
+        for (i, (l, r)) in columns(&layout, &style).into_iter().enumerate() {
+            assert!(r - l >= style.grid_width - 1e-3, "column {i} is at least a hairline wide: {}", r - l);
+            assert!(((l + r) / 2.0 - layout.x(i)).abs() < 1e-3, "column {i} is on its x");
+            assert!(l >= layout.plot.left() - 1e-3 && r <= layout.plot.right() + 1e-3, "column {i} is in the plot");
+        }
+    });
+}
+
+#[test]
+fn evenly_spaced_bars_keep_their_gap() {
+    let names = labels(60);
+    let values = vec![1.0; 60];
+    let series = [Series { label: "s", values: &values }];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let narrow = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series).layout(p, narrow, &style, &fmt);
+        let spans = columns(&layout, &style);
+        for (i, w) in spans.windows(2).enumerate() {
+            let (sl, sr) = layout.slot(i);
+            let kept = style.gap.min((sr - sl) / 2.0);
+            assert!(w[1].0 - w[0].1 >= kept - 1e-3, "bars {i} and {} keep their gap: {}", i + 1, w[1].0 - w[0].1);
         }
     });
 }
@@ -466,6 +541,67 @@ fn many_marks_in_one_period_keep_the_plot_and_the_rest_go_in_a_box_that_counts_t
         let none = chart.layout(p, tiny, &style, &fmt);
         assert!(none.marks.iter().all(|r| !r.is_positive()) && none.more.is_empty(), "{:?}", none.marks);
     });
+}
+
+/// The boxes drawn above the plot among `shapes`, each with the text drawn in it, in reading order.
+fn boxes(shapes: &[Shape], surface: egui::Color32) -> Vec<(Rect, String)> {
+    let mut found: Vec<(Rect, String)> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.fill == surface => Some(r.rect),
+            _ => None,
+        })
+        .map(|rect| {
+            let text = shapes
+                .iter()
+                .filter_map(|s| match s {
+                    Shape::Text(t) if rect.contains(t.visual_bounding_rect().center()) => {
+                        Some(t.galley.text().to_owned())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("|");
+            (rect, text)
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()).then(a.0.top().total_cmp(&b.0.top())));
+    found
+}
+
+#[test]
+fn the_boxes_drawn_are_the_marks_the_layout_gives_one_for_one() {
+    let names = labels(4);
+    let values = [1.0; 4];
+    let series = [Series { label: "s", values: &values }];
+    let labels_of: Vec<String> = (0..10).map(|i| format!("Event {i}")).collect();
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    for height in [60.0, 80.0, 100.0, 120.0, 200.0, 300.0, 500.0] {
+        for count in [1, 3, 10] {
+            let events: Vec<EventMark<'_>> =
+                labels_of.iter().take(count).map(|l| EventMark { period: 2, label: l }).collect();
+            let divider = Divider { at: 1, label: "Today" };
+            let overlay = Overlay { events: &events, divider: Some(divider), ..Overlay::default() };
+            let chart = StackedBar::new(&names, &series).overlay(overlay);
+            let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, height));
+            let mut layout = None;
+            let shapes = painted(|p| layout = Some(chart.paint(p, area, &style, &fmt, None)));
+            let layout = layout.unwrap();
+            let mut given: Vec<(Rect, String)> = layout
+                .marks
+                .iter()
+                .zip(&labels_of)
+                .filter(|(r, _)| r.is_positive())
+                .map(|(r, l)| (*r, l.clone()))
+                .chain(layout.more.iter().map(|m| (m.rect, format!("+{}", m.hidden.len()))))
+                .collect();
+            given.sort_by(|a, b| a.0.left().total_cmp(&b.0.left()).then(a.0.top().total_cmp(&b.0.top())));
+            assert_eq!(boxes(&shapes, style.surface), given, "{count} marks in {height} px: drawn as placed");
+            if layout.plot.is_positive() {
+                assert!(texts(&shapes).iter().any(|t| t == "Today"), "the divider is named in {height} px");
+            }
+        }
+    }
 }
 
 #[test]
