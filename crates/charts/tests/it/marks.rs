@@ -4,10 +4,11 @@
 
 use craft_theme::{Appearance, Contrast, Mode, Rgba, Size, TextSize, builtins, resolve};
 use egui::epaint::ClippedShape;
+use egui::epaint::ColorMode;
 use egui::{Context, LayerId, Painter, RawInput, Rect, Shape, pos2};
 use retirecraft_charts::{
-    AxisRow, ChartStyle, Divider, EventMark, LINE_CONTRAST, Line, Overlay, Overline, Palette, Series, StackedBar,
-    Stage, column_span, fill_backdrops, least_contrast,
+    AxisRow, ChartStyle, Divider, EventMark, LINE_CONTRAST, Line, Overlay, Overline, Palette, Series, StackedArea,
+    StackedBar, Stage, column_span, columns, fill_backdrops, least_contrast,
 };
 
 use crate::series_charts::{tokens, with_painter};
@@ -99,6 +100,13 @@ fn the_zero_line_is_drawn_only_when_the_values_cross_zero() {
     });
     assert!(rule(&with), "a line marks zero when the bars cross it");
     assert!(!rule(&without), "and none when they don't");
+    let area = painted(|p| {
+        StackedArea::new(&names, &crossing).paint(p, rect(), &style, &fmt, None);
+    });
+    let flat_area = painted(|p| {
+        StackedArea::new(&names, &above).paint(p, rect(), &style, &fmt, None);
+    });
+    assert!(rule(&area) && !rule(&flat_area), "an area marks zero the same way");
 }
 
 #[test]
@@ -219,8 +227,8 @@ fn stages_and_rows_under_the_axis_take_room_and_the_readout_names_the_stage() {
         assert!(with_stages.plot.bottom() < bare.plot.bottom(), "the stages take room under the plot");
         assert!(with_rows.plot.bottom() < bare.plot.bottom(), "the rows take room under the plot");
         assert!(with_rows.plot.left() > bare.plot.left(), "the gutter widens to hold a row's name");
-        assert_eq!(staged.readout(1).unwrap().stage, Some("Working"));
-        assert_eq!(staged.readout(2).unwrap().stage, Some("Retired"));
+        assert_eq!(staged.readout(1).unwrap().stages, ["Working"]);
+        assert_eq!(staged.readout(2).unwrap().stages, ["Retired"]);
     });
     let overlay = Overlay { stages: &stages, rows: &rows, ..Overlay::default() };
     assert_eq!(overlay.row_at(0, 3), Some("63"));
@@ -374,4 +382,236 @@ fn labels_spaced_by_date_are_each_drawn_where_they_fit_and_the_rows_under_them_f
     let under: Vec<String> = names.iter().filter(|n| shown.contains(n)).map(|n| n.replace('P', "A")).collect();
     let drawn_ages: Vec<String> = ages.iter().filter(|a| shown.contains(a)).cloned().collect();
     assert_eq!(drawn_ages, under, "an age is drawn under each label drawn, and only there");
+}
+
+#[test]
+fn bars_placed_by_date_keep_a_width_of_their_own_and_stay_in_the_plot() {
+    // A month after the first, then a year apart for 29 years: the first two crowd, the rest have room.
+    let places: Vec<f64> = [0.0, 1.0].into_iter().chain((1..30).map(|y| f64::from(y) * 12.0)).collect();
+    let n = places.len();
+    let names = labels(n);
+    let values = vec![1.0; n];
+    let series = [Series { label: "s", values: &values }];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let least = style.min_bar_width;
+    assert!(least > 0.0, "the style has a least width");
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series).places(&places).layout(p, rect(), &style, &fmt);
+        let spans = columns(&layout, &style);
+        assert_eq!(spans.len(), n);
+        for (i, (l, r)) in spans.iter().enumerate() {
+            assert!(r - l >= least - 1e-3, "column {i} is at least the least width: {}", r - l);
+            assert!(*l >= layout.plot.left() - 1e-3 && *r <= layout.plot.right() + 1e-3, "column {i} is in the plot");
+        }
+        for w in spans.windows(2) {
+            assert!(w[0].1 <= w[1].0 + 1e-3, "columns touch at most: {:?} {:?}", w[0], w[1]);
+        }
+        let (fl, fr) = spans[0];
+        let (ll, lr) = spans[n - 1];
+        let (sl, sr) = layout.slot(n - 1);
+        assert!(fr - fl >= least - 1e-3);
+        assert!(lr - ll >= (sr - sl).min(least) - 1e-3 && lr - ll > least, "the last column has its own room");
+        // Where there is room, a column stands on its own x.
+        for (i, &(l, r)) in spans.iter().enumerate().take(n - 1).skip(3) {
+            assert!(((l + r) / 2.0 - layout.x(i)).abs() < 0.5, "column {i} is centred on its x");
+        }
+    });
+}
+
+#[test]
+fn a_column_placed_by_date_is_centred_on_its_x_not_on_its_slot() {
+    let places = [0.0, 2.0, 26.0];
+    let values = [1.0, 2.0, 3.0];
+    let series = [Series { label: "s", values: &values }];
+    let names = labels(3);
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series).places(&places).layout(p, rect(), &style, &fmt);
+        let (l, r) = column_span(&layout, 1, &style);
+        let (sl, sr) = layout.slot(1);
+        assert!(((l + r) / 2.0 - layout.x(1)).abs() < 0.5, "on its x: {l}..{r}, x {}", layout.x(1));
+        assert!(((sl + sr) / 2.0 - layout.x(1)).abs() > 5.0, "which is not its slot's middle");
+    });
+}
+
+#[test]
+fn many_marks_in_one_period_keep_the_plot_and_the_rest_go_in_a_box_that_counts_them() {
+    let names = labels(4);
+    let values = [1.0; 4];
+    let series = [Series { label: "s", values: &values }];
+    let labels_of: Vec<String> = (0..10).map(|i| format!("Event {i}")).collect();
+    let events: Vec<EventMark<'_>> = labels_of.iter().map(|l| EventMark { period: 2, label: l }).collect();
+    let overlay = Overlay { events: &events, ..Overlay::default() };
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let small = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 200.0));
+    with_painter(|p| {
+        let bare = StackedBar::new(&names, &series).layout(p, small, &style, &fmt);
+        let chart = StackedBar::new(&names, &series).overlay(overlay);
+        let layout = chart.layout(p, small, &style, &fmt);
+        assert!(layout.plot.height() >= bare.plot.height() * 0.5, "the plot keeps most of its height");
+        let shown: Vec<usize> = (0..10).filter(|k| layout.marks[*k].is_positive()).collect();
+        assert!(shown.len() < 10, "not every mark has a box of its own");
+        assert_eq!(layout.more.len(), 1, "one box gathers the rest");
+        let more = &layout.more[0];
+        assert_eq!(more.period, 2);
+        let mut all: Vec<usize> = shown.iter().copied().chain(more.hidden.iter().copied()).collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..10).collect::<Vec<_>>(), "each mark is shown or gathered, once");
+        for r in shown.iter().map(|k| layout.marks[*k]).chain([more.rect]) {
+            assert!(small.contains_rect(r) && r.bottom() <= layout.plot.top(), "{r:?} above the plot, in the chart");
+        }
+        assert_eq!(chart.readout(2).unwrap().events.len(), 10, "the readout lists every mark");
+        // A chart with no room for a plot draws no mark and gives no place for one.
+        let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(30.0, 30.0));
+        let none = chart.layout(p, tiny, &style, &fmt);
+        assert!(none.marks.iter().all(|r| !r.is_positive()) && none.more.is_empty(), "{:?}", none.marks);
+    });
+}
+
+#[test]
+fn a_mark_at_either_end_stays_inside_the_plot() {
+    let names = labels(6);
+    let values = [1.0; 6];
+    let series = [Series { label: "s", values: &values }];
+    let events = [
+        EventMark { period: 0, label: "A long label at the very first period" },
+        EventMark { period: 5, label: "A long label at the very last period" },
+    ];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series)
+            .overlay(Overlay { events: &events, ..Overlay::default() })
+            .layout(p, rect(), &style, &fmt);
+        for r in &layout.marks {
+            assert!(r.left() >= layout.plot.left() - 1e-3 && r.right() <= layout.plot.right() + 1e-3, "{r:?}");
+        }
+    });
+}
+
+/// The circles among `shapes` drawn as outlines in `colour`, and those filled with it.
+fn circles(shapes: &[Shape], colour: egui::Color32) -> (usize, usize) {
+    let mut out = (0, 0);
+    for s in shapes {
+        if let Shape::Circle(c) = s {
+            if c.fill == egui::Color32::TRANSPARENT && c.stroke.color == colour {
+                out.0 += 1;
+            } else if c.fill == colour {
+                out.1 += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The closed shapes among `shapes` drawn as outlines in `colour`, and those filled with it.
+fn outlined_paths(shapes: &[Shape], colour: egui::Color32) -> (usize, usize) {
+    let mut out = (0, 0);
+    for s in shapes {
+        if let Shape::Path(path) = s {
+            let edge = matches!(path.stroke.color, ColorMode::Solid(c) if c == colour) && path.stroke.width > 0.0;
+            if path.closed && path.fill == egui::Color32::TRANSPARENT && edge {
+                out.0 += 1;
+            } else if path.closed && path.fill == colour {
+                out.1 += 1;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn recorded_points_are_outlined_and_recorded_areas_hollow() {
+    let names = labels(4);
+    let series = [Series { label: "savings", values: &SAVINGS }, Series { label: "home", values: &HOME }];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let overlay = Overlay { divider: Some(Divider { at: 2, label: "Today" }), ..Overlay::default() };
+    // The line chart: the first series has circles.
+    let line = painted(|p| {
+        Line::new(&names, &series).overlay(overlay).paint(p, rect(), &style, &fmt, None);
+    });
+    let (outlined, filled) = circles(&line, style.line(0));
+    // The legend's swatch is a filled circle too.
+    assert_eq!(outlined, 2, "two recorded points outlined");
+    assert!(filled >= 2, "two projected points filled");
+    // The line over the bars: diamonds.
+    let bars = painted(|p| {
+        StackedBar::new(&names, &series).overline(Overline::Total("net worth")).overlay(overlay).paint(
+            p,
+            rect(),
+            &style,
+            &fmt,
+            None,
+        );
+    });
+    let (outlined, filled) = outlined_paths(&bars, style.overline);
+    assert_eq!(outlined, 2, "the line's recorded markers are outlined");
+    assert!(filled >= 2, "and its projected ones filled");
+    // The area: segments wholly before the divider lose their fill.
+    let area = StackedArea::new(&names, &series);
+    let all = fills(&painted(|p| {
+        area.paint(p, rect(), &style, &fmt, None);
+    }));
+    let split = fills(&painted(|p| {
+        area.overlay(overlay).paint(p, rect(), &style, &fmt, None);
+    }));
+    assert!(split < all, "a recorded stretch of the area is hollow: {split} fills against {all}");
+}
+
+#[test]
+fn each_stage_is_a_strip_with_its_label_and_overlapping_stages_take_their_own_lanes() {
+    let names = labels(6);
+    let values = [1.0; 6];
+    let series = [Series { label: "s", values: &values }];
+    let stages = [
+        Stage { label: "Working", first: 0, last: 3 },
+        Stage { label: "Part-time", first: 2, last: 5 },
+        Stage { label: "Retired", first: 4, last: 5 },
+    ];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let chart = Line::new(&names, &series).overlay(Overlay { stages: &stages, ..Overlay::default() });
+    let shapes = painted(|p| {
+        chart.paint(p, rect(), &style, &fmt, None);
+    });
+    let shown = texts(&shapes);
+    for label in ["Working", "Part-time", "Retired"] {
+        assert!(shown.iter().any(|t| t == label), "the stage {label} is labelled: {shown:?}");
+    }
+    let mut strips: Vec<Rect> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) if r.stroke.color == style.rule && r.stroke.width > 0.0 => Some(r.rect),
+            _ => None,
+        })
+        .collect();
+    strips.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(strips.len(), 3, "a strip for each stage: {strips:?}");
+    for a in 0..3 {
+        for b in (a + 1)..3 {
+            assert!(
+                !strips[a].intersects(strips[b])
+                    || strips[a].shrink(1.0).intersect(strips[b].shrink(1.0)).area() <= 0.0,
+                "strips {a} and {b} overlap"
+            );
+        }
+    }
+    assert_eq!(chart.readout(2).unwrap().stages, ["Working", "Part-time"], "the readout names every stage there");
+    assert_eq!(chart.readout(5).unwrap().stages, ["Part-time", "Retired"]);
+}
+
+#[test]
+fn markers_are_thinned_only_where_points_crowd() {
+    // Two points a day apart, then a year apart: the yearly points keep their markers.
+    let places: Vec<f64> = [0.0, 0.03].into_iter().chain((1..20).map(f64::from)).collect();
+    let n = places.len();
+    let names = labels(n);
+    let values: Vec<f64> = (0..n).map(|i| i as f64).collect();
+    let series = [Series { label: "s", values: &values }];
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    with_painter(|p| {
+        let line = Line::new(&names, &series).places(&places);
+        let layout = line.layout(p, rect(), &style, &fmt);
+        let marked = line.marked(&layout, &style, 0);
+        assert!((2..n).all(|i| marked.contains(&i)), "every yearly point keeps its marker: {marked:?}");
+        assert!(!marked.contains(&1), "the crowded one gives way");
+    });
 }

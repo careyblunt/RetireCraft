@@ -394,6 +394,7 @@ impl<'a> Fan<'a> {
             slots: false,
             places: Vec::new(),
             marks: Vec::new(),
+            more: Vec::new(),
         }
     }
 

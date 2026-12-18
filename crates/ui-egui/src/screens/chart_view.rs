@@ -21,17 +21,23 @@
 
 use super::chart_parts::ChartParts;
 use super::data::HouseholdData;
+use super::fields::ChartKind;
 use super::fields::{Buffers, SeriesChart};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf};
 use crate::pass;
-use craft::egui::Ui;
-use craft::ui::buttons::ToggleButton;
+use crate::shell::results::Month;
+use craft::egui::accesskit::Role;
+use craft::egui::{
+    Color32, CornerRadius, CursorIcon, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
+};
 use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
+use craft::ui::runtime::env::Env;
 use retirecraft_charts::{AxisRow, Divider, EventMark, Overline, Series, Stage};
+use retirecraft_charts::{ChartStyle, LegendSwatch, paint_swatch, swatch_size};
 use std::collections::BTreeSet;
 
 /// A run of periods a chart can be narrowed to, from `first` to `last`, named in the app's words, such as "Next ten
@@ -223,6 +229,72 @@ impl<'a> Shown<'a> {
     }
 }
 
+/// The swatch of each of `chart`'s layers, in the order of [`layers`]: the chart's own legend's, which the switches
+/// stand in for.
+pub fn swatches(chart: &SeriesChart<'_>) -> Vec<LegendSwatch> {
+    let n = chart.series.len();
+    let (series, line): (fn(usize) -> LegendSwatch, LegendSwatch) = match chart.kind {
+        ChartKind::Stacked => (LegendSwatch::Fill, LegendSwatch::Overline),
+        // A line chart draws its line as one more series, after the others.
+        ChartKind::Lines => (LegendSwatch::Line, LegendSwatch::Line(n)),
+    };
+    (0..n).map(series).chain(chart.parts.line.map(|_| line)).collect()
+}
+
+/// One layer's switch, which is its legend entry (epic #533 F1): its swatch, then its name, in the chart's own text
+/// style, as the chart's legend draws them. Off, the swatch is emptied and crossed and the name struck through, so off
+/// shows by shape as well as by the switch's state. It is a toggle named by the layer, reached by Tab, pressed with the
+/// pointer, Space or Enter, with the theme's focus ring. `None` in a measuring run, which only takes its room.
+fn layer_switch(
+    ui: &mut Ui,
+    id: (&str, usize),
+    style: &ChartStyle,
+    name: &str,
+    swatch: LegendSwatch,
+    on: bool,
+) -> Option<Response> {
+    let tokens = Env::of(ui).tokens.clone();
+    let galley = ui.painter().layout_no_wrap(name.to_owned(), style.font.clone(), style.text);
+    let mark = swatch_size(ui.painter(), style);
+    let (pad, gap) = (tokens.space.pad.chip, tokens.space.gap.inline);
+    let height = (mark.y.max(galley.size().y) + pad * 2.0).max(ui.spacing().interact_size.y);
+    let size = Vec2::new(pad * 2.0 + mark.x + gap + galley.size().x, height);
+    // Only in the real run: a widget made in a measuring run would be made twice in one pass.
+    let real = pass::real(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let response = real.then(|| ui.interact(rect, ui.scope_id().with((id.0, '%', id.1)), Sense::click()));
+    if let Some(response) = &response {
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+    }
+    let painter = ui.painter();
+    let swatch_rect = Rect::from_min_size(Pos2::new(rect.left() + pad, rect.center().y - mark.y / 2.0), mark);
+    paint_swatch(painter, swatch_rect, style, swatch, !on);
+    let text = Pos2::new(swatch_rect.right() + gap, rect.center().y - galley.size().y / 2.0);
+    let width = galley.size().x;
+    painter.galley(text, galley, style.text);
+    if !on {
+        let y = rect.center().y;
+        painter.line_segment(
+            [Pos2::new(text.x, y), Pos2::new(text.x + width, y)],
+            Stroke::new(style.grid_width, style.text),
+        );
+    }
+    let [r, g, b, a] = tokens.color.line.focus.0;
+    let focus = Color32::from_rgba_unmultiplied(r, g, b, a);
+    let edge = match &response {
+        Some(r) if r.has_focus() => Some(Stroke::new(tokens.stroke.thick, focus)),
+        Some(r) if r.hovered() => Some(Stroke::new(tokens.stroke.thin, style.text)),
+        _ => None,
+    };
+    if let Some(edge) = edge {
+        painter.rect_stroke(rect, CornerRadius::ZERO, edge, StrokeKind::Inside);
+    }
+    response
+}
+
 /// The names of `chart`'s layers in the legend's order: its series, then its line.
 fn layers<'a>(chart: &SeriesChart<'a>) -> Vec<&'a str> {
     chart.series.iter().map(|(name, _)| name.as_str()).chain(chart.parts.line.map(|l| l.label())).collect()
@@ -241,17 +313,18 @@ pub(super) fn controls_row(
     let mut view = buffers.chart_view(key);
     let names = layers(chart);
     let mut said: Option<String> = None;
+    let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
+    let swatches = swatches(chart);
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
         flat(ui, |ui| {
-            let mut first = None;
-            for name in &names {
+            let mut first: Option<Response> = None;
+            for (k, (name, swatch)) in names.iter().zip(&swatches).enumerate() {
                 let on = !view.hidden.contains(*name);
-                let switch = ToggleButton::new((*name).to_owned(), Bind::given(on))
-                    .icon(flat::LAYER_HIDDEN)
-                    .on_icon(flat::LAYER_SHOWN)
-                    .show(ui);
-                first.get_or_insert_with(|| switch.response.clone());
-                if switch.clicks > 0 {
+                let switch = layer_switch(ui, (key, k), &style, name, *swatch, on);
+                if first.is_none() {
+                    first = switch.clone();
+                }
+                if switch.is_some_and(|s| s.clicked()) {
                     if on {
                         view.hidden.insert((*name).to_owned());
                         said = Some(trf("{layer} hidden", &[("layer", name)]));
@@ -282,7 +355,9 @@ pub(super) fn controls_row(
             let mut entries = vec![Entry::new(String::new(), whole.to_owned())];
             entries.extend(controls.ranges.iter().map(|r| Entry::new(r.label.clone(), r.label.clone())));
             let now = view.range.clone().filter(|r| controls.ranges.iter().any(|c| &c.label == r)).unwrap_or_default();
-            // In the switches' row, its label beside it, so the controls take one line (the tiles stay in view).
+            // In the switches' row, its label beside it, so the controls take one line (the tiles stay in view), a
+            // section's gap after the last switch so the two read as two groups.
+            ui.add_space(Env::of(ui).tokens.space.gap.section);
             Text::new(tr("Years shown:")).show(ui);
             let mut picked = now.clone();
             Select::new(tr("Years shown").to_owned(), Bind::bound(&mut picked), &entries).show(ui);
@@ -303,34 +378,53 @@ pub(super) fn controls_row(
 }
 
 /// The ranges a plan's chart over periods starting at `starts` (each `YYYY-MM`) offers: to each person's retirement
-/// in `scenario` of `household`, in household order, when it falls within the periods and before the last; and the
-/// next ten years, when the plan is longer.
+/// in `scenario` of `household`, in household order ([`retirement_ranges`]), and the next ten years.
 pub fn plan_ranges(household: Option<&HouseholdData>, scenario: &str, starts: &[&str]) -> Vec<ChartRange> {
-    let mut ranges = Vec::new();
+    let people: Vec<(String, Option<Month>)> = household
+        .map(|household| {
+            let policy = household.scenarios.iter().find(|s| s.id == scenario);
+            household
+                .people
+                .iter()
+                .map(|p| (p.name.clone(), policy.and_then(|s| s.people.get(&p.id)).map(|p| p.retirement)))
+                .collect()
+        })
+        .unwrap_or_default();
+    retirement_ranges(&people, starts)
+}
+
+/// The ranges a chart over periods starting at `starts` (each `YYYY-MM`) offers, given each person's name and the
+/// month they retire, in household order: to each person's retirement, ending in the period they retire in, when that
+/// falls within the periods and before the last; then the next ten years, when there are more than ten periods. A
+/// person with no name is "Person {n}"; people who share a name are each told apart by "(n)", as elsewhere.
+pub fn retirement_ranges(people: &[(String, Option<Month>)], starts: &[&str]) -> Vec<ChartRange> {
     let month_of = |text: &str| {
         let (year, month) = text.split_once('-')?;
         Some((year.parse::<i32>().ok()?, month.parse::<u32>().ok()?))
     };
     let starts: Vec<Option<(i32, u32)>> = starts.iter().map(|s| month_of(s)).collect();
-    let policy = household.and_then(|h| h.scenarios.iter().find(|s| s.id == scenario).map(|s| (h, s)));
-    if let Some((household, scenario)) = policy {
-        for (n, person) in household.people.iter().enumerate() {
-            let Some(retires) = scenario.people.get(&person.id).map(|p| (p.retirement.year, p.retirement.month)) else {
-                continue;
-            };
-            // The last period that starts at or before the month they retire: the tax year they retire in.
-            let Some(last) = starts.iter().rposition(|s| s.is_some_and(|s| s <= retires)) else { continue };
-            if last + 1 >= starts.len() {
-                continue;
-            }
-            let name = person.name.trim();
-            let name =
-                if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() };
-            let label = trf("To {person}'s retirement", &[("person", &name)]);
-            if !ranges.iter().any(|r: &ChartRange| r.label == label) {
-                ranges.push(ChartRange { label, first: 0, last });
-            }
+    let names: Vec<String> = people
+        .iter()
+        .enumerate()
+        .map(|(n, (name, _))| {
+            let name = name.trim();
+            if name.is_empty() { trf("Person {n}", &[("n", &(n + 1).to_string())]) } else { name.to_owned() }
+        })
+        .collect();
+    let mut ranges = Vec::new();
+    for (at, ((_, retires), name)) in people.iter().zip(&names).enumerate() {
+        let Some(retires) = retires.map(|m| (m.year, m.month)) else { continue };
+        // The last period that starts at or before the month they retire: the tax year they retire in.
+        let Some(last) = starts.iter().rposition(|s| s.is_some_and(|s| s <= retires)) else { continue };
+        if last + 1 >= starts.len() {
+            continue;
         }
+        let same: Vec<usize> = names.iter().enumerate().filter(|(_, n)| *n == name).map(|(i, _)| i).collect();
+        let person = match same.iter().position(|i| *i == at) {
+            Some(place) if same.len() > 1 => trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())]),
+            _ => name.clone(),
+        };
+        ranges.push(ChartRange { label: trf("To {person}'s retirement", &[("person", &person)]), first: 0, last });
     }
     const NEXT: usize = 10;
     if starts.len() > NEXT {

@@ -22,12 +22,13 @@ pub struct Line<'a> {
     places: &'a [f64],
     overlay: Overlay<'a>,
     hidden: &'a [usize],
+    legend: bool,
 }
 
 impl<'a> Line<'a> {
     /// A line chart over periods named `labels`, a line for each of `series`.
     pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-        Line { labels, series, places: &[], overlay: Overlay::default(), hidden: &[] }
+        Line { labels, series, places: &[], overlay: Overlay::default(), hidden: &[], legend: true }
     }
 
     /// The same chart with each period placed at its place in `places` rather than evenly, such as months since a
@@ -52,6 +53,14 @@ impl<'a> Line<'a> {
     #[must_use]
     pub fn hidden(mut self, hidden: &'a [usize]) -> Self {
         self.hidden = hidden;
+        self
+    }
+
+    /// The same chart without its painted legend, and without the room it takes, for an app that shows the legend
+    /// itself, such as one switch a series, each with its swatch ([`crate::paint_swatch`]).
+    #[must_use]
+    pub fn without_legend(mut self) -> Self {
+        self.legend = false;
         self
     }
 
@@ -80,7 +89,7 @@ impl<'a> Line<'a> {
         style: &ChartStyle,
         value_label: &dyn Fn(f64) -> String,
     ) -> PlotLayout {
-        let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
+        let names: Vec<&str> = if self.legend { self.series.iter().map(|s| s.label).collect() } else { Vec::new() };
         let room = self.overlay.room(painter, style);
         let p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
         let mut layout = PlotLayout {
@@ -92,6 +101,7 @@ impl<'a> Line<'a> {
             slots: false,
             places: self.places.to_vec(),
             marks: Vec::new(),
+            more: Vec::new(),
         };
         crate::marks::fit(painter, &mut layout, style, &self.overlay);
         layout
@@ -114,18 +124,25 @@ impl<'a> Line<'a> {
         crate::data::summary(self.labels, self.series, false)
     }
 
-    /// The periods of series `series` that get a marker: every point not crowded by the one before it, and every
-    /// point that stands alone between gaps (which would otherwise be invisible).
+    /// The periods of series `series` that get a marker: every point far enough from the last one marked, so points
+    /// crowded together are thinned where they crowd and nowhere else, and every point that stands alone between gaps
+    /// (which would otherwise be invisible).
     pub fn marked(&self, layout: &PlotLayout, style: &ChartStyle, series: usize) -> Vec<usize> {
         let Some(s) = self.series.get(series) else { return Vec::new() };
-        // The closest two periods lie, so spaced periods are thinned as tightly as the tightest pair needs.
-        let step = (1..self.len()).map(|i| layout.x(i) - layout.x(i - 1)).fold(f32::INFINITY, f32::min);
-        let step = if step.is_finite() { step } else { layout.plot.width() };
-        let stride = ((style.marker_radius() * 3.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
+        let room = style.marker_radius() * 3.0;
+        let mut last: Option<f32> = None;
         (0..self.len())
             .filter(|i| {
+                if s.at(*i).is_none() {
+                    return false;
+                }
                 let alone = (*i == 0 || s.at(i - 1).is_none()) && (i + 1 >= self.len() || s.at(i + 1).is_none());
-                s.at(*i).is_some() && (i % stride == 0 || alone)
+                let x = layout.x(*i);
+                let clear = last.is_none_or(|l| x - l >= room);
+                if clear || alone {
+                    last = Some(x);
+                }
+                clear || alone
             })
             .collect()
     }
@@ -146,7 +163,9 @@ impl<'a> Line<'a> {
             return layout;
         }
         let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
-        paint_legend_with(painter, rect, style, &names, Swatch::Line, None, self.hidden);
+        if self.legend {
+            paint_legend_with(painter, rect, style, &names, Swatch::Line, None, self.hidden);
+        }
         paint_value_axis(painter, &layout, style, value_label);
         let places: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
         let drawn = paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places);

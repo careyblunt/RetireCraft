@@ -32,10 +32,8 @@ pub const ROW_OPEN: IconId = IconId::new("chevron_down");
 pub const TABLE_OFF: IconId = IconId::new("grid");
 /// A chart's numbers shown as a table: a check mark, so the on state shows in the icon's shape.
 pub const TABLE_ON: IconId = IconId::new("check");
-/// A chart's layer shown: its switch is on (#536).
+/// Shows every layer of a chart again (#536).
 pub const LAYER_SHOWN: IconId = IconId::new("eye");
-/// A chart's layer hidden: its switch is off, and the icon is struck through, so the state shows in its shape.
-pub const LAYER_HIDDEN: IconId = IconId::new("eye_off");
 /// Adds something, or opens the form that adds it.
 pub const ADD: IconId = IconId::new("plus");
 /// Removes or deletes something.

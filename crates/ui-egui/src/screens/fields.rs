@@ -6,6 +6,7 @@
 //! screens are meant to reuse these rather than write their own.
 
 pub use super::chart_parts::ChartParts;
+use super::chart_parts::Overline;
 pub use super::chart_view::{ChartControls, ChartRange, ChartView};
 use super::chart_view::{Shown, controls_row};
 use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
@@ -1187,7 +1188,7 @@ pub fn series_chart_headed(
             match fold {
                 None => after(ui, pick),
                 Some((warnings, undated, count)) => about_fold(ui, key, (warnings, undated), count, buffers, |ui| {
-                    key_line(ui, chart.kind);
+                    key_line(ui, chart);
                     after(ui, pick);
                 }),
             }
@@ -1217,14 +1218,20 @@ const ASPECT: (u16, u16) = (4, 1);
 /// size with a notice or two over it (#481 review).
 const LOW_ASPECT: (u16, u16) = (7, 1);
 
-/// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
-fn key_line(ui: &mut Ui, kind: ChartKind) {
-    let text = match kind {
+/// Draws the line on how to read `chart`: what its key names, how its series are told apart, and what its parts that
+/// are on show.
+fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
+    let text = match chart.kind {
         ChartKind::Stacked => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
         }
         ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
     };
+    let mut text = text.to_owned();
+    for line in chart.parts.key() {
+        text.push(' ');
+        text.push_str(&line);
+    }
     Text::new(text).shade(Shade::Muted).show(ui);
 }
 
@@ -1238,7 +1245,13 @@ fn series_body(
     buffers: &mut Buffers,
     (reading, empty_line, aspect): (bool, bool, (u16, u16)),
 ) -> ChartPick {
-    if chart.labels.is_empty() || (chart.series.is_empty() && chart.parts.line.is_none()) {
+    // Nothing to draw: no series with a value, and no line of its own with one (a total of nothing is nothing).
+    let drawable = |values: &[f64]| values.iter().any(|v| v.is_finite());
+    let line_values = match chart.parts.line {
+        Some(Overline::Series(s)) => drawable(s.values),
+        _ => false,
+    };
+    if chart.labels.is_empty() || !(chart.series.iter().any(|(_, v)| drawable(v)) || line_values) {
         if empty_line {
             Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
         }
@@ -1264,15 +1277,21 @@ fn series_body(
         series.push(Series { label, values });
     }
     let legend_hidden = shown.legend_hidden();
+    let own_legend = chart.parts.controls.is_some();
     let overlay = parts.overlay();
     let bars = || {
         let bars = StackedBar::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+        // With the controls on, their switches are the legend (epic #533 F1): the picture draws none.
+        let bars = if own_legend { bars.without_legend() } else { bars };
         match parts.line {
             Some(line) => bars.overline(line),
             None => bars,
         }
     };
-    let lines = || Line::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+    let lines = || {
+        let lines = Line::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+        if own_legend { lines.without_legend() } else { lines }
+    };
     let shares = chart.shares;
     let amount = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::NoMinor) };
     let summary = match chart.kind {
@@ -1293,7 +1312,9 @@ fn series_body(
             ))
         })
         .collect();
-    if let Some(total) = summary.total.and_then(|t| Some((t.first?, t.last?))) {
+    // A line over the bars that is their total says it under its own name, so "in all" is not said twice.
+    let total_said = !matches!(parts.line, Some(Overline::Total(_)));
+    if let Some(total) = summary.total.filter(|_| total_said).and_then(|t| Some((t.first?, t.last?))) {
         let (first, last) = (amount(total.0), amount(total.1));
         parts_said.push(if some_hidden {
             trf("in all shown from {first} to {last}", &[("first", &first), ("last", &last)])
@@ -1321,7 +1342,8 @@ fn series_body(
         name.push_str(&said);
     }
     let top = labels.len().saturating_sub(1) as f64;
-    // The point is kept in the chart's own count of periods, so it holds while the range changes.
+    // The point is kept in the chart's own count of periods, so `ChartPick` is too. Narrowing the range moves it into
+    // the range, and it stays there when the range widens again.
     let kept = buffers.points.entry(key.to_owned()).or_insert((first as f64) + top);
     let mut selected = (*kept - first as f64).clamp(0.0, top);
     let index = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
@@ -1360,7 +1382,7 @@ fn series_body(
         None => index,
     };
     if reading {
-        key_line(ui, chart.kind);
+        key_line(ui, chart);
     }
     let readout = match chart.kind {
         ChartKind::Stacked => bars().readout(index),
@@ -1377,7 +1399,7 @@ fn series_body(
                     None => trf("{series} nothing recorded", &[("series", v.label)]),
                 })
                 .collect();
-            if let Some(total) = r.total {
+            if let Some(total) = r.total.filter(|_| total_said) {
                 let total = amount(total);
                 values.push(if some_hidden {
                     trf("in all shown {amount}", &[("amount", &total)])

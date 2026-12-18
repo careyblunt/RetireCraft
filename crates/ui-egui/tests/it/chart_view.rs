@@ -10,20 +10,23 @@ use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
-use retirecraft_charts::{EventMark, Overline, StackedBar};
+use retirecraft_charts::{AxisRow, EventMark, LegendSwatch, Overline, StackedBar};
 use retirecraft_ops::households;
-use retirecraft_ui::screens::chart_view::{Shown, plan_ranges};
+use retirecraft_ui::screens::chart_view::{Shown, plan_ranges, retirement_ranges, swatches};
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::fields::{
-    Buffers, ChartControls, ChartKind, ChartParts, ChartRange, ChartView, SeriesChart, series_chart,
+    Buffers, ChartControls, ChartKind, ChartParts, ChartPick, ChartRange, ChartView, SeriesChart, series_chart,
 };
+use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Shell, View};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 const HEADING: &str = "Net worth by year";
 const RANGE: &str = "First three years";
+/// A range that starts after the first period, as a chart of history then projection would offer.
+const LATER: &str = "Later years";
 
 fn labels() -> Vec<String> {
     (2026..2032).map(|y| y.to_string()).collect()
@@ -38,16 +41,26 @@ fn series() -> Vec<(String, Vec<f64>)> {
 }
 
 fn ranges() -> Vec<ChartRange> {
-    vec![ChartRange { label: RANGE.to_owned(), first: 0, last: 2 }]
+    vec![
+        ChartRange { label: RANGE.to_owned(), first: 0, last: 2 },
+        ChartRange { label: LATER.to_owned(), first: 2, last: 4 },
+    ]
 }
 
 /// A window drawing a stacked chart of three layers over six years, with its total line, a mark in its second and its
-/// fifth year, and its controls; its table shown.
+/// fifth year, Alex's age under each, and its controls; its table shown.
 fn window() -> Fixture {
+    window_picked(Rc::new(Cell::new(ChartPick::default())))
+}
+
+/// [`window`], keeping in `picked` what the chart picked each pass.
+fn window_picked(picked: Rc<Cell<ChartPick>>) -> Fixture {
     let buffers = Rc::new(RefCell::new(Buffers::default()));
     let (labels, series, ranges) = (labels(), series(), ranges());
+    let ages: Vec<String> = (60..66).map(|a| a.to_string()).collect();
     let mut window = Fixture::new(move |ui| {
         let events = [EventMark { period: 1, label: "Move house" }, EventMark { period: 4, label: "A gift" }];
+        let rows = [AxisRow { label: "Alex", values: &ages }];
         let chart = SeriesChart {
             heading: HEADING,
             labels: &labels,
@@ -59,11 +72,12 @@ fn window() -> Fixture {
             parts: ChartParts {
                 line: Some(Overline::Total("Net worth")),
                 events: &events,
+                ages: &rows,
                 controls: Some(ChartControls { ranges: &ranges }),
                 ..ChartParts::default()
             },
         };
-        series_chart(ui, "test.view", &chart, &mut buffers.borrow_mut());
+        picked.set(series_chart(ui, "test.view", &chart, &mut buffers.borrow_mut()));
     });
     window.window(vec2(1280.0, 1400.0)).idle(4);
     let reached = tab_to(&mut window, &format!("Show as table: {HEADING}"));
@@ -96,10 +110,14 @@ fn readout(window: &Fixture) -> String {
         .unwrap_or_default()
 }
 
-/// Tabs to the switch named `name` and presses Space: what the announcements over the next frames were.
+/// Tabs to the control named exactly `name` and presses Space: what the announcements over the next frames were.
 fn switch(window: &mut Fixture, name: &str) -> Vec<String> {
-    let reached = tab_to(window, name);
-    assert!(focused_name(window).starts_with(name), "Tab reaches {name}: {reached:?}");
+    let mut reached = Vec::new();
+    while focused_name(window) != name && reached.len() < 200 {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        reached.push(focused_name(window));
+    }
+    assert_eq!(focused_name(window), name, "Tab reaches {name}: {reached:?}");
     said_after(window, 4, |w| {
         w.key(Key::Space, Modifiers::NONE).idle(4);
     })
@@ -123,7 +141,10 @@ fn hiding_a_layer_leaves_it_out_of_the_summary_the_readout_and_the_table_until_s
     assert!(!headers(&window).iter().any(|h| h == "Property"), "{:?}", headers(&window));
     assert!(headers(&window).iter().any(|h| h == "Savings"), "the shown layers stay: {:?}", headers(&window));
     let shown = readout(&window);
-    assert!(!shown.contains("Property") && shown.contains("Savings") && shown.contains("in all shown"), "{shown}");
+    assert!(
+        !shown.contains("Property") && shown.contains("Savings") && shown.contains("Net worth (of what is shown)"),
+        "{shown}"
+    );
 
     let said = switch(&mut window, "Show all layers");
     assert_eq!(said.iter().filter(|s| *s == "Every layer shown").count(), 1, "said once: {said:?}");
@@ -195,8 +216,11 @@ fn years(window: &Fixture) -> Vec<String> {
 #[test]
 fn the_years_shown_narrow_the_table_the_slider_and_the_marks_to_the_range() -> Got<()> {
     let mut window = window();
-    pick(&mut window, "Years shown", RANGE)?;
-    window.idle(4);
+    let mut picked = Ok(());
+    let said = said_after(&mut window, 4, |w| picked = pick(w, "Years shown", RANGE));
+    picked?;
+    let range_said = format!("Years shown: {RANGE}");
+    assert_eq!(said.iter().filter(|s| **s == range_said).count(), 1, "said once, by name: {said:?}");
     assert_eq!(years(&window), ["2026", "2027", "2028"], "the table's periods are the range's");
     assert!(readout(&window).starts_with("2028:"), "the readout is on the range's last year: {}", readout(&window));
     let said = summary(&window);
@@ -254,4 +278,158 @@ fn each_person_s_retirement_ends_its_range_in_the_tax_year_they_retire() -> Got<
     }
     assert!(ranges.iter().any(|r| r.label == "Next ten years" && r.last + 1 < starts.len()), "{ranges:?}");
     Ok(())
+}
+
+#[test]
+fn each_switch_shows_its_own_layer_s_swatch_as_the_chart_s_legend_would() {
+    let (labels, series) = (labels(), series());
+    let chart = |kind| SeriesChart {
+        heading: HEADING,
+        labels: &labels,
+        series: &series,
+        kind,
+        currency: "GBP",
+        shares: false,
+        point: "Year shown",
+        parts: ChartParts { line: Some(Overline::Total("Net worth")), ..ChartParts::default() },
+    };
+    let stacked = swatches(&chart(ChartKind::Stacked));
+    let n = series.len();
+    assert_eq!(stacked.len(), n + 1, "one a layer, the line included");
+    assert!(stacked.iter().take(n).enumerate().all(|(i, s)| *s == LegendSwatch::Fill(i)), "each its fill: {stacked:?}");
+    assert_eq!(stacked.last(), Some(&LegendSwatch::Overline), "the line over the bars has the line's swatch");
+    let lines = swatches(&chart(ChartKind::Lines));
+    assert!(lines.iter().enumerate().all(|(i, s)| *s == LegendSwatch::Line(i)), "each its dash and marker: {lines:?}");
+}
+
+#[test]
+fn hiding_the_line_over_the_stacks_leaves_it_out_of_the_readout_the_table_and_the_summary() {
+    let mut window = window();
+    assert!(readout(&window).contains("Net worth"), "{}", readout(&window));
+    let said = switch(&mut window, "Net worth");
+    assert_eq!(said.iter().filter(|s| *s == "Net worth hidden").count(), 1, "{said:?}");
+    let shown = readout(&window);
+    assert!(!shown.contains("Net worth"), "the readout leaves the line out: {shown}");
+    assert!(shown.contains("in all"), "the bars' total is said again, as no line says it: {shown}");
+    assert!(!headers(&window).iter().any(|h| h.starts_with("Net worth")), "{:?}", headers(&window));
+    let said = summary(&window);
+    assert!(said.contains("Hidden: Net worth") && !said.contains("Net worth from"), "{said}");
+}
+
+#[test]
+fn a_range_that_starts_later_counts_the_pick_the_ages_and_the_marks_from_the_chart_s_own_periods() -> Got<()> {
+    let picked = Rc::new(Cell::new(ChartPick::default()));
+    let mut window = window_picked(picked.clone());
+    pick(&mut window, "Years shown", LATER)?;
+    window.idle(4);
+    assert_eq!(years(&window), ["2028", "2029", "2030"], "the table's periods are the range's");
+    let shown = readout(&window);
+    assert!(shown.starts_with("2030:") && shown.contains("Alex aged 64"), "the age is the period's own: {shown}");
+    assert_eq!(picked.get().index, 4, "the pick is the chart's own period, not the range's");
+    let said = summary(&window);
+    assert!(said.contains("A gift in 2030") && !said.contains("Move house"), "only the range's marks: {said}");
+    assert!(said.contains("Alex aged 62 to 64"), "the ages are the range's: {said}");
+    Ok(())
+}
+
+#[test]
+fn a_chart_with_nothing_to_draw_says_so_and_draws_no_picture() {
+    let labels = labels();
+    let nothing = vec![("Savings".to_owned(), vec![f64::NAN; 6])];
+    let mut window = Fixture::new(move |ui| {
+        let chart = SeriesChart {
+            heading: HEADING,
+            labels: &labels,
+            series: &nothing,
+            kind: ChartKind::Stacked,
+            currency: "GBP",
+            shares: false,
+            point: "Year shown",
+            parts: ChartParts { line: Some(Overline::Total("Net worth")), ..ChartParts::default() },
+        };
+        series_chart(ui, "test.nothing", &chart, &mut Buffers::default());
+    });
+    window.window(vec2(1280.0, 800.0)).idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Nothing is recorded yet")), "{texts:?}");
+    assert!(!names_of(&window, AccessRole::Image).iter().any(|n| n.starts_with(HEADING)), "no empty plot");
+}
+
+/// Tax years from April 2026, `n` of them, as `YYYY-MM`.
+fn starts(n: i32) -> Vec<String> {
+    (2026..2026 + n).map(|y| format!("{y}-04")).collect()
+}
+
+#[test]
+fn a_range_to_retirement_is_offered_only_when_it_ends_within_the_plan_and_before_its_end() {
+    let at = |year, month| Some(Month { year, month });
+    let cases: [(&str, Option<Month>, usize, Option<usize>); 6] = [
+        ("before the start", at(2020, 1), 20, None),
+        ("in the first tax year", at(2026, 6), 20, Some(0)),
+        ("in the middle", at(2031, 3), 20, Some(4)),
+        ("in the last tax year", at(2045, 5), 20, None),
+        ("after the end", at(2060, 1), 20, None),
+        ("not set", None, 20, None),
+    ];
+    for (what, retires, n, last) in cases {
+        let starts = starts(i32::try_from(n).unwrap_or_default());
+        let starts: Vec<&str> = starts.iter().map(String::as_str).collect();
+        let ranges = retirement_ranges(&[("Alex".to_owned(), retires)], &starts);
+        let to = ranges.iter().find(|r| r.label.ends_with("'s retirement")).map(|r| r.last);
+        assert_eq!(to, last, "retiring {what}: {ranges:?}");
+    }
+}
+
+#[test]
+fn the_next_ten_years_is_offered_only_for_a_longer_plan() {
+    for (n, offered) in [(10, false), (11, true)] {
+        let starts = starts(n);
+        let starts: Vec<&str> = starts.iter().map(String::as_str).collect();
+        let ranges = retirement_ranges(&[], &starts);
+        assert_eq!(ranges.iter().any(|r| r.label == "Next ten years"), offered, "{n} periods: {ranges:?}");
+    }
+}
+
+#[test]
+fn each_person_has_a_range_and_people_who_share_a_name_are_told_apart() {
+    let starts = starts(20);
+    let starts: Vec<&str> = starts.iter().map(String::as_str).collect();
+    let retires = |year| Some(Month { year, month: 6 });
+    let two = [("Alex".to_owned(), retires(2030)), ("Sam".to_owned(), retires(2033))];
+    let labels: Vec<String> = retirement_ranges(&two, &starts).into_iter().map(|r| r.label).collect();
+    assert!(labels.contains(&"To Alex's retirement".to_owned()) && labels.contains(&"To Sam's retirement".to_owned()));
+    let same = [("Alex".to_owned(), retires(2030)), ("Alex".to_owned(), retires(2033))];
+    let ranges = retirement_ranges(&same, &starts);
+    let to: Vec<&ChartRange> = ranges.iter().filter(|r| r.label.ends_with("'s retirement")).collect();
+    assert_eq!(to.len(), 2, "each keeps their range: {ranges:?}");
+    assert!(to.first().zip(to.get(1)).is_some_and(|(a, b)| a.label != b.label && a.last < b.last), "{ranges:?}");
+    assert!(to.iter().all(|r| r.label.contains("Alex (")), "told apart as elsewhere: {ranges:?}");
+}
+
+#[test]
+fn with_its_controls_on_the_chart_paints_no_legend_of_its_own_beside_the_switches() {
+    let (labels, series, ranges) = (labels(), series(), ranges());
+    let draw = move |controls: bool| {
+        let (labels, series, ranges) = (labels.clone(), series.clone(), ranges.clone());
+        let mut window = Fixture::new(move |ui| {
+            let chart = SeriesChart {
+                heading: HEADING,
+                labels: &labels,
+                series: &series,
+                kind: ChartKind::Stacked,
+                currency: "GBP",
+                shares: false,
+                point: "Year shown",
+                parts: ChartParts {
+                    controls: controls.then_some(ChartControls { ranges: &ranges }),
+                    ..ChartParts::default()
+                },
+            };
+            series_chart(ui, "test.legend", &chart, &mut Buffers::default());
+        });
+        window.window(vec2(1280.0, 900.0)).idle(4);
+        window.texts().iter().filter(|t| t.text == "Property").count()
+    };
+    assert!(draw(false) >= 1, "without controls, the chart's legend names the layer");
+    assert_eq!(draw(true), 1, "with them, only its switch does");
 }

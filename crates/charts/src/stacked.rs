@@ -61,7 +61,7 @@ macro_rules! stacked_common {
         impl<'a> $name<'a> {
             #[doc = concat!("A ", $what, " over periods named `labels`, one series each of `series`, the first at the bottom.")]
             pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-                $name { labels, series, places: &[], overlay: Overlay::default(), over: None, hidden: &[] }
+                $name { labels, series, places: &[], overlay: Overlay::default(), over: None, hidden: &[], legend: true }
             }
 
             /// The same chart with the legend entries at `hidden` marked hidden: each index a series', or the series'
@@ -71,6 +71,14 @@ macro_rules! stacked_common {
             #[must_use]
             pub fn hidden(mut self, hidden: &'a [usize]) -> Self {
                 self.hidden = hidden;
+                self
+            }
+
+            /// The same chart without its painted legend, and without the room it takes, for an app that shows the
+            /// legend itself, such as one switch a layer, each with its swatch ([`crate::paint_swatch`]).
+            #[must_use]
+            pub fn without_legend(mut self) -> Self {
+                self.legend = false;
                 self
             }
 
@@ -127,8 +135,11 @@ macro_rules! stacked_common {
                 style: &ChartStyle,
                 value_label: &dyn Fn(f64) -> String,
             ) -> PlotLayout {
-                let names: Vec<&str> =
-                    self.series.iter().map(|s| s.label).chain(self.over.map(|o| o.label())).collect();
+                let names: Vec<&str> = if self.legend {
+                    self.series.iter().map(|s| s.label).chain(self.over.map(|o| o.label())).collect()
+                } else {
+                    Vec::new()
+                };
                 let room = self.overlay.room(painter, style);
                 let p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
                 let mut layout = PlotLayout {
@@ -140,6 +151,7 @@ macro_rules! stacked_common {
                     slots: $slots,
                     places: self.places.to_vec(),
                     marks: Vec::new(),
+            more: Vec::new(),
                 };
                 crate::marks::fit(painter, &mut layout, style, &self.overlay);
                 layout
@@ -202,7 +214,9 @@ macro_rules! stacked_common {
                     return None;
                 }
                 let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
-                paint_legend_with(painter, rect, style, &names, Swatch::Fill, self.over.map(|o| o.label()), self.hidden);
+                if self.legend {
+                    paint_legend_with(painter, rect, style, &names, Swatch::Fill, self.over.map(|o| o.label()), self.hidden);
+                }
                 paint_value_axis(painter, layout, style, value_label);
                 let places: Vec<(f32, &str)> =
                     self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
@@ -250,6 +264,7 @@ pub struct StackedArea<'a> {
     overlay: Overlay<'a>,
     over: Option<Overline<'a>>,
     hidden: &'a [usize],
+    legend: bool,
 }
 
 /// What a stacked bar draws: a column for each period, the series piled in it.
@@ -261,6 +276,7 @@ pub struct StackedBar<'a> {
     overlay: Overlay<'a>,
     over: Option<Overline<'a>>,
     hidden: &'a [usize],
+    legend: bool,
 }
 
 stacked_common!(StackedArea, "stacked area", false);
@@ -325,6 +341,7 @@ impl StackedArea<'_> {
                 run.clear();
             }
         }
+        paint_zero(painter, &layout, style);
         if let Some(index) = selected.filter(|i| *i < self.len()) {
             let x = layout.x(index);
             let marker = Stroke::new(style.marker_width, style.marker);
@@ -349,8 +366,8 @@ impl StackedBar<'_> {
     ) -> PlotLayout {
         let layout = self.layout(painter, rect, style, value_label);
         let Some(drawn) = self.frame(painter, &layout, rect, style, value_label) else { return layout };
-        for i in 0..self.len() {
-            let (left, right) = column_span(&layout, i, style);
+        let spans = columns(&layout, style);
+        for (i, (left, right)) in spans.iter().copied().enumerate() {
             for (s, slice) in self.slices(i).iter().enumerate() {
                 let (top, bottom) = (layout.y(slice.high), layout.y(slice.low));
                 if bottom - top <= 0.0 {
@@ -366,15 +383,13 @@ impl StackedBar<'_> {
                 painter.rect_stroke(bar, 0.0, Stroke::new(style.grid_width, style.edge(s)), egui::StrokeKind::Inside);
             }
         }
-        if layout.low < 0.0 && layout.high > 0.0 {
-            let y = layout.y(0.0);
-            let zero = Stroke::new(style.line_width, style.rule);
-            painter.line_segment([pos2(layout.plot.left(), y), pos2(layout.plot.right(), y)], zero);
-        }
+        paint_zero(painter, &layout, style);
         if let Some(index) = selected.filter(|i| *i < self.len()) {
             // Around the column, with the room the gap between columns leaves: its slot, unless the column is narrower.
-            let (left, right) = column_span(&layout, index, style);
-            let (slot_left, slot_right) = layout.slot(index);
+            // Placed by date, a column may be wider than its slot, and the box keeps to the column.
+            let (left, right) = spans.get(index).copied().unwrap_or_default();
+            let (slot_left, slot_right) =
+                if layout.spaced() { (layout.plot.left(), layout.plot.right()) } else { layout.slot(index) };
             let room = style.gap / 2.0;
             let (l, r) = ((left - room).max(slot_left), (right + room).min(slot_right));
             let column = Rect::from_min_max(pos2(l, layout.plot.top()), pos2(r, layout.plot.bottom()));
@@ -385,6 +400,15 @@ impl StackedBar<'_> {
     }
 }
 
+/// A line at zero across the plot of `layout`, when its values run both above and below zero.
+fn paint_zero(painter: &Painter, layout: &PlotLayout, style: &ChartStyle) {
+    if layout.low < 0.0 && layout.high > 0.0 {
+        let y = layout.y(0.0);
+        let zero = Stroke::new(style.line_width, style.rule);
+        painter.line_segment([pos2(layout.plot.left(), y), pos2(layout.plot.right(), y)], zero);
+    }
+}
+
 /// The left and right of period `index`'s bar: its slot less a gap, kept wide enough to see.
 pub(crate) fn bar_span(layout: &PlotLayout, index: usize, style: &ChartStyle) -> (f32, f32) {
     let (l, r) = layout.slot(index);
@@ -392,13 +416,60 @@ pub(crate) fn bar_span(layout: &PlotLayout, index: usize, style: &ChartStyle) ->
     (l + inset, r - inset)
 }
 
-/// The left and right of period `index`'s column in a stacked bar chart: its bar, at most [`ChartStyle::bar_width`]
-/// wide and centred on its x. A histogram's bins keep their whole slot, since they tile the range of values. Periods
-/// spaced by their places ([`PlotLayout::places`]) have slots of different widths, so a column is as wide as the
-/// nearer neighbour leaves room for.
+/// The left and right of period `index`'s column in a stacked bar chart ([`columns`]); `(0, 0)` past the last period.
 pub fn column_span(layout: &PlotLayout, index: usize, style: &ChartStyle) -> (f32, f32) {
-    let (l, r) = bar_span(layout, index, style);
-    let middle = layout.x(index).clamp(l, r);
-    let half = (middle - l).min(r - middle).min(style.bar_width.max(0.0) / 2.0);
-    (middle - half, middle + half)
+    columns(layout, style).get(index).copied().unwrap_or((0.0, 0.0))
+}
+
+/// The left and right of each period's column in a stacked bar chart.
+///
+/// Evenly spaced, a column is its slot less a gap, at most [`ChartStyle::bar_width`] wide and centred in its slot; a
+/// histogram's bins keep their whole slot, since they tile the range of values.
+///
+/// Placed by date ([`PlotLayout::places`]), each column is as wide as its own nearer neighbour leaves room for, at most
+/// [`ChartStyle::bar_width`] and at least [`ChartStyle::min_bar_width`], centred on its x where it can be. Columns
+/// that would overlap at that width are moved apart until they touch, and none leaves the plot.
+pub fn columns(layout: &PlotLayout, style: &ChartStyle) -> Vec<(f32, f32)> {
+    let n = layout.periods;
+    let widest = style.bar_width.max(0.0);
+    let least = style.min_bar_width.max(0.0).min(widest);
+    if !layout.spaced() {
+        return (0..n)
+            .map(|i| {
+                let (l, r) = bar_span(layout, i, style);
+                let (sl, sr) = layout.slot(i);
+                let half = ((r - l) / 2.0).min(widest / 2.0).max(least.min(sr - sl) / 2.0);
+                let middle = (l + r) / 2.0;
+                (middle - half, middle + half)
+            })
+            .collect();
+    }
+    let plot = layout.plot;
+    let widths: Vec<f32> = (0..n)
+        .map(|i| {
+            let (l, r) = bar_span(layout, i, style);
+            let x = layout.x(i);
+            ((x - l).min(r - x) * 2.0).min(widest).max(least)
+        })
+        .collect();
+    let mut spans: Vec<(f32, f32)> = Vec::with_capacity(n);
+    // Left to right, each column after the one before; then right to left, each before the one after and the plot's
+    // right.
+    let mut reach = plot.left();
+    for (i, w) in widths.iter().enumerate() {
+        let left = (layout.x(i) - w / 2.0).max(reach);
+        spans.push((left, left + w));
+        reach = left + w;
+    }
+    let mut limit = plot.right();
+    for (left, right) in spans.iter_mut().rev() {
+        let w = *right - *left;
+        if *right > limit {
+            *right = limit;
+            *left = limit - w;
+        }
+        *left = left.max(plot.left());
+        limit = *left;
+    }
+    spans
 }

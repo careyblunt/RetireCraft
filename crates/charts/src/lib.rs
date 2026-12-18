@@ -38,11 +38,11 @@ pub use fan::{
     Band, BandSummary, BandValues, Fan, FanColours, FanReadout, FanSummary, FanTable, LINE_CONTRAST, TEXT_CONTRAST,
     backdrops, least_contrast,
 };
-pub use frame::PlotLayout;
+pub use frame::{LegendSwatch, PlotLayout, paint_swatch, swatch_size};
 pub use histogram::{Bin, Binned, Histogram, HistogramSummary, bin_values};
 pub use line::Line;
-pub use marks::{AxisRow, Divider, EventMark, Overlay, Overline, Stage};
-pub use stacked::{Slice, StackedArea, StackedBar, column_span, stack_at};
+pub use marks::{AxisRow, Divider, EventMark, MoreMarks, Overlay, Overline, Stage};
+pub use stacked::{Slice, StackedArea, StackedBar, column_span, columns, stack_at};
 pub use style::{ChartStyle, Dash, Marker, Palette, Pattern, accent_tones, drawable, fill_backdrops};
 pub use ticks::nice_ticks;
 pub use timeline::{Entry, Item, Row, RowSummary, Timeline, TimelineLayout, TimelineSummary};

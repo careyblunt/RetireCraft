@@ -47,8 +47,8 @@ pub struct Readout<'a> {
     pub line: Option<SeriesValue<'a>>,
     /// The labels of the event marks at the period ([`crate::EventMark`]), in the order given.
     pub events: Vec<&'a str>,
-    /// The stage that spans the period ([`crate::Stage`]).
-    pub stage: Option<&'a str>,
+    /// The stages that span the period ([`crate::Stage`]), in the order given.
+    pub stages: Vec<&'a str>,
     /// Whether the period is recorded (before the divider, [`crate::Divider`]) rather than projected; `None` with no
     /// divider.
     pub recorded: Option<bool>,
@@ -167,7 +167,7 @@ pub(crate) fn readout<'a>(
         total: if stacked { total_at(series, index) } else { None },
         line: None,
         events: Vec::new(),
-        stage: None,
+        stages: Vec::new(),
         recorded: None,
     })
 }
