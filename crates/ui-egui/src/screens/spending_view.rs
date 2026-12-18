@@ -549,9 +549,10 @@ impl SpendingScreen {
             })
             .unwrap_or_default();
         let kept = if by_expense { BY_EXPENSE } else { EXPENSES };
-        let range = self.buffers.chart_view(EXPENSES).range;
-        let mut view = self.buffers.chart_view(kept);
-        if kept != EXPENSES && view.range != range {
+        // The years shown are kept under the chart's own key, and the grouping's controls start from them.
+        if kept != EXPENSES {
+            let range = self.buffers.chart_view(EXPENSES).range;
+            let mut view = self.buffers.chart_view(kept);
             view.range = range;
             self.buffers.set_chart_view(kept, view);
         }
@@ -633,6 +634,13 @@ impl SpendingScreen {
                 figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
             }
         });
+        // And a change of the years shown under this grouping is the chart's.
+        if kept != EXPENSES {
+            let range = self.buffers.chart_view(kept).range;
+            let mut view = self.buffers.chart_view(EXPENSES);
+            view.range = range;
+            self.buffers.set_chart_view(EXPENSES, view);
+        }
         if let Some(grouping) = picked {
             out.intents.push(SpendingIntent::GroupSpending(grouping));
         }

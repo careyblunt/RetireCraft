@@ -246,8 +246,15 @@ fn each_grouping_keeps_its_own_hidden_layers_and_the_years_shown_are_the_chart_s
     assert_eq!(focused_name(&window), "Show all layers", "{reached:?}");
     window.key(Key::Space, Modifiers::NONE).idle(4);
     assert!(!picture(&window).contains("Hidden:"), "every layer shown: {}", picture(&window));
+    // The whole plan chosen by expense is the chart's again by kind.
+    let reached = tab_to(&mut window, "Years shown");
+    assert!(focused_name(&window).starts_with("Years shown"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowUp, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(points(&window), Some(whole), "the whole plan by expense: {}", picture(&window));
     group(&mut window, -1);
     assert!(picture(&window).contains("Hidden: Essential"), "kept for its grouping: {}", picture(&window));
+    assert_eq!(points(&window), Some(whole), "and by kind: {}", picture(&window));
     Ok(())
 }
 
