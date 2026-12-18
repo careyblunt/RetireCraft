@@ -202,10 +202,11 @@ fn group_spending_is_chosen_by_keyboard_said_and_changes_nothing_in_the_househol
     let said = group(&mut window, -1);
     assert!(said.iter().any(|s| s == "Spending grouped as essential and discretionary"), "{said:?}");
     assert!(buttons(&window).iter().any(|b| b == "Essential"), "and back");
-    let model = &shell.borrow().model;
-    assert_eq!(model.generation(), generation, "no edit was made");
-    assert!(!model.unsaved(), "nothing to save");
-    drop(model);
+    {
+        let model = &shell.borrow().model;
+        assert_eq!(model.generation(), generation, "no edit was made");
+        assert!(!model.unsaved(), "nothing to save");
+    }
     assert_eq!(stored(&shell)?, before, "the household is as it was");
     Ok(())
 }
