@@ -788,13 +788,11 @@ impl Shell {
                     // Its links go where each part is changed; the heading there takes the focus.
                     Some(NetWorthGo::View(view)) => model.go_to(view),
                     // An event marked on its chart opens its task on Events, with it chosen, as the Timeline's Open
-                    // does (#541).
-                    Some(NetWorthGo::Event(id)) => {
-                        if events.model.open(model, &id) {
-                            drawn.intents.push(Intent::Show(View::Events));
-                        }
+                    // does (#541). An event the plan no longer has opens nothing, and Net worth stays.
+                    Some(NetWorthGo::Event(id)) if events.model.open(model, &id) => {
+                        drawn.intents.push(Intent::Show(View::Events));
                     }
-                    None => {}
+                    Some(NetWorthGo::Event(_)) | None => {}
                 }
                 // With no tab above it, F6 puts the focus on the screen's own first control.
                 drawn.first = drawn.first.or(net_worth.first_control());

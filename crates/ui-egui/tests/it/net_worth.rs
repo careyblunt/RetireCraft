@@ -452,7 +452,9 @@ fn in_the_what_if_mode_it_shows_the_what_if_result() -> Got<()> {
 /// A shared event `id` named `name`, spending £1,000 a year for two years from January of `year`.
 fn spending_from(id: &str, name: &str, year: i32) -> serde_json::Value {
     let mut event = event_of(id, name, json!([flow("Expense", 1_000.0)]));
-    event["start"] = json!({ "Date": { "year": year, "month": 1 } });
+    if let Some(start) = event.get_mut("start") {
+        *start = json!({ "Date": { "year": year, "month": 1 } });
+    }
     event
 }
 
