@@ -89,6 +89,7 @@ const NOT_TEXT: &[&str] = &[
     "overview",
     "uncertainty",
     "cashflow",
+    "networth",
     "taxyear",
     "timeline",
     "events",

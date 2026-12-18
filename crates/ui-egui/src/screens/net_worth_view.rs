@@ -196,24 +196,27 @@ fn key_figures(model: &NetWorthModel) -> Vec<String> {
         None => tr("Net worth now: nothing is recorded yet.").to_owned(),
     });
     for at in &model.retirements {
-        let args = [
-            ("person", at.person.as_str()),
-            ("year", at.label.as_str()),
-            ("amount", &amount(model, at.amount)),
-            ("age", &at.age.map(|a| a.to_string()).unwrap_or_default()),
-        ];
+        let total = amount(model, at.amount);
         lines.push(match at.age {
-            Some(_) => trf("At {person}'s retirement, aged {age}, in tax year {year}: {amount}.", &args),
-            None => trf("At {person}'s retirement, in tax year {year}: {amount}.", &args),
+            Some(age) => trf(
+                "At {person}'s retirement, aged {age}, in tax year {year}: {amount}.",
+                &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label), ("amount", &total)],
+            ),
+            None => trf(
+                "At {person}'s retirement, in tax year {year}: {amount}.",
+                &[("person", &at.person), ("year", &at.label), ("amount", &total)],
+            ),
         });
     }
     if let Some(end) = &model.end {
-        let args =
-            [("year", end.label.as_str()), ("ages", &end.ages.join(", ")), ("amount", &amount(model, end.amount))];
+        let total = amount(model, end.amount);
         lines.push(if end.ages.is_empty() {
-            trf("At the plan's end, in tax year {year}: {amount}.", &args)
+            trf("At the plan's end, in tax year {year}: {amount}.", &[("year", &end.label), ("amount", &total)])
         } else {
-            trf("At the plan's end, in tax year {year} ({ages}): {amount}.", &args)
+            trf(
+                "At the plan's end, in tax year {year} ({ages}): {amount}.",
+                &[("year", &end.label), ("ages", &end.ages.join(", ")), ("amount", &total)],
+            )
         });
     }
     lines
