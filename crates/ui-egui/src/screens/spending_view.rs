@@ -170,7 +170,7 @@ pub(super) fn opens_tiles(ui: &mut Ui, key: &str, tiles: &[(TaskTile, Opens)], o
 }
 
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
-fn source(what_if: bool) -> &'static str {
+pub(super) fn source(what_if: bool) -> &'static str {
     if what_if { tr("what-if copy, not saved") } else { tr("the household's own") }
 }
 
@@ -1035,9 +1035,33 @@ impl Runs<'_> {
     }
 }
 
-/// The Expenses chart's run: whose result it shows, how far the run going now has gone, why the last one failed or that
-/// it was cancelled, with the way to run again. Whether "Run again" was pressed.
+/// The Expenses chart's run, in the words of [`chart_run_status`]. Whether "Run again" was pressed.
 fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
+    let failed = |message: &str, code: &str| {
+        trf("The plan's spending could not be worked out: {message} ({code})", &[("message", message), ("code", code)])
+    };
+    let words = RunWords {
+        progress: tr("Spending chart progress"),
+        cancelled: tr("The run was cancelled, so there is no spending to chart."),
+        failed: &failed,
+    };
+    chart_run_status(ui, run, &words)
+}
+
+/// What [`chart_run_status`] says that is the chart's own.
+pub(super) struct RunWords<'a> {
+    /// The name of the run's progress bar.
+    pub progress: &'a str,
+    /// That the run was cancelled before it gave any result, so there is nothing to chart.
+    pub cancelled: &'a str,
+    /// That the run failed, given its message, translated, and its code.
+    pub failed: &'a dyn Fn(&str, &str) -> String,
+}
+
+/// The run of a chart read from the shell's Cash flow run (Expenses', Income's by year): whose result it shows, how far
+/// the run going now has gone, why the last one failed or that it was cancelled, with the way to run again, in the
+/// chart's `words`. Whether "Run again" was pressed.
+pub(super) fn chart_run_status(ui: &mut Ui, run: &CashFlowRun, words: &RunWords<'_>) -> bool {
     if let Some(landed) = run.landed() {
         if run.shows_other_mode() {
             let text = if landed.what_if.is_some() {
@@ -1065,7 +1089,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         };
         Text::new(text).show(ui);
         let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
-        Progress::new(share as f32).label(tr("Spending chart progress")).show(ui);
+        Progress::new(share as f32).label(words.progress.to_owned()).show(ui);
         if run.landed().is_some() {
             Text::new(tr("Updating: the chart below is the last one, until the new run finishes."))
                 .shade(Shade::Muted)
@@ -1073,10 +1097,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         }
     }
     if let Some(failure) = run.failure() {
-        let text = trf(
-            "The plan's spending could not be worked out: {message} ({code})",
-            &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
-        );
+        let text = (words.failed)(&tr_text(&failure.message), &failure.code);
         Notice::new(Tone::Warn, text).show(ui);
         if run.landed().is_some() {
             Notice::new(
@@ -1091,8 +1112,9 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
             tr(
                 "The run was cancelled. The chart below is from the run before it, so it may not show the latest changes.",
             )
+            .to_owned()
         } else {
-            tr("The run was cancelled, so there is no spending to chart.")
+            words.cancelled.to_owned()
         };
         Notice::new(Tone::Warn, text).show(ui);
     }
@@ -1107,7 +1129,7 @@ fn expenses_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
 
 /// The `warnings` of a run, a line a code as the Overview says them: its first warning, with the tax year it first arose
 /// in and how many times.
-fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences::Context) -> Vec<Said> {
+pub(super) fn said_warnings(warnings: Vec<OpWarning>, context: &crate::sentences::Context) -> Vec<Said> {
     let mut codes: Vec<(OpWarning, usize)> = Vec::new();
     for warning in warnings {
         match codes.iter_mut().find(|(first, _)| first.code == warning.code) {

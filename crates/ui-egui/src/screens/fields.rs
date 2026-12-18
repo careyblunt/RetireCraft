@@ -1488,10 +1488,26 @@ pub fn timeline_chart(
     rows: &[DatedRow],
     buffers: &mut Buffers,
     notes: ChartNotes<'_>,
+    after: impl FnMut(&mut Ui),
+) -> Option<Id> {
+    timeline_chart_headed(ui, key, (heading, rows), buffers, notes, |_| {}, after)
+}
+
+/// [`timeline_chart`], with what `head` draws first in the panel, under its title and over the picture: a way of
+/// viewing the output, such as the choice between the timeline and another view of the same things, outside "About
+/// this chart" and in view with the picture, as [`series_chart_headed`] draws it.
+pub fn timeline_chart_headed(
+    ui: &mut Ui,
+    key: &str,
+    (heading, rows): (&str, &[DatedRow]),
+    buffers: &mut Buffers,
+    notes: ChartNotes<'_>,
+    mut head: impl FnMut(&mut Ui),
     mut after: impl FnMut(&mut Ui),
 ) -> Option<Id> {
     Panel::new(heading.to_owned())
         .show(ui, |ui| {
+            head(ui);
             let folded = !matches!(notes, ChartNotes::Shown);
             let first = timeline_body(ui, key, heading, rows, buffers, !folded);
             match notes {

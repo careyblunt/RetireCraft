@@ -1232,7 +1232,7 @@ fn with_a_purchase_from(
 
 /// Adds a purchase to the current plan through the annuity task, as a user confirms it: half of the first pension's pot
 /// at 6%, level, once `edit` has changed the draft.
-fn add_purchase(
+pub fn add_purchase(
     shell: &mut ShellModel,
     model: &mut IncomeModel,
     edit: impl FnOnce(&IncomeModel, &mut AnnuityDraft),
