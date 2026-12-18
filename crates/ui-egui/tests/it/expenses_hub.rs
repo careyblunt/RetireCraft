@@ -23,19 +23,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The start of the chart's title, which names it before the plan.
-const CHART: &str = "Spending by tax year in";
+pub const CHART: &str = "Spending by tax year in";
 /// The start of the name of the chart's "Show as table" toggle.
 const SHOW_TABLE: &str = "Show as table: Spending by tax year";
 /// The start of the name of the chart's slider.
 const SLIDER: &str = "Tax year on the spending chart";
 
 /// The hub's output, the chart's panel, and its one tile.
-fn hub(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
+pub fn hub(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
     hub_parts_of(window, CHART, &[TILE])
 }
 
 /// Expenses over the UK sample, the chart's run landed before it is drawn and the run's toasts taken unshown.
-fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
     model.apply(Intent::Show(View::Expenses));
     assert!(polled_until(&mut model, charted), "the run lands");
@@ -46,7 +46,7 @@ fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
 
 /// The chart's figures over the shell's household as it is now, with the tax years they are read from and the view
 /// model that sorted them.
-fn by_year(shell: &mut ShellModel) -> Got<(SpendingByYear, Vec<ExplainOut>, SpendingModel)> {
+pub fn by_year(shell: &mut ShellModel) -> Got<(SpendingByYear, Vec<ExplainOut>, SpendingModel)> {
     let model = screen(shell);
     let run = shell.cash_flow().ok_or("a household and a scenario are open")?;
     run.wait();
@@ -58,23 +58,23 @@ fn by_year(shell: &mut ShellModel) -> Got<(SpendingByYear, Vec<ExplainOut>, Spen
 }
 
 /// The amount of line `id` in tax year `year`, 0 when it has none.
-fn line(year: &ExplainOut, id: &str) -> f64 {
+pub fn line(year: &ExplainOut, id: &str) -> f64 {
     year.spending.by_stream.iter().filter(|l| l.id == id).map(|l| l.amount).sum()
 }
 
 /// Whether `a` and `b` agree once each of `n` amounts behind them has been rounded to the penny.
-fn agree(a: f64, b: f64, n: usize) -> bool {
+pub fn agree(a: f64, b: f64, n: usize) -> bool {
     (a - b).abs() <= 0.005 * n as f64 + 1e-9
 }
 
 /// The names of the nodes of `role` the window shows.
-fn names_of(window: &Fixture, role: AccessRole) -> Vec<String> {
+pub fn names_of(window: &Fixture, role: AccessRole) -> Vec<String> {
     let tree = window.tree();
     tree.with_role(Role::Node(role)).into_iter().filter_map(|k| tree.name_of(k).map(str::to_owned)).collect()
 }
 
 /// The texts the window shows.
-fn shown(window: &Fixture) -> Vec<String> {
+pub fn shown(window: &Fixture) -> Vec<String> {
     window.texts().iter().map(|t| t.text.clone()).collect()
 }
 
@@ -277,7 +277,7 @@ fn an_event_s_spending_is_charted_in_its_effect_s_kind_and_its_one_time_cost_is_
 }
 
 /// A spending `Flow` effect of `amount` a year, of `class`.
-fn spending_flow(amount: f64, class: &str) -> serde_json::Value {
+pub fn spending_flow(amount: f64, class: &str) -> serde_json::Value {
     json!({ "Flow": {
         "direction": "Expense", "annual_amount": amount,
         "growth": { "Inflation": { "floor": null, "cap": null } },
@@ -286,7 +286,7 @@ fn spending_flow(amount: f64, class: &str) -> serde_json::Value {
 }
 
 /// A one-time cost of `amount`.
-fn one_time_cost(amount: f64) -> serde_json::Value {
+pub fn one_time_cost(amount: f64) -> serde_json::Value {
     json!({ "LumpSum": {
         "direction": "Expense", "amount": amount, "real": true, "character": "Earnings", "account": null,
         "counterparty": null,
@@ -294,7 +294,7 @@ fn one_time_cost(amount: f64) -> serde_json::Value {
 }
 
 /// Adds the shared event `id`, named `name`, from the plan's start for two years, with `effects`.
-fn add_event(shell: &mut ShellModel, id: &str, name: &str, effects: serde_json::Value) -> Got<()> {
+pub fn add_event(shell: &mut ShellModel, id: &str, name: &str, effects: serde_json::Value) -> Got<()> {
     let event = json!({
         "id": id, "name": name, "category": "Other", "about": null, "start": "PlanStart",
         "end": { "For": { "months": 24 } }, "effects": effects, "note": "",

@@ -16,7 +16,7 @@ use super::data::{
     StreamDirection, StreamItem, args,
 };
 use super::expense_task::{ExpenseDraft, ExpenseTask};
-use super::expenses_hub::{EventSpending, event_spending};
+use super::expenses_hub::{EventSpending, Grouping, event_spending};
 use super::rule_task::{RuleDraft, RuleTask};
 use super::search_task::{SearchIntent, SearchTask};
 use super::task::TaskPlace;
@@ -57,6 +57,8 @@ pub enum SpendingIntent {
     CloseRuleTask,
     /// Something asked of the "Change the sustainable spending search" task (#503).
     Search(SearchIntent),
+    /// Group the Expenses hub's chart another way (#540): a way of viewing it, in the output's panel.
+    GroupSpending(Grouping),
 }
 
 /// A task of the Spending screen, for one to make way for another: one shows at a time.
@@ -98,6 +100,9 @@ pub struct SpendingModel {
     pub(super) revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
+    /// How the Expenses hub's chart groups the plan's spending (#540): the view's own, never in the household. Kept
+    /// when another plan is shown, as the chart's layer switches are.
+    grouping: Grouping,
 }
 
 impl SpendingModel {
@@ -229,6 +234,11 @@ impl SpendingModel {
         self.expenses().into_iter().filter(|s| s.class == class).collect()
     }
 
+    /// How the Expenses hub's chart groups the plan's spending (#540).
+    pub fn grouping(&self) -> Grouping {
+        self.grouping
+    }
+
     /// The current scenario's spending rule.
     pub fn rule(&self) -> SpendingRuleItem {
         self.scenario().map(|s| s.spending_rule.clone()).unwrap_or_default()
@@ -283,6 +293,18 @@ impl SpendingModel {
             SpendingIntent::ConfirmRule => self.confirm_rule(shell),
             SpendingIntent::CloseRuleTask => self.close_rule_task(),
             SpendingIntent::Search(intent) => self.apply_search(shell, intent),
+            SpendingIntent::GroupSpending(grouping) => {
+                if grouping != self.grouping {
+                    self.grouping = grouping;
+                    self.said.push(
+                        match grouping {
+                            Grouping::Kind => tr("Spending grouped as essential and discretionary"),
+                            Grouping::Expense => tr("Spending grouped by expense"),
+                        }
+                        .to_owned(),
+                    );
+                }
+            }
         }
     }
 

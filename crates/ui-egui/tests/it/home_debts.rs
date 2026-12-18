@@ -621,7 +621,7 @@ fn the_net_worth_table_shows_its_heading_and_amounts_in_full() -> Got<()> {
 
 /// A loan as the CLI adds it, owed by the sample's first person, from the household's month: 20,000 at 5%, repaid by
 /// `ends`.
-fn loan(shell: &mut ShellModel, id: &str, name: &str, ends: Month) -> Got<()> {
+pub fn loan(shell: &mut ShellModel, id: &str, name: &str, ends: Month) -> Got<()> {
     liability(shell, (id, name), true, json!({ "Term": { "ends": ends } }))
 }
 
@@ -652,7 +652,7 @@ fn liability(
 }
 
 /// The household's month, a number of years on.
-fn years_on(shell: &mut ShellModel, years: i32) -> Got<Month> {
+pub fn years_on(shell: &mut ShellModel, years: i32) -> Got<Month> {
     let as_of = screen(shell).reading().map(|r| r.household.as_of).ok_or("read")?;
     Ok(Month { year: as_of.year + years, month: as_of.month })
 }

@@ -73,7 +73,7 @@ fn window_picked(picked: Rc<Cell<ChartPick>>) -> Fixture {
                 line: Some(Overline::Total("Net worth")),
                 events: &events,
                 ages: &rows,
-                controls: Some(ChartControls { ranges: &ranges }),
+                controls: Some(ChartControls { ranges: &ranges, kept: None, lead: None }),
                 ..ChartParts::default()
             },
         };
@@ -434,7 +434,7 @@ fn with_its_controls_on_the_chart_paints_no_legend_of_its_own_beside_the_switche
                 shares: false,
                 point: "Year shown",
                 parts: ChartParts {
-                    controls: controls.then_some(ChartControls { ranges: &ranges }),
+                    controls: controls.then_some(ChartControls { ranges: &ranges, kept: None, lead: None }),
                     ..ChartParts::default()
                 },
             };
