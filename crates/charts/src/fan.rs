@@ -392,6 +392,10 @@ impl<'a> Fan<'a> {
             ticks: plan.ticks,
             periods: self.len(),
             slots: false,
+            places: Vec::new(),
+            marks: Vec::new(),
+            more: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 

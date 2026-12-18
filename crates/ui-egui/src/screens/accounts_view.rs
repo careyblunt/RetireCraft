@@ -15,9 +15,9 @@ use super::contributions_task::ContributionsIntent;
 use super::contributions_task_view::{self, ContributionsView};
 use super::data::{Allocation, Role};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button, choice,
-    choice_alerted, field_key, form, month_field, number_field, pack_form_with, reading_notices, removal_question,
-    series_chart_headed, text_field_at,
+    Buffers, ChartKind, ChartNotes, ChartParts, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button,
+    choice, choice_alerted, field_key, form, month_field, number_field, pack_form_with, reading_notices,
+    removal_question, series_chart_headed, text_field_at,
 };
 use super::needs::AddForm;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, tile_grid, which_item};
@@ -670,6 +670,7 @@ impl AccountsScreen {
             currency: &currency,
             shares: false,
             point: tr("Month shown"),
+            parts: ChartParts::default(),
         };
         let total = money(&currency, model.total(), Style::NoMinor);
         // The total is what the chart adds up to: in its panel, once there is something to add up (#392, rule 15).

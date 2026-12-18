@@ -20,7 +20,7 @@ use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
 use super::expenses_hub::{chart_heading, series_names};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Held, SeriesChart, about_count, reading_notices, removal_question,
+    Buffers, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices, removal_question,
     series_chart_headed, series_chart_with, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
@@ -534,6 +534,7 @@ impl SpendingScreen {
             currency: self.model.currency(),
             shares: false,
             point: tr("Tax year on the spending chart"),
+            parts: ChartParts::default(),
         };
         let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
         let events_error = self.model.events_error().map(str::to_owned);
@@ -667,6 +668,7 @@ impl SpendingScreen {
             currency: &results.currency,
             shares: true,
             point: tr("Tax year on the cuts chart"),
+            parts: ChartParts::default(),
         };
         let notes = ChartNotes::Headlined { warnings: &said, undated: &[], says_empty: no_cuts };
         let planned_path =

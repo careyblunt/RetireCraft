@@ -10,20 +10,39 @@
 use egui::{Painter, Pos2, Rect, Stroke, pos2};
 
 use crate::data::{DataTable, Readout, Series, Summary};
-use crate::frame::{PlotLayout, Swatch, paint_labels, paint_legend, paint_value_axis, plan};
-use crate::style::{ChartStyle, dashed, paint_marker};
+use crate::frame::{PlotLayout, Swatch, paint_labels_at, paint_legend, paint_value_axis, plan_with};
+use crate::marks::Overlay;
+use crate::style::{ChartStyle, dashed, paint_marker_as};
 
 /// What a line chart draws.
 #[derive(Clone, Copy, Debug)]
 pub struct Line<'a> {
     labels: &'a [String],
     series: &'a [Series<'a>],
+    places: &'a [f64],
+    overlay: Overlay<'a>,
 }
 
 impl<'a> Line<'a> {
     /// A line chart over periods named `labels`, a line for each of `series`.
     pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-        Line { labels, series }
+        Line { labels, series, places: &[], overlay: Overlay::default() }
+    }
+
+    /// The same chart with each period placed at its place in `places` rather than evenly, such as months since a
+    /// start ([`PlotLayout::places`]).
+    #[must_use]
+    pub fn places(mut self, places: &'a [f64]) -> Self {
+        self.places = places;
+        self
+    }
+
+    /// The same chart with `overlay`'s marks drawn over it ([`Overlay`]). A recorded point's marker is drawn as an
+    /// outline, a projected one's filled.
+    #[must_use]
+    pub fn overlay(mut self, overlay: Overlay<'a>) -> Self {
+        self.overlay = overlay;
+        self
     }
 
     /// The number of periods.
@@ -52,13 +71,29 @@ impl<'a> Line<'a> {
         value_label: &dyn Fn(f64) -> String,
     ) -> PlotLayout {
         let names: Vec<&str> = self.series.iter().map(|s| s.label).collect();
-        let p = plan(painter, rect, style, self.range(), value_label, &names);
-        PlotLayout { plot: p.plot, low: p.low, high: p.high, ticks: p.ticks, periods: self.len(), slots: false }
+        let room = self.overlay.room(painter, style);
+        let p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
+        let mut layout = PlotLayout {
+            plot: p.plot,
+            low: p.low,
+            high: p.high,
+            ticks: p.ticks,
+            periods: self.len(),
+            slots: false,
+            places: self.places.to_vec(),
+            marks: Vec::new(),
+            more: Vec::new(),
+            drawn: Vec::new(),
+        };
+        crate::marks::fit(painter, &mut layout, style, &self.overlay);
+        layout
     }
 
-    /// The values at period `index`, for a readout; `None` past the last period.
+    /// The values at period `index`, for a readout, with what the marks say of it; `None` past the last period.
     pub fn readout(&self, index: usize) -> Option<Readout<'a>> {
-        crate::data::readout(self.labels, self.series, index, false)
+        let mut readout = crate::data::readout(self.labels, self.series, index, false)?;
+        self.overlay.read(&mut readout, None);
+        Some(readout)
     }
 
     /// Every value as a table, for the "show as table" view: a row for each period, a column for each series.
@@ -71,16 +106,25 @@ impl<'a> Line<'a> {
         crate::data::summary(self.labels, self.series, false)
     }
 
-    /// The periods of series `series` that get a marker: every point not crowded by the one before it, and every
-    /// point that stands alone between gaps (which would otherwise be invisible).
+    /// The periods of series `series` that get a marker: every point far enough from the last one marked, so points
+    /// crowded together are thinned where they crowd and nowhere else, and every point that stands alone between gaps
+    /// (which would otherwise be invisible).
     pub fn marked(&self, layout: &PlotLayout, style: &ChartStyle, series: usize) -> Vec<usize> {
         let Some(s) = self.series.get(series) else { return Vec::new() };
-        let step = layout.plot.width() / self.len().saturating_sub(1).max(1) as f32;
-        let stride = ((style.marker_radius() * 3.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
+        let room = style.marker_radius() * 3.0;
+        let mut last: Option<f32> = None;
         (0..self.len())
             .filter(|i| {
+                if s.at(*i).is_none() {
+                    return false;
+                }
                 let alone = (*i == 0 || s.at(i - 1).is_none()) && (i + 1 >= self.len() || s.at(i + 1).is_none());
-                s.at(*i).is_some() && (i % stride == 0 || alone)
+                let x = layout.x(*i);
+                let clear = last.is_none_or(|l| x - l >= room);
+                if clear || alone {
+                    last = Some(x);
+                }
+                clear || alone
             })
             .collect()
     }
@@ -104,7 +148,7 @@ impl<'a> Line<'a> {
         paint_legend(painter, rect, style, &names, Swatch::Line);
         paint_value_axis(painter, &layout, style, value_label);
         let places: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
-        paint_labels(painter, plot, style, &places);
+        let drawn = paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places);
 
         let radius = style.marker_radius();
         for (s, series) in self.series.iter().enumerate() {
@@ -124,7 +168,9 @@ impl<'a> Line<'a> {
             }
             for i in self.marked(&layout, style, s) {
                 if let Some(v) = series.at(i) {
-                    paint_marker(painter, style.marker_of(s), pos2(layout.x(i), layout.y(v)), radius, style.line(s));
+                    let at = pos2(layout.x(i), layout.y(v));
+                    let outline = self.overlay.hollow(i).then_some(style.grid_width.max(1.0));
+                    paint_marker_as(painter, style.marker_of(s), at, radius, style.line(s), outline);
                 }
             }
         }
@@ -138,6 +184,7 @@ impl<'a> Line<'a> {
                 }
             }
         }
+        crate::marks::paint(painter, &layout, style, &self.overlay, &drawn);
         layout
     }
 }

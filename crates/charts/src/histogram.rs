@@ -157,7 +157,18 @@ impl<'a> Histogram<'a> {
             p.ticks
         };
         let top = ticks.last().copied().unwrap_or(0.0).max(p.high);
-        PlotLayout { plot: p.plot, low: p.low, high: top, ticks, periods: self.len(), slots: true }
+        PlotLayout {
+            plot: p.plot,
+            low: p.low,
+            high: top,
+            ticks,
+            periods: self.len(),
+            slots: true,
+            places: Vec::new(),
+            marks: Vec::new(),
+            more: Vec::new(),
+            drawn: Vec::new(),
+        }
     }
 
     /// Paints the histogram into `rect`, with the count axis's text written by `value_label` and the bins' edges by

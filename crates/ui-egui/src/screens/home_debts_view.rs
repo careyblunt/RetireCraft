@@ -9,8 +9,8 @@
 
 use super::data::{Growth, PropertyUse};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Number, NumberInput, SeriesChart, about_count, choice, choice_alerted, field_key,
-    number_field, reading_notices, removal_question, series_chart_headed,
+    Buffers, ChartKind, ChartNotes, ChartParts, Number, NumberInput, SeriesChart, about_count, choice, choice_alerted,
+    field_key, number_field, reading_notices, removal_question, series_chart_headed,
 };
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel, OwedByYear, Schedule};
 use super::task::{FrameDrawn, TaskFrame};
@@ -551,6 +551,7 @@ impl HomeDebtsScreen {
             currency: &currency,
             shares: false,
             point: tr("Year shown"),
+            parts: ChartParts::default(),
         };
         let mut warnings: Vec<String> = Vec::new();
         if owed.no_plan {

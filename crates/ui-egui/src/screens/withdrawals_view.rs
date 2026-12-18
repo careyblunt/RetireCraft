@@ -13,8 +13,9 @@ use super::data::{
 };
 use super::event_fields::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form,
-    number_field, questions_fold, reading_notices, required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, ChartNotes, ChartParts, Number, NumberInput, Questions, SeriesChart, choice, choice_at,
+    field_key, form, number_field, questions_fold, reading_notices, required_text_field, series_chart_with,
+    text_field_at,
 };
 use super::needs::{self, AddForm, Need};
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
@@ -790,6 +791,7 @@ impl WithdrawalsScreen {
             currency: &drawn.currency,
             shares: false,
             point: tr("Year on the withdrawals chart"),
+            parts: ChartParts::default(),
         };
         let amount = |v: f64| money(&drawn.currency, v, Style::NoMinor);
         let taken = if drawn.accounts.is_empty() {
