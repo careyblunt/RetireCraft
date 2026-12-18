@@ -34,6 +34,8 @@ pub struct PlotLayout {
     /// The boxes that gather a period's marks with no room of their own above the plot. Empty when every mark has its
     /// own box.
     pub more: Vec<crate::marks::MoreMarks>,
+    /// Every box above the plot as it is drawn, placed once when the layout is made.
+    pub(crate) drawn: Vec<crate::marks::Drawn>,
 }
 
 impl PlotLayout {
