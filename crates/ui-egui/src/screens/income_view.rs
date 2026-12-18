@@ -1,30 +1,39 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): the timeline, then the grid of its two task tiles, and
-//! nothing else. "Add or change an income" and "Add or change an annuity purchase" (#456) each open their task screen
+//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): its output, then the grid of its two task tiles, and
+//! nothing else. The output is the timeline, or, chosen with "View" in its panel, the income by year (#539,
+//! [`super::income_by_year`]); the choice is the view's own and changes nothing in the household. "Add or change an income" and "Add or change an annuity purchase" (#456) each open their task screen
 //! in the hub's place ([`TaskFrame`]). People are changed on Households and Plans (#457), entitlements on Assets and
 //! debts (#458).
 
+use super::cash_flow::CashFlowRun;
+use super::chart_parts::{AxisRow, Overline};
+use super::chart_view::plan_ranges;
 use super::common::{warning_context, warning_text};
 use super::data::{AnnuityAmount, AnnuityItem, Boundary, Growth, IncomeCharacter, PersonRow, StreamKind, TimelineItem};
 use super::event_fields::Anchors;
 use super::fields::{
-    Buffers, ChartNotes, Ctx, Held, Number, NumberInput, Questions, boundary_field, choice, field_key, form,
-    number_field, questions_fold, reading_notices, removal_question, text_field, timeline_chart,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Ctx, Held, Number, NumberInput, Questions, SeriesChart,
+    about_count, boundary_field, choice, choice_at, field_key, form, number_field, questions_fold, reading_notices,
+    removal_question, series_chart_headed, text_field, timeline_chart_headed,
 };
 use super::income::{
     AnnuityDraft, AnnuityField, AnnuityTask, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item,
     PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
+use super::spending_view::{RunWords, chart_run_status, said_warnings, source};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, WhichItem, tile_grid, which_item};
 use crate::flat;
-use crate::format::{money, rate};
+use crate::format::{basis, money, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
-use crate::shell::ShellModel;
+use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
+use crate::sentences::Said;
+use crate::shell::{Intent, ShellModel};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
@@ -36,6 +45,7 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
+use retirecraft_charts::Series;
 use retirecraft_money::Style;
 use retirecraft_ops::scenarios::REMOVE_STREAM;
 use std::collections::BTreeMap;
@@ -67,6 +77,19 @@ pub struct IncomeScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     focus_choice: bool,
+    /// Which view of the hub's output is shown: the view's own, never the household's (#539).
+    output: Output,
+}
+
+/// The views of the Income hub's output (#539): when each income starts and stops, or how much each pays in each tax
+/// year.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Output {
+    /// The timeline of when each starts and stops.
+    #[default]
+    Timeline,
+    /// The income by source in each tax year, with spending and tax as a line over it.
+    ByYear,
 }
 
 /// The icon of the "Add or change an income" tile: the rail's Income icon.
@@ -160,6 +183,12 @@ struct Drawn {
     frame: Option<FrameDrawn>,
     /// The annuity task's link to Assets and debts was pressed, to add a pension there.
     to_pensions: bool,
+    /// The view of the output chosen this pass, when another was.
+    output: Option<Output>,
+    /// The choice of the output's view, as this pass drew it: the screen's first control while it is offered.
+    output_choice: Option<Id>,
+    /// "Run again" was pressed under the income by year.
+    run_again: bool,
 }
 
 impl Drawn {
@@ -390,9 +419,16 @@ impl IncomeScreen {
             .and_then(|task| task.which)
             .map(|index| (self.model.purchase_outcome(index, run), run.is_some_and(|r| r.working())));
         let annuity_attention = self.model.annuity_attention(run);
+        // The income by year reads the shell's Cash flow run, as Expenses does: only while it is the view shown, so the
+        // timeline asks for no run.
+        let by_year = self.offers_views() && self.output == Output::ByYear;
+        let cash_flow = if by_year { shell.cash_flow().map(|r| &*r) } else { None };
+        if cash_flow.is_some_and(CashFlowRun::running) {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
+        }
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, &mut out, annuity_attention.as_deref());
+            self.page(ui, &mut out, (annuity_attention.as_deref(), cash_flow));
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -421,6 +457,21 @@ impl IncomeScreen {
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
+        }
+        // The output's view changed: what it shows now is said; the choice, drawn in the new view's panel under the
+        // same id, keeps the focus.
+        if let Some(output) = drawn.output.filter(|o| *o != self.output) {
+            self.output = output;
+            pass::announce(&ctx, || {
+                [match output {
+                    Output::Timeline => tr("Showing when each starts and stops"),
+                    Output::ByYear => tr("Showing income by year"),
+                }]
+            });
+            ctx.request_repaint();
+        }
+        if drawn.run_again {
+            shell.apply(Intent::RerunCashFlow);
         }
         let task_before = self.open_task();
         let opens_task =
@@ -467,7 +518,26 @@ impl IncomeScreen {
             || self.model.annuity_task().is_some_and(AnnuityTask::changed)
     }
 
-    fn page(&mut self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
+    /// Whether the hub offers the views of its output (#539): while the plan has something that pays income. Without,
+    /// the hub shows the timeline alone, as before.
+    fn offers_views(&self) -> bool {
+        self.model.scenario().is_some()
+            && !(self.model.streams().is_empty()
+                && self.model.entitlements().is_empty()
+                && self.model.annuities().is_empty())
+    }
+
+    /// The view of the output shown: the one chosen, while the hub offers a choice; else the timeline.
+    pub fn output(&self) -> Output {
+        if self.offers_views() { self.output } else { Output::Timeline }
+    }
+
+    fn page(
+        &mut self,
+        ui: &mut Ui,
+        out: &mut Drawn,
+        (annuity_attention, cash_flow): (Option<&str>, Option<&CashFlowRun>),
+    ) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -491,8 +561,12 @@ impl IncomeScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
-        // The hub: the timeline, then the tiles (docs/ui-style-guide.md §2). People are changed on Households (#457).
-        out.first = self.timeline(ui);
+        // The hub: its output, the timeline or the income by year, then the tiles (docs/ui-style-guide.md §2). People
+        // are changed on Households (#457).
+        out.first = match self.output() {
+            Output::Timeline => self.timeline(ui, out),
+            Output::ByYear => self.by_year(ui, cash_flow, out),
+        };
         self.tiles(ui, out, annuity_attention);
         self.removal_question(ui, out);
     }
@@ -821,8 +895,8 @@ impl IncomeScreen {
         }
     }
 
-    /// The timeline, and its first control.
-    fn timeline(&mut self, ui: &mut Ui) -> Option<Id> {
+    /// The timeline, and its first control: the choice of view, when the hub offers it.
+    fn timeline(&mut self, ui: &mut Ui, out: &mut Drawn) -> Option<Id> {
         let heading = trf("When each starts and stops, in {scenario}", &[("scenario", &self.model.scenario_name())]);
         match self.model.timeline() {
             None => {
@@ -831,8 +905,9 @@ impl IncomeScreen {
             }
             Some(Err(why)) => {
                 outline::heading(ui, heading);
+                output_choice(ui, self.offers_views().then_some(self.output()), out);
                 Notice::new(Tone::Warn, why.clone()).show(ui);
-                None
+                out.output_choice
             }
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
@@ -845,7 +920,10 @@ impl IncomeScreen {
                 // the fold under it, so the tiles are seen without scrolling (ui-style-guide §2).
                 let undated = model.undated();
                 let notes = ChartNotes::Folded { warnings: &said, undated: &undated };
-                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, notes, |ui| {
+                let shown = self.offers_views().then_some(self.output());
+                let head = |ui: &mut Ui| output_choice(ui, shown, out);
+                let key = field_key(NEW, 0);
+                let first = timeline_chart_headed(ui, &key, (&heading, &rows), &mut self.buffers, notes, head, |ui| {
                     if !warnings.is_empty() {
                         let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                         // A plain line: the fold's own heading is the outline's level here.
@@ -863,10 +941,128 @@ impl IncomeScreen {
                     ))
                     .shade(Shade::Muted)
                     .show(ui);
-                })
+                });
+                out.output_choice.or(first)
             }
         }
     }
+
+    /// The income by year (#539, epic #533 I1, R8): each source's income in each tax year piled a bar a tax year, the
+    /// year's spending and tax as a line over the bars, from the shell's Cash flow run `run`, as Expenses reads it. The
+    /// layer switches, the years shown and each person's age under the axis (#535, #536). How far the run has gone, or
+    /// a cancelled or failed run with the way to run again, in its panel. Its first control: the choice of view.
+    fn by_year(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, out: &mut Drawn) -> Option<Id> {
+        let landed = run.and_then(CashFlowRun::landed);
+        let what_if = match landed {
+            Some(landed) => landed.what_if.is_some(),
+            None => self.model.reading().is_some_and(|r| r.what_if.is_some()),
+        };
+        let plan = trf("{plan} ({source})", &[("plan", &self.model.scenario_name()), ("source", source(what_if))]);
+        let heading = match landed {
+            Some(landed) => {
+                trf("Income by tax year in {plan}, {basis}", &[("plan", &plan), ("basis", basis(landed.output.real))])
+            }
+            None => trf("Income by tax year in {plan}", &[("plan", &plan)]),
+        };
+        let shown = Some(Output::ByYear);
+        let failed = |message: &str, code: &str| {
+            trf(
+                "The plan's income could not be worked out: {message} ({code})",
+                &[("message", message), ("code", code)],
+            )
+        };
+        let words = RunWords {
+            progress: tr("Income chart progress"),
+            cancelled: tr("The run was cancelled, so there is no income to chart."),
+            failed: &failed,
+        };
+        let Some(landed) = landed else {
+            Panel::new(heading).show(ui, |ui| {
+                output_choice(ui, shown, out);
+                if let Some(run) = run {
+                    out.run_again = chart_run_status(ui, run, &words);
+                }
+            });
+            return out.output_choice;
+        };
+        let yearly = self.model.income_by_year(landed);
+        let warnings: Vec<Said> =
+            run.map(|run| said_warnings(run.warnings(), &self.warning_context)).unwrap_or_default();
+        // An income merged with an event's is a warning of the chart's own: counted outside the fold with the run's.
+        let said: Vec<String> = warnings.iter().map(Said::line).chain(yearly.merged.iter().cloned()).collect();
+        let count = about_count(&said, &[]);
+        let ranges = {
+            let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
+            let household = self.model.reading().map(|r| &r.household);
+            plan_ranges(household, &landed.output.scenario.id, &starts)
+        };
+        let ages: Vec<AxisRow<'_>> =
+            yearly.ages.iter().map(|(person, ages)| AxisRow { label: person, values: ages }).collect();
+        let line_name = tr("Spending and tax");
+        let chart = SeriesChart {
+            heading: &heading,
+            labels: &yearly.labels,
+            series: &yearly.series,
+            kind: ChartKind::Stacked,
+            currency: self.model.currency(),
+            shares: false,
+            point: tr("Tax year on the income chart"),
+            parts: ChartParts {
+                line: Some(Overline::Series(Series { label: line_name, values: &yearly.outgoings })),
+                ages: &ages,
+                controls: Some(ChartControls { ranges: &ranges }),
+                ..ChartParts::default()
+            },
+        };
+        let notes = ChartNotes::Headlined { warnings: &said, undated: &[], says_empty: false };
+        let mut run_again = false;
+        let head = |ui: &mut Ui| {
+            output_choice(ui, shown, out);
+            if let Some(run) = run {
+                run_again = chart_run_status(ui, run, &words);
+            }
+            if let Some(count) = &count {
+                Notice::new(Tone::Warn, count.clone()).show(ui);
+            }
+        };
+        series_chart_headed(ui, BY_YEAR, &chart, &mut self.buffers, notes, head, |ui, _| {
+            if !warnings.is_empty() {
+                let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
+                // A plain line: the fold's own heading is the outline's level here.
+                Text::new(trn(count, "{n} warning from the projection", "{n} warnings from the projection")).show(ui);
+                for warning in &warnings {
+                    crate::sentences::notice(warning).show(ui);
+                }
+            }
+            Text::new(tr(
+                "These are the projection's own figures, on its single path at the scenario's own assumptions: each income, entitlement and annuity as it is paid, a survivor's share after a death, and income an event brings in. Money taken out of accounts is not income here: Cash flow shows it. The line is the year's spending and its tax. The gap between the bars and the line is not all saving or drawing down: it also holds your own pension contributions and any charges for taking money from a pension early, which the line leaves out. Cash flow shows each year in full.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+            for line in &yearly.merged {
+                Notice::new(Tone::Warn, line.clone()).show(ui);
+            }
+            figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
+        });
+        out.run_again |= run_again;
+        out.output_choice
+    }
+}
+
+/// The key the income by year's view (its slider, its table, its layers and range) is kept under.
+const BY_YEAR: &str = "retirecraft.income.by_year";
+
+/// The choice of the output's view, `shown`, while the hub offers one, in the output's panel under its title: what was
+/// chosen and the choice's id go into `out`. `None` draws nothing: the hub offers no choice.
+fn output_choice(ui: &mut Ui, shown: Option<Output>, out: &mut Drawn) {
+    let Some(shown) = shown else { return };
+    let entries = vec![
+        Entry::new(Output::Timeline, tr("When each starts and stops")),
+        Entry::new(Output::ByYear, tr("Income by year")),
+    ];
+    let (picked, id) = choice_at(ui, tr("View"), shown, &entries);
+    out.output = picked.or(out.output);
+    out.output_choice = id.or(out.output_choice);
 }
 
 /// What a purchase's income is, in a sentence: how it rises, what continues after the owner's death, and any
