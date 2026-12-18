@@ -1232,6 +1232,10 @@ fn key_line(ui: &mut Ui, chart: &SeriesChart<'_>) {
         text.push(' ');
         text.push_str(&line);
     }
+    if chart.parts.controls.is_some() {
+        text.push(' ');
+        text.push_str(tr("Select a name to hide or show it."));
+    }
     Text::new(text).shade(Shade::Muted).show(ui);
 }
 
