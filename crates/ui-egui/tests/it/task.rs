@@ -9,7 +9,7 @@ use craft::egui::{Rect, vec2};
 use craft::ui::contract::{Role, Show as _};
 use craft::ui::display::Text;
 use craft::ui::testing::Fixture;
-use retirecraft_ui::screens::fields::{Buffers, ChartKind, ChartNotes, SeriesChart, series_chart_with};
+use retirecraft_ui::screens::fields::{Buffers, ChartKind, ChartNotes, ChartParts, SeriesChart, series_chart_with};
 use retirecraft_ui::screens::task::{TaskPlace, TaskTile, TileStatus, WhichItem, tile_grid, which_item};
 use retirecraft_ui::shell::Intent;
 use std::cell::RefCell;
@@ -200,6 +200,7 @@ fn series_window(folded: bool) -> Fixture {
             currency: "GBP",
             shares: false,
             point: "Year shown",
+            parts: ChartParts::default(),
         };
         let notes = if folded { ChartNotes::Folded { warnings: &warnings, undated: &[] } } else { ChartNotes::Shown };
         series_chart_with(ui, "test.chart", &chart, &mut buffers, notes, |ui, _| {

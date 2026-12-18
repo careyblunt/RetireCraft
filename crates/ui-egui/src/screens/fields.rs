@@ -5,6 +5,7 @@
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
+pub use super::chart_parts::ChartParts;
 use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
 use super::data::{Boundary, CmpOp, Condition, EventEdge, FieldSet, FieldSpec, FieldType, FieldValue, PersonRow, Who};
 use super::event_fields::Anchors;
@@ -1104,6 +1105,8 @@ pub struct SeriesChart<'a> {
     pub shares: bool,
     /// What the readout's slider is named.
     pub point: &'a str,
+    /// The optional parts drawn besides the series (#535): none by default ([`ChartParts::default`]).
+    pub parts: ChartParts<'a>,
 }
 
 /// The period a chart's readout is on after a pass, and the period a pointer click on the picture picked, if one did.
@@ -1216,22 +1219,42 @@ fn series_body(
     buffers: &mut Buffers,
     (reading, empty_line, aspect): (bool, bool, (u16, u16)),
 ) -> ChartPick {
-    let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
+    let parts = chart.parts;
+    let stacked: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
+    // A line chart draws the line the parts add as one more line.
+    let extra = match chart.kind {
+        ChartKind::Lines => parts.line_values(&stacked, chart.labels.len()),
+        ChartKind::Stacked => None,
+    };
+    let mut series = stacked;
+    if let Some((label, values)) = &extra {
+        series.push(Series { label, values });
+    }
     if chart.labels.is_empty() || series.is_empty() {
         if empty_line {
             Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
         }
         return ChartPick::default();
     }
+    let overlay = parts.overlay();
+    let bars = || {
+        let bars = StackedBar::new(chart.labels, &series).overlay(overlay).places(parts.places);
+        match parts.line {
+            Some(line) => bars.overline(line),
+            None => bars,
+        }
+    };
+    let lines = || Line::new(chart.labels, &series).overlay(overlay).places(parts.places);
     let shares = chart.shares;
     let amount = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::NoMinor) };
     let summary = match chart.kind {
-        ChartKind::Stacked => StackedBar::new(chart.labels, &series).summary(),
-        ChartKind::Lines => Line::new(chart.labels, &series).summary(),
+        ChartKind::Stacked => bars().summary(),
+        ChartKind::Lines => lines().summary(),
     };
-    let mut parts: Vec<String> = summary
+    let mut parts_said: Vec<String> = summary
         .series
         .iter()
+        .chain(summary.line.as_ref())
         .filter_map(|s| {
             let (first, last) = (s.stats.first?, s.stats.last?);
             Some(trf(
@@ -1241,19 +1264,24 @@ fn series_body(
         })
         .collect();
     if let Some(total) = summary.total.and_then(|t| Some((t.first?, t.last?))) {
-        parts.push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
+        parts_said
+            .push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
     }
     let points = trn(u64::try_from(summary.periods).unwrap_or(u64::MAX), "{n} point", "{n} points");
-    let name = trf(
+    let mut name = trf(
         "{heading}: {points} from {first} to {last}. {series}.",
         &[
             ("heading", chart.heading),
             ("points", &points),
             ("first", summary.first_period.unwrap_or_default()),
             ("last", summary.last_period.unwrap_or_default()),
-            ("series", &parts.join("; ")),
+            ("series", &parts_said.join("; ")),
         ],
     );
+    for said in parts.words(chart.labels) {
+        name.push(' ');
+        name.push_str(&said);
+    }
     let top = chart.labels.len().saturating_sub(1) as f64;
     let selected = buffers.points.entry(key.to_owned()).or_insert(top);
     *selected = selected.clamp(0.0, top);
@@ -1265,15 +1293,15 @@ fn series_body(
     let picture = Picture::painter(name, ThumbAspect::new(aspect.0, aspect.1), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
         let layout = match kind {
-            ChartKind::Stacked => {
-                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index))
-            }
-            ChartKind::Lines => Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index)),
+            ChartKind::Stacked => bars().paint(&cx.painter, rect, &style, &axis, Some(index)),
+            ChartKind::Lines => lines().paint(&cx.painter, rect, &style, &axis, Some(index)),
         };
         *laid.borrow_mut() = Some(layout);
     })
     .extent(PictureSize::Fill)
     .show(ui);
+    // Each mark is a target of its own, after the picture and before the slider in the order of Tab.
+    let marked = laid.borrow().as_ref().and_then(|layout| parts.targets(ui, key, layout, chart.labels));
     // The picture only senses hover, and the scroll it sits in takes the press, so the click is read from the pointer:
     // a primary click whose place is over the picture.
     let clicked = ui
@@ -1284,6 +1312,7 @@ fn series_body(
             let layout = layout.as_ref()?;
             layout.plot.x_range().contains(at.x).then(|| layout.index_at(at.x)).flatten()
         });
+    let clicked = marked.or(clicked);
     let index = match clicked {
         Some(at) => {
             *selected = at as f64;
@@ -1295,8 +1324,8 @@ fn series_body(
         key_line(ui, chart.kind);
     }
     let readout = match chart.kind {
-        ChartKind::Stacked => StackedBar::new(chart.labels, &series).readout(index),
-        ChartKind::Lines => Line::new(chart.labels, &series).readout(index),
+        ChartKind::Stacked => bars().readout(index),
+        ChartKind::Lines => lines().readout(index),
     };
     let current = readout
         .map(|r| {
@@ -1311,9 +1340,15 @@ fn series_body(
             if let Some(total) = r.total {
                 values.push(trf("in all {amount}", &[("amount", &amount(total))]));
             }
+            values.extend(parts.read(&r, &amount));
             trf("{period}: {values}", &[("period", r.period), ("values", &values.join(", "))])
         })
         .unwrap_or_default();
+    if marked.is_some() {
+        // The focus stays on the mark, and the readout moved: it is said.
+        let said = current.clone();
+        pass::announce(ui.ctx(), || [said]);
+    }
     Field::new(chart.point.to_owned()).show(ui, |ui, _| {
         Slider::new(Bind::bound(&mut *selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
@@ -1336,21 +1371,22 @@ fn series_body(
         }
     }
     if as_table {
+        let line = parts.line.filter(|_| chart.kind == ChartKind::Stacked);
         let mut headers = vec![tr("Period").to_owned()];
-        headers.extend(chart.series.iter().map(|(label, _)| label.clone()));
+        headers.extend(series.iter().map(|s| s.label.to_owned()));
+        headers.extend(line.map(|l| l.label().to_owned()));
+        headers.extend(parts.headers());
+        let cell =
+            |v: Option<f64>| v.filter(|v| v.is_finite()).map_or_else(|| tr("nothing recorded").to_owned(), amount);
         let rows: Vec<Vec<String>> = chart
             .labels
             .iter()
             .enumerate()
             .map(|(i, label)| {
                 let mut row = vec![label.clone()];
-                row.extend(chart.series.iter().map(|(_, values)| {
-                    values
-                        .get(i)
-                        .copied()
-                        .filter(|v| v.is_finite())
-                        .map_or_else(|| tr("nothing recorded").to_owned(), amount)
-                }));
+                row.extend(series.iter().map(|s| cell(s.values.get(i).copied())));
+                row.extend(line.map(|l| cell(l.at(&series, i))));
+                row.extend(parts.cells(i));
                 row
             })
             .collect();

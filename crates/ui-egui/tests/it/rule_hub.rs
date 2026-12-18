@@ -399,7 +399,7 @@ fn a_result_of_fewer_held_edits_than_the_screen_s_says_so_over_it() -> Got<()> {
 
 #[test]
 fn a_tax_year_a_line_has_no_figure_for_reads_as_nothing_recorded_in_the_table_not_as_none() -> Got<()> {
-    use retirecraft_ui::screens::fields::{Buffers, ChartKind, SeriesChart, series_chart};
+    use retirecraft_ui::screens::fields::{Buffers, ChartKind, ChartParts, SeriesChart, series_chart};
     let buffers = Rc::new(RefCell::new(Buffers::default()));
     let held = buffers.clone();
     let mut window = Fixture::new(move |ui| {
@@ -413,6 +413,7 @@ fn a_tax_year_a_line_has_no_figure_for_reads_as_nothing_recorded_in_the_table_no
             currency: "GBP",
             shares: true,
             point: "Tax year",
+            parts: ChartParts::default(),
         };
         series_chart(ui, "cuts", &chart, &mut held.borrow_mut());
     });

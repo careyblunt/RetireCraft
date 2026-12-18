@@ -43,6 +43,15 @@ pub struct Readout<'a> {
     pub values: Vec<SeriesValue<'a>>,
     /// The sum of the values that exist, for a stacked chart; `None` for a line chart or when no series has a value.
     pub total: Option<f64>,
+    /// The value of the line over a stacked chart's bars ([`crate::Overline`]), when it has one.
+    pub line: Option<SeriesValue<'a>>,
+    /// The labels of the event marks at the period ([`crate::EventMark`]), in the order given.
+    pub events: Vec<&'a str>,
+    /// The stage that spans the period ([`crate::Stage`]).
+    pub stage: Option<&'a str>,
+    /// Whether the period is recorded (before the divider, [`crate::Divider`]) rather than projected; `None` with no
+    /// divider.
+    pub recorded: Option<bool>,
 }
 
 /// One row of a [`DataTable`]: a period.
@@ -54,6 +63,8 @@ pub struct TableRow {
     pub values: Vec<Option<f64>>,
     /// The sum of the row's values for a stacked chart.
     pub total: Option<f64>,
+    /// The value of the line over a stacked chart's bars, when it has one.
+    pub line: Option<f64>,
 }
 
 /// A chart's data as a table, for the "show as table" view: a row for each period, a column for each series.
@@ -65,6 +76,8 @@ pub struct DataTable {
     pub rows: Vec<TableRow>,
     /// Whether each row also has a total (a stacked chart's does).
     pub has_total: bool,
+    /// The name of the line over a stacked chart's bars, when there is one: each row has its value.
+    pub line: Option<String>,
 }
 
 /// A value and where it falls.
@@ -130,6 +143,8 @@ pub struct Summary<'a> {
     pub series: Vec<SeriesSummary<'a>>,
     /// The totals' numbers, for a stacked chart.
     pub total: Option<Stats>,
+    /// The line over a stacked chart's bars, when there is one.
+    pub line: Option<SeriesSummary<'a>>,
 }
 
 /// The sum of the values that exist at `index`, `None` when none does.
@@ -145,7 +160,16 @@ pub(crate) fn readout<'a>(
 ) -> Option<Readout<'a>> {
     let period = labels.get(index)?.as_str();
     let values = series.iter().map(|s| SeriesValue { label: s.label, value: s.at(index) }).collect();
-    Some(Readout { index, period, values, total: if stacked { total_at(series, index) } else { None } })
+    Some(Readout {
+        index,
+        period,
+        values,
+        total: if stacked { total_at(series, index) } else { None },
+        line: None,
+        events: Vec::new(),
+        stage: None,
+        recorded: None,
+    })
 }
 
 pub(crate) fn table(labels: &[String], series: &[Series<'_>], stacked: bool) -> DataTable {
@@ -156,9 +180,10 @@ pub(crate) fn table(labels: &[String], series: &[Series<'_>], stacked: bool) -> 
             label: label.clone(),
             values: series.iter().map(|s| s.at(i)).collect(),
             total: if stacked { total_at(series, i) } else { None },
+            line: None,
         })
         .collect();
-    DataTable { columns: series.iter().map(|s| s.label.to_owned()).collect(), rows, has_total: stacked }
+    DataTable { columns: series.iter().map(|s| s.label.to_owned()).collect(), rows, has_total: stacked, line: None }
 }
 
 pub(crate) fn summary<'a>(labels: &'a [String], series: &[Series<'a>], stacked: bool) -> Summary<'a> {
@@ -171,5 +196,6 @@ pub(crate) fn summary<'a>(labels: &'a [String], series: &[Series<'a>], stacked: 
             .map(|s| SeriesSummary { label: s.label, stats: Stats::of((0..labels.len()).map(|i| s.at(i))) })
             .collect(),
         total: stacked.then(|| Stats::of((0..labels.len()).map(|i| total_at(series, i)))),
+        line: None,
     }
 }

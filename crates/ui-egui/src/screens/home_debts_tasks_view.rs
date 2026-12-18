@@ -8,8 +8,8 @@
 use super::common::Recorded;
 use super::debt_task_view::{debt_alert_key, debt_prefix};
 use super::fields::{
-    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button, field_key, form,
-    month_field, number_field, pack_form_with, reading_notices, series_chart_at, text_field_at,
+    Buffers, ChartKind, ChartParts, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button, field_key,
+    form, month_field, number_field, pack_form_with, reading_notices, series_chart_at, text_field_at,
 };
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel};
 use super::home_debts_tasks::{PropertyField, PropertyTask, PropertyTaskDraft};
@@ -425,6 +425,7 @@ fn values_chart(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task
         currency: model.currency(),
         shares: false,
         point: tr("Month shown"),
+        parts: ChartParts::default(),
     };
     // Under the task's heading, at the level of its fields' group (#489 review).
     series_chart_at(ui, &field_key(&task_prefix(task), 30), &chart, buffers, outline::SUBSECTION_LEVEL);

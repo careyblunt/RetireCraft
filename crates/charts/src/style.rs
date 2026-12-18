@@ -121,6 +121,12 @@ pub struct ChartStyle {
     pub text: Color32,
     /// The marker of the selected period or item.
     pub marker: Color32,
+    /// The line over a stacked chart's bars ([`crate::Overline`]), which holds the non-text contrast over the surface
+    /// and every fill it crosses.
+    pub overline: Color32,
+    /// The rules and outlines of a chart's marks ([`crate::Overlay`]): the divider, the zero line, an event mark's box
+    /// and a stage's pattern. It holds the non-text contrast over the surface and every fill.
+    pub rule: Color32,
     /// The width of a line series and of a bar's outline.
     pub line_width: f32,
     /// The width of a grid line, an area's edge and a pattern's lines.
@@ -253,6 +259,8 @@ impl ChartStyle {
             grid: color(tokens.color.line.divider),
             text: color(readable(&[text.muted, text.normal], surface)),
             marker: color(pick(&others(text.muted), &under)),
+            overline: color(pick(&others(text.normal), &under)),
+            rule: color(pick(&others(text.muted), &under)),
             line_width: tokens.stroke.thick,
             grid_width: tokens.stroke.thin,
             marker_width: tokens.stroke.thick,
@@ -302,6 +310,16 @@ impl ChartStyle {
     pub fn marker_of(&self, i: usize) -> Marker {
         const ALL: [Marker; 4] = [Marker::Circle, Marker::Square, Marker::Diamond, Marker::Triangle];
         ALL.get(i % 4).copied().unwrap_or(Marker::Circle)
+    }
+
+    /// How the line over a stacked chart's bars is dashed: by its own dash, as no bar has one.
+    pub fn overline_dash(&self) -> Dash {
+        Dash::Long
+    }
+
+    /// The marker shape on the line over a stacked chart's bars at each period.
+    pub fn overline_marker(&self) -> Marker {
+        Marker::Diamond
     }
 
     /// The reach of a marker shape from its centre.
@@ -421,12 +439,33 @@ pub(crate) fn dashed(painter: &Painter, points: Vec<Pos2>, stroke: Stroke, dash:
 
 /// A marker of `shape` at `center`, filled, `radius` from the centre to a corner.
 pub(crate) fn paint_marker(painter: &Painter, shape: Marker, center: Pos2, radius: f32, color: Color32) {
+    paint_marker_as(painter, shape, center, radius, color, None);
+}
+
+/// [`paint_marker`], drawn as an outline `outline` wide, not filled, when `outline` is given: a recorded point beside
+/// projected ones.
+pub(crate) fn paint_marker_as(
+    painter: &Painter,
+    shape: Marker,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+    outline: Option<f32>,
+) {
     if !center.x.is_finite() || !center.y.is_finite() {
         return;
     }
+    let (fill, stroke) = match outline {
+        Some(width) => (Color32::TRANSPARENT, Stroke::new(width, color)),
+        None => (color, Stroke::NONE),
+    };
     let points = match shape {
         Marker::Circle => {
-            painter.circle_filled(center, radius, color);
+            if let Some(width) = outline {
+                painter.circle_stroke(center, radius - width / 2.0, stroke);
+            } else {
+                painter.circle_filled(center, radius, color);
+            }
             return;
         }
         Marker::Square => {
@@ -445,7 +484,7 @@ pub(crate) fn paint_marker(painter: &Painter, shape: Marker, center: Pos2, radiu
             vec![center + vec2(0.0, -radius), center + vec2(radius, radius * 0.8), center + vec2(-radius, radius * 0.8)]
         }
     };
-    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    painter.add(Shape::convex_polygon(points, fill, stroke));
 }
 
 /// A legend swatch for an area or bar series: its fill, pattern and outline in `rect`.
@@ -461,4 +500,12 @@ pub(crate) fn line_swatch(painter: &Painter, rect: Rect, style: &ChartStyle, i: 
     let stroke = Stroke::new(style.line_width, style.line(i));
     dashed(painter, vec![pos2(rect.left(), y), pos2(rect.right(), y)], stroke, style.dash_of(i), style);
     paint_marker(painter, style.marker_of(i), rect.center(), rect.height() / 4.0, style.line(i));
+}
+
+/// A legend swatch for the line over a stacked chart's bars: a short stretch of it with its marker.
+pub(crate) fn over_swatch(painter: &Painter, rect: Rect, style: &ChartStyle) {
+    let y = rect.center().y;
+    let stroke = Stroke::new(style.line_width, style.overline);
+    dashed(painter, vec![pos2(rect.left(), y), pos2(rect.right(), y)], stroke, style.overline_dash(), style);
+    paint_marker(painter, style.overline_marker(), rect.center(), rect.height() / 3.0, style.overline);
 }

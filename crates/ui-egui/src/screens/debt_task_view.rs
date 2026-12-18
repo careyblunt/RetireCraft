@@ -6,8 +6,8 @@
 use super::data::DebtKind;
 use super::debt_task::{DebtField, DebtTask, DebtTaskDraft};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, Questions, SeriesChart, ask_remove_button, choice_alerted, field_key,
-    form, month_field, number_field, questions_fold, reading_notices, series_chart_at, text_field_at,
+    Buffers, ChartKind, ChartParts, Number, NumberInput, Questions, SeriesChart, ask_remove_button, choice_alerted,
+    field_key, form, month_field, number_field, questions_fold, reading_notices, series_chart_at, text_field_at,
 };
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel, Item, RepaymentKind, Schedule};
 use super::home_debts_view::{Drawn, HomeDebtsScreen, NEW, owners_field};
@@ -349,6 +349,7 @@ fn schedule(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task: &D
         currency: &currency,
         shares: false,
         point: tr("Year shown"),
+        parts: ChartParts::default(),
     };
     // Under the task's heading, at the level of its fields' group (#489 review).
     series_chart_at(ui, &field_key(&debt_prefix(task), 30), &chart, buffers, outline::SUBSECTION_LEVEL);

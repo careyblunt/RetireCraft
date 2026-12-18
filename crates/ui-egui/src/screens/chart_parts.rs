@@ -1,0 +1,204 @@
+//! The optional parts of a series chart (#535): a line over the bars, a divider between recorded and projected periods,
+//! marks at a period such as events, stages of life along the axis, each person's age under it, and periods spaced by
+//! date. Each is off by default, so a chart that sets none draws, says and tabulates what it did without them.
+//!
+//! What the picture shows of them, the chart's summary in words, its table and its readout also say (rule 21): the
+//! line is one more value and column, the divider says which periods are recorded, a mark and a stage are named in
+//! their period's row and readout, and each age is a column. Each mark is a target of its own that the keyboard
+//! reaches by Tab, named by its label and period; choosing it puts the readout on its period and says so.
+
+use crate::i18n::{tr, trf, trn};
+use crate::pass;
+use craft::egui::accesskit::Role;
+use craft::egui::{Color32, CornerRadius, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use craft::ui::runtime::env::Env;
+use retirecraft_charts::{Overlay, PlotLayout, Readout, Series};
+
+/// The parts' own types, from the charts crate, so a screen or a test names them from here.
+pub use retirecraft_charts::{AxisRow, Divider, EventMark, Overline, Stage};
+
+/// The optional parts of a [`super::fields::SeriesChart`]. The default has none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ChartParts<'a> {
+    /// A line over the stacks, with its own dash and marker: their total, or a series of its own. On a line chart it is
+    /// one more line.
+    pub line: Option<Overline<'a>>,
+    /// The divider between recorded and projected periods, its label in the app's words.
+    pub divider: Option<Divider<'a>>,
+    /// Labelled marks at periods, such as events.
+    pub events: &'a [EventMark<'a>],
+    /// Stages that span periods, such as before and after retirement.
+    pub stages: &'a [Stage<'a>],
+    /// Rows under the period labels, one a person: their name and their age at each period, as text.
+    pub ages: &'a [AxisRow<'a>],
+    /// Where each period falls, such as months since the first, when the periods are not evenly spaced. Empty spaces
+    /// them evenly.
+    pub places: &'a [f64],
+}
+
+impl<'a> ChartParts<'a> {
+    /// The marks the chart draws besides its series.
+    pub fn overlay(&self) -> Overlay<'a> {
+        Overlay { divider: self.divider, events: self.events, stages: self.stages, rows: self.ages }
+    }
+
+    /// Whether none of the parts is on.
+    pub fn is_empty(&self) -> bool {
+        self.line.is_none() && self.overlay().is_empty() && self.places.is_empty()
+    }
+
+    /// The line's values at each of `periods`, over a stack of `series`: for a line chart, which draws it as one more
+    /// series.
+    pub fn line_values(&self, series: &[Series<'_>], periods: usize) -> Option<(&'a str, Vec<f64>)> {
+        let line = self.line?;
+        Some((line.label(), (0..periods).map(|i| line.at(series, i).unwrap_or(f64::NAN)).collect()))
+    }
+
+    /// The sentences the chart's summary adds for the parts, about periods `labels`.
+    pub fn words(&self, labels: &[String]) -> Vec<String> {
+        let period = |i: usize| labels.get(i).cloned().unwrap_or_default();
+        let mut said = Vec::new();
+        if let Some(divider) = self.divider {
+            let n = labels.len();
+            said.push(match (divider.at.min(n), n) {
+                (0, _) => trf("{divider}: every period is projected.", &[("divider", divider.label)]),
+                (at, n) if at >= n => trf("{divider}: every period is recorded.", &[("divider", divider.label)]),
+                (at, _) => trf(
+                    "{divider}: recorded to {last}, projected from {first}.",
+                    &[("divider", divider.label), ("last", &period(at - 1)), ("first", &period(at))],
+                ),
+            });
+        }
+        let events: Vec<String> = self
+            .events
+            .iter()
+            .filter(|e| e.period < labels.len())
+            .map(|e| trf("{event} in {period}", &[("event", e.label), ("period", &period(e.period))]))
+            .collect();
+        if !events.is_empty() {
+            let count = trn(u64::try_from(events.len()).unwrap_or(u64::MAX), "{n} mark", "{n} marks");
+            said.push(trf("{count}: {events}.", &[("count", &count), ("events", &events.join("; "))]));
+        }
+        let stages: Vec<String> = self
+            .stages
+            .iter()
+            .filter(|s| s.first <= s.last && s.first < labels.len())
+            .map(|s| {
+                let last = period(s.last.min(labels.len().saturating_sub(1)));
+                trf(
+                    "{stage} from {first} to {last}",
+                    &[("stage", s.label), ("first", &period(s.first)), ("last", &last)],
+                )
+            })
+            .collect();
+        if !stages.is_empty() {
+            said.push(trf("Stages: {stages}.", &[("stages", &stages.join("; "))]));
+        }
+        let ages: Vec<String> = self
+            .ages
+            .iter()
+            .filter_map(|row| {
+                let first = row.values.iter().take(labels.len()).find(|v| !v.is_empty())?;
+                let last = row.values.iter().take(labels.len()).rfind(|v| !v.is_empty())?;
+                Some(trf("{person} aged {first} to {last}", &[("person", row.label), ("first", first), ("last", last)]))
+            })
+            .collect();
+        if !ages.is_empty() {
+            said.push(trf("Ages: {ages}.", &[("ages", &ages.join("; "))]));
+        }
+        said
+    }
+
+    /// What the readout of `readout`'s period adds for the parts: the line's value, written by `amount`, each age, the
+    /// stage, which side of the divider, and the marks.
+    pub fn read(&self, readout: &Readout<'_>, amount: &dyn Fn(f64) -> String) -> Vec<String> {
+        let mut said = Vec::new();
+        if let Some(line) = readout.line {
+            said.push(match line.value {
+                Some(v) => trf("{series} {amount}", &[("series", line.label), ("amount", &amount(v))]),
+                None => trf("{series} nothing recorded", &[("series", line.label)]),
+            });
+        }
+        for row in self.ages {
+            if let Some(age) = row.values.get(readout.index).filter(|a| !a.is_empty()) {
+                said.push(trf("{person} aged {age}", &[("person", row.label), ("age", age)]));
+            }
+        }
+        if let Some(stage) = readout.stage {
+            said.push(trf("stage: {stage}", &[("stage", stage)]));
+        }
+        match readout.recorded {
+            Some(true) => said.push(tr("recorded").to_owned()),
+            Some(false) => said.push(tr("projected").to_owned()),
+            None => {}
+        }
+        if !readout.events.is_empty() {
+            said.push(trf("marks: {events}", &[("events", &readout.events.join(", "))]));
+        }
+        said
+    }
+
+    /// The table's columns for the parts, after the series' (and the line's, which the caller adds as a series).
+    pub fn headers(&self) -> Vec<String> {
+        let mut headers: Vec<String> =
+            self.ages.iter().map(|r| trf("{person}'s age", &[("person", r.label)])).collect();
+        if !self.stages.is_empty() {
+            headers.push(tr("Stage").to_owned());
+        }
+        if self.divider.is_some() {
+            headers.push(tr("Recorded or projected").to_owned());
+        }
+        if !self.events.is_empty() {
+            headers.push(tr("Marks").to_owned());
+        }
+        headers
+    }
+
+    /// Period `index`'s cells in the columns [`ChartParts::headers`] names.
+    pub fn cells(&self, index: usize) -> Vec<String> {
+        let overlay = self.overlay();
+        let mut cells: Vec<String> =
+            self.ages.iter().map(|r| r.values.get(index).cloned().unwrap_or_default()).collect();
+        if !self.stages.is_empty() {
+            cells.push(overlay.stage_at(index).unwrap_or_default().to_owned());
+        }
+        if self.divider.is_some() {
+            let side = if overlay.recorded(index).unwrap_or(false) { tr("recorded") } else { tr("projected") };
+            cells.push(side.to_owned());
+        }
+        if !self.events.is_empty() {
+            cells.push(overlay.events_at(index).join(", "));
+        }
+        cells
+    }
+
+    /// Makes each mark drawn in `layout` a target the pointer and the keyboard reach, named by its label and the period
+    /// it falls in (`labels`), under `key`. Returns the period of a mark chosen this pass. A mark with the focus has the
+    /// theme's focus ring.
+    pub fn targets(&self, ui: &mut Ui, key: &str, layout: &PlotLayout, labels: &[String]) -> Option<usize> {
+        // Only in the real run: a widget made in a measuring run would be made twice in one pass.
+        if !pass::real(ui.ctx()) {
+            return None;
+        }
+        let tokens = Env::of(ui).tokens.clone();
+        let [r, g, b, a] = tokens.color.line.focus.0;
+        let ring = Stroke::new(tokens.stroke.thick, Color32::from_rgba_unmultiplied(r, g, b, a));
+        let mut chosen = None;
+        for (k, (event, rect)) in self.events.iter().zip(&layout.marks).enumerate() {
+            if !rect.is_positive() {
+                continue;
+            }
+            let period = labels.get(event.period).map(String::as_str).unwrap_or_default();
+            let name = trf("{event}, {period}", &[("event", event.label), ("period", period)]);
+            let response = ui.interact(*rect, ui.scope_id().with((key, '#', k)), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            if response.has_focus() {
+                ui.painter().rect_stroke(rect.expand(ring.width), CornerRadius::ZERO, ring, StrokeKind::Outside);
+            }
+            if response.clicked() {
+                chosen = Some(event.period);
+            }
+        }
+        chosen
+    }
+}
