@@ -10,8 +10,12 @@
 //! at a period's end is divided by the price level at that end, and a flow by the level at the period's start, where
 //! flows land (§7.7).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use retirecraft_core::model::assumptions::RunKind;
+use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::{Household, Scenario};
+use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::price_level::PriceLevel;
 /// The Monte Carlo limits and the progress and cancel handle a caller passes to [`run_with`] (§7.5).
 pub use retirecraft_core::monte_carlo::{DEFAULT_PATHS, MAX_PATHS, RunControl};
@@ -39,8 +43,10 @@ pub const NAME: &str = "project";
 
 /// What the operation does, for `tools` and MCP. It carries the advice guard (§9.4).
 pub const DESCRIPTION: &str = "Project one scenario of one household: net worth, income, spending, tax and any \
-     shortfall for each tax year on the deterministic path, with the figures' tax years and sources, the warnings and \
-     the disclaimer. Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
+     shortfall for each tax year on the deterministic path, with each tax year's net worth in parts \
+     (`accounts`, `properties` and `debts`: each one's id and amount at the year's end; their names are in the \
+     top-level lists of the same names), the figures' tax years and sources, the warnings and the disclaimer. \
+     Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
      simulated paths that last to the end of the plan, the share of those with a spending cut, and net-worth \
      percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. A run that \
      needs an assumption that is not entered (inflation or a used tier's return; for Monte Carlo, or the `Median` \
@@ -188,6 +194,26 @@ pub struct PeriodOut {
     pub taxes: f64,
     /// Spending that could not be paid.
     pub shortfall: f64,
+    /// Each account's balance at the period's end, by id (#534). With `properties` less `debts` it sums to
+    /// `net_worth`, within rounding.
+    #[serde(default)]
+    pub accounts: Vec<PartOut>,
+    /// Each property's value at the period's end, by id: a property bought later is not here yet, and one sold is 0.
+    #[serde(default)]
+    pub properties: Vec<PartOut>,
+    /// Each debt's balance at the period's end, by id: a debt that starts later is not here yet, and one cleared is 0.
+    #[serde(default)]
+    pub debts: Vec<PartOut>,
+}
+
+/// One part of net worth at a period's end (#534): an account's balance, a property's value or a debt's balance, in
+/// the output's money. Its name is in the output's list of that kind.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PartOut {
+    /// The account's, property's or debt's id.
+    pub id: String,
+    /// The amount at the period's end.
+    pub amount: f64,
 }
 
 /// One citation of the figures.
@@ -339,6 +365,15 @@ pub struct Output {
     pub monte_carlo: Option<MonteCarloOut>,
     /// The people, in household order; `PeriodOut::ages` follows it.
     pub people: Vec<Named>,
+    /// Each account in any period's `accounts`, in the plan's order, by id and name (#534).
+    #[serde(default)]
+    pub accounts: Vec<Named>,
+    /// Each property in any period's `properties`, those a purchase brings included, in the plan's order (#534).
+    #[serde(default)]
+    pub properties: Vec<Named>,
+    /// Each debt in any period's `debts`, the loans purchases start included, in the plan's order (#534).
+    #[serde(default)]
+    pub debts: Vec<Named>,
     /// Each period.
     pub periods: Vec<PeriodOut>,
     /// What it comes to.
@@ -510,6 +545,10 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
     let warnings = words.all(figure_warnings.iter().chain(&projection.warnings));
     out.method = method;
+    let names = PartNames::of(&plan);
+    out.accounts = PartNames::held(&names.accounts, &out.periods, |p| &p.accounts);
+    out.properties = PartNames::held(&names.properties, &out.periods, |p| &p.properties);
+    out.debts = PartNames::held(&names.debts, &out.periods, |p| &p.debts);
     out.monte_carlo = result.as_ref().map(|r| monte_carlo_out(r, seed, &out.periods, real, digits)).transpose()?;
     if let Some(mc) = &mut out.monte_carlo {
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
@@ -601,6 +640,18 @@ fn period_out(
         return Err(OpError::NotFinite(p.tax_year));
     }
     let [net_worth, income, expenses, taxes, shortfall] = amounts.map(|a| round(a, digits));
+    let part = |map: &BTreeMap<String, f64>| -> Result<Vec<PartOut>, OpError> {
+        map.iter()
+            .map(|(id, v)| {
+                let v = v / at_end;
+                if v.is_finite() {
+                    Ok(PartOut { id: id.clone(), amount: round(v, digits) })
+                } else {
+                    Err(OpError::NotFinite(p.tax_year))
+                }
+            })
+            .collect()
+    };
     Ok(PeriodOut {
         tax_year: p.tax_year,
         label: pack.tax_year_label(p.tax_year),
@@ -611,7 +662,61 @@ fn period_out(
         expenses,
         taxes,
         shortfall,
+        accounts: part(&p.balances)?,
+        properties: part(&p.property)?,
+        debts: part(&p.liabilities)?,
     })
+}
+
+/// The names of everything that can be a part of net worth in `plan` (#534): its accounts, its properties and those a
+/// purchase brings, and its debts and the loans purchases start, each kind in the plan's order.
+pub(crate) struct PartNames {
+    pub(crate) accounts: Vec<Named>,
+    pub(crate) properties: Vec<Named>,
+    pub(crate) debts: Vec<Named>,
+}
+
+impl PartNames {
+    pub(crate) fn of(plan: &Plan) -> PartNames {
+        let named = |id: &str, name: &str| Named { id: id.to_owned(), name: name.to_owned() };
+        let mut properties: Vec<Named> = plan.properties.iter().map(|p| named(&p.id, &p.name)).collect();
+        let mut debts: Vec<Named> = plan.liabilities.iter().map(|d| named(&d.id, &d.name)).collect();
+        for effect in plan.events.iter().flat_map(|e| &e.effects) {
+            if let Effect::BuyProperty { property, loan, .. } = effect {
+                properties.push(named(&property.id, &property.name));
+                if let Some(loan) = loan {
+                    debts.push(named(&loan.id, &loan.name));
+                }
+            }
+        }
+        PartNames {
+            accounts: plan.accounts.iter().map(|a| named(&a.account.id, &a.account.name)).collect(),
+            properties,
+            debts,
+        }
+    }
+
+    /// The name of `id` in `list`; its id when the plan does not name it.
+    pub(crate) fn name(list: &[Named], id: &str) -> String {
+        list.iter().find(|n| n.id == id).map_or_else(|| id.to_owned(), |n| n.name.clone())
+    }
+
+    /// Of `list`, those that some period holds, in `list`'s order, then any a period holds that `list` does not name.
+    fn held(list: &[Named], periods: &[PeriodOut], of: fn(&PeriodOut) -> &[PartOut]) -> Vec<Named> {
+        let held: BTreeSet<&str> = periods.iter().flat_map(|p| of(p).iter().map(|part| part.id.as_str())).collect();
+        let mut out: Vec<Named> = Vec::new();
+        for n in list {
+            if held.contains(n.id.as_str()) && !out.iter().any(|o| o.id == n.id) {
+                out.push(n.clone());
+            }
+        }
+        for id in held {
+            if !out.iter().any(|o| o.id == id) {
+                out.push(Named { id: id.to_owned(), name: id.to_owned() });
+            }
+        }
+        out
+    }
 }
 
 /// The figures behind a result: each tax year with published figures and its sources, and how later years get theirs
@@ -699,6 +804,9 @@ fn output(
         method: Method::Deterministic,
         monte_carlo: None,
         people: household.people.iter().map(|p| Named { id: p.id.clone(), name: p.name.clone() }).collect(),
+        accounts: Vec::new(),
+        properties: Vec::new(),
+        debts: Vec::new(),
         periods,
         summary,
         figures: figures_out,

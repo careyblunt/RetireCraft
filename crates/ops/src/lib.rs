@@ -119,7 +119,7 @@ pub const OPERATIONS: &[Op] = &[
     Op { name: project::NAME, description: project::DESCRIPTION, schema: project::schema, run: project::run_json },
     Op {
         name: analysis::EXPLAIN_YEAR,
-        description: "Explain one tax year of a scenario's projection: income and spending by stream, the tax lines, withdrawals by account, any conversion, and the warnings, on the deterministic path. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Explain one tax year of a scenario's projection: income and spending by stream, the tax lines, withdrawals by account, any conversion, net worth with each account's balance, property's value and debt's balance at the year's end (`accounts`, `properties` and `debts`, each by id and name), and the warnings, on the deterministic path. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::explain_year_schema,
         run: analysis::explain_year,
     },
