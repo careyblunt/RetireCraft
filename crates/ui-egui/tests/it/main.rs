@@ -16,6 +16,7 @@ mod event_tiles;
 mod events;
 mod events_hub;
 mod expense_task;
+mod expenses_by;
 mod expenses_hub;
 mod figures;
 mod home_debts;

@@ -19,10 +19,10 @@ use super::chart_view::plan_ranges;
 use super::common::{Replayed, warning_context};
 use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
-use super::expenses_hub::{chart_heading, series_names};
+use super::expenses_hub::{Grouping, MOST_LAYERS, chart_heading, grouped, series_names};
 use super::fields::{
-    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, reading_notices,
-    removal_question, series_chart_headed, series_chart_with, what_if_notice,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Held, SeriesChart, about_count, choice, reading_notices,
+    removal_question, series_chart_headed, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::rule_hub::{cuts_chart, headline};
@@ -46,7 +46,7 @@ use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
@@ -132,8 +132,11 @@ pub(super) struct Drawn {
 const CUTS: &str = "#";
 /// The key of the Expenses hub's tile grid.
 const TILES: &str = "retirecraft.spending.tiles";
-/// The key the Expenses hub's chart keeps its readout, its table and its fold under.
+/// The key the Expenses hub's chart keeps its readout, its table and its fold under, and its controls grouped as
+/// essential and discretionary.
 const EXPENSES: &str = "$";
+/// The key the Expenses hub's chart keeps its controls under grouped by expense, so each grouping keeps its own (#540).
+const BY_EXPENSE: &str = "$/";
 /// The icon of the "Add or change an expense" tile: the rail's Spending icon.
 const EXPENSE_ICON: IconId = IconId::new("droplet");
 
@@ -517,10 +520,18 @@ impl SpendingScreen {
         let warnings = run.map(|run| said_warnings(run.warnings(), &self.warning_context)).unwrap_or_default();
         // The lines that can't be sorted by kind are warnings of the chart's own: counted outside the fold with the run's,
         // and opening it when they change (ui-style-guide §2).
+        // The same lines whichever the grouping, so a change of grouping does not open the fold.
         let said: Vec<String> = warnings.iter().map(|w| w.line()).chain(yearly.unsorted.iter().cloned()).collect();
+        let grouping = self.model.grouping();
+        let by_expense = grouping == Grouping::Expense;
+        // Grouped by expense, each line that can't be sorted is charted as a layer of its own, and the fold says so.
+        let unsorted = if by_expense { &yearly.unsorted_charted } else { &yearly.unsorted };
         let [essential, discretionary] = series_names();
+        let layered = grouped(&yearly.by_expense);
         let series = if yearly.labels.is_empty() {
             Vec::new()
+        } else if by_expense {
+            layered.series.clone()
         } else {
             vec![
                 (essential.to_owned(), yearly.essential.clone()),
@@ -528,7 +539,8 @@ impl SpendingScreen {
             ]
         };
         // The layer switches, and the years to each person's retirement and the next ten (#536). No switch of money
-        // basis: the run is in one basis, and no screen runs it in the other.
+        // basis: the run is in one basis, and no screen runs it in the other. Each grouping keeps its own hidden layers;
+        // the years shown are the chart's, whichever grouping shows them.
         let ranges = landed
             .map(|landed| {
                 let starts: Vec<&str> = landed.years.iter().map(|y| y.start.as_str()).collect();
@@ -536,6 +548,13 @@ impl SpendingScreen {
                 plan_ranges(household, &landed.output.scenario.id, &starts)
             })
             .unwrap_or_default();
+        let kept = if by_expense { BY_EXPENSE } else { EXPENSES };
+        let range = self.buffers.chart_view(EXPENSES).range;
+        let mut view = self.buffers.chart_view(kept);
+        if kept != EXPENSES && view.range != range {
+            view.range = range;
+            self.buffers.set_chart_view(kept, view);
+        }
         let chart = SeriesChart {
             heading: &heading,
             labels: &yearly.labels,
@@ -544,11 +563,27 @@ impl SpendingScreen {
             currency: self.model.currency(),
             shares: false,
             point: tr("Tax year on the spending chart"),
-            parts: ChartParts { controls: Some(ChartControls { ranges: &ranges }), ..ChartParts::default() },
+            parts: ChartParts {
+                controls: Some(ChartControls { ranges: &ranges, kept: Some(kept) }),
+                ..ChartParts::default()
+            },
         };
         let notes = ChartNotes::Folded { warnings: &said, undated: &[] };
         let events_error = self.model.events_error().map(str::to_owned);
-        series_chart_with(ui, EXPENSES, &chart, &mut self.buffers, notes, |ui, _| {
+        let entries = [
+            Entry::new(Grouping::Kind, tr("Essential and discretionary")),
+            Entry::new(Grouping::Expense, tr("By expense")),
+        ];
+        let mut picked = None;
+        // The way of grouping is over the picture, outside the fold, with the chart's other controls (#540); only once
+        // there is spending to group.
+        let charted = !series.is_empty();
+        let head = |ui: &mut Ui| {
+            if charted && let Some(grouping) = choice(ui, tr("Group spending"), grouping, &entries) {
+                picked = Some(grouping);
+            }
+        };
+        series_chart_headed(ui, EXPENSES, &chart, &mut self.buffers, notes, head, |ui, _| {
             if !warnings.is_empty() {
                 let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                 // A plain line: the fold's own heading is the outline's level here.
@@ -565,10 +600,28 @@ impl SpendingScreen {
             ))
             .shade(Shade::Muted)
             .show(ui);
-            for line in &yearly.unsorted {
+            for line in unsorted {
                 Notice::new(Tone::Warn, line.clone()).show(ui);
             }
-            if !yearly.left_out.is_empty() {
+            if by_expense {
+                Text::new(tr(
+                    "Grouped by expense, each layer is one expense with its survivor's share, one event's spending, one debt's payments or one event's one-time costs, so each bar is the year's spending in all, as Cash flow shows it.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+                if let Some(other) = layered.series.last().filter(|_| !layered.other.is_empty()) {
+                    Text::new(trf(
+                        "{layer} piles the smallest by their total over the plan, so the chart keeps to {most} layers: {items}.",
+                        &[
+                            ("layer", &other.0),
+                            ("most", &MOST_LAYERS.to_string()),
+                            ("items", &layered.other.join(", ")),
+                        ],
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                }
+            } else if !yearly.left_out.is_empty() {
                 Text::new(trf(
                     "Not on this chart, as they are no expense of either kind: {items}. Cash flow shows them with the rest of the plan's spending.",
                     &[("items", &yearly.left_out.join(", "))],
@@ -580,6 +633,9 @@ impl SpendingScreen {
                 figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
             }
         });
+        if let Some(grouping) = picked {
+            out.intents.push(SpendingIntent::GroupSpending(grouping));
+        }
     }
 
     /// The Spending rule hub (docs/ui-style-guide.md §2, #509): its output, the headline and the cuts chart

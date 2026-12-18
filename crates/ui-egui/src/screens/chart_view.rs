@@ -58,6 +58,9 @@ pub struct ChartRange {
 pub struct ChartControls<'a> {
     /// The ranges the screen offers besides the whole plan, which is always offered first.
     pub ranges: &'a [ChartRange],
+    /// The key what the controls are set to is kept under, when it is not the chart's: for a chart whose layers are
+    /// grouped one of several ways, each grouping keeping its own (#540). `None` for the chart's own key.
+    pub kept: Option<&'a str>,
 }
 
 /// What a chart's controls are set to: the view only.
@@ -310,7 +313,8 @@ pub(super) fn controls_row(
     controls: ChartControls<'_>,
     buffers: &mut Buffers,
 ) -> ChartView {
-    let mut view = buffers.chart_view(key);
+    let kept = controls.kept.unwrap_or(key);
+    let mut view = buffers.chart_view(kept);
     let names = layers(chart);
     let mut said: Option<String> = None;
     let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
@@ -373,7 +377,7 @@ pub(super) fn controls_row(
     if let Some(said) = said {
         pass::announce(ui.ctx(), || [said]);
     }
-    buffers.set_chart_view(key, view.clone());
+    buffers.set_chart_view(kept, view.clone());
     view
 }
 
