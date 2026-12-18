@@ -127,6 +127,9 @@ pub struct ChartStyle {
     /// The rules and outlines of a chart's marks ([`crate::Overlay`]): the divider, the zero line, an event mark's box
     /// and a stage's pattern. It holds the non-text contrast over the surface and every fill.
     pub rule: Color32,
+    /// The surface the chart is drawn on, which the boxes of event marks are filled with so a stem passing behind one
+    /// is hidden.
+    pub surface: Color32,
     /// The width of a line series and of a bar's outline.
     pub line_width: f32,
     /// The width of a grid line, an area's edge and a pattern's lines.
@@ -142,6 +145,9 @@ pub struct ChartStyle {
     /// The widest a stacked bar's column is drawn. A period with more room than this, one of a few, keeps a column
     /// this wide in the middle of its slot, so one period does not fill the plot.
     pub bar_width: f32,
+    /// The narrowest a stacked bar's column is drawn, where its neighbours leave it less room (periods placed by date):
+    /// such columns touch rather than shrink.
+    pub min_bar_width: f32,
     /// The axes' and legend's font.
     pub font: FontId,
     /// Half the room between the axes' text and the plot; also the gap between bars.
@@ -261,6 +267,7 @@ impl ChartStyle {
             marker: color(pick(&others(text.muted), &under)),
             overline: color(pick(&others(text.normal), &under)),
             rule: color(pick(&others(text.muted), &under)),
+            surface: color(surface),
             line_width: tokens.stroke.thick,
             grid_width: tokens.stroke.thin,
             marker_width: tokens.stroke.thick,
@@ -268,6 +275,7 @@ impl ChartStyle {
             pattern_gap: tokens.space.gap.item.max(tokens.stroke.dash),
             bar_height: tokens.size.control.md,
             bar_width: tokens.size.control.md * 2.0,
+            min_bar_width: tokens.size.control.md / 4.0,
             font: FontId::new(caption.size, family(caption.font)),
             gap: tokens.space.gap.tight,
         }

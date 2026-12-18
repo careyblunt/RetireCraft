@@ -82,6 +82,7 @@ impl<'a> Line<'a> {
             slots: false,
             places: self.places.to_vec(),
             marks: Vec::new(),
+            more: Vec::new(),
         };
         crate::marks::fit(painter, &mut layout, style, &self.overlay);
         layout
@@ -104,18 +105,25 @@ impl<'a> Line<'a> {
         crate::data::summary(self.labels, self.series, false)
     }
 
-    /// The periods of series `series` that get a marker: every point not crowded by the one before it, and every
-    /// point that stands alone between gaps (which would otherwise be invisible).
+    /// The periods of series `series` that get a marker: every point far enough from the last one marked, so points
+    /// crowded together are thinned where they crowd and nowhere else, and every point that stands alone between gaps
+    /// (which would otherwise be invisible).
     pub fn marked(&self, layout: &PlotLayout, style: &ChartStyle, series: usize) -> Vec<usize> {
         let Some(s) = self.series.get(series) else { return Vec::new() };
-        // The closest two periods lie, so spaced periods are thinned as tightly as the tightest pair needs.
-        let step = (1..self.len()).map(|i| layout.x(i) - layout.x(i - 1)).fold(f32::INFINITY, f32::min);
-        let step = if step.is_finite() { step } else { layout.plot.width() };
-        let stride = ((style.marker_radius() * 3.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
+        let room = style.marker_radius() * 3.0;
+        let mut last: Option<f32> = None;
         (0..self.len())
             .filter(|i| {
+                if s.at(*i).is_none() {
+                    return false;
+                }
                 let alone = (*i == 0 || s.at(i - 1).is_none()) && (i + 1 >= self.len() || s.at(i + 1).is_none());
-                s.at(*i).is_some() && (i % stride == 0 || alone)
+                let x = layout.x(*i);
+                let clear = last.is_none_or(|l| x - l >= room);
+                if clear || alone {
+                    last = Some(x);
+                }
+                clear || alone
             })
             .collect()
     }

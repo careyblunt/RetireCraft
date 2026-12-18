@@ -10,7 +10,7 @@
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use craft::egui::accesskit::Role;
-use craft::egui::{Color32, CornerRadius, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
+use craft::egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, WidgetInfo};
 use craft::ui::runtime::env::Env;
 use retirecraft_charts::{Overlay, PlotLayout, Readout, Series};
 
@@ -109,6 +109,33 @@ impl<'a> ChartParts<'a> {
         said
     }
 
+    /// The lines on how to read the parts that are on, for the chart's key line: what is drawn hollow, what the dashed
+    /// line is, what the strips and the boxes are.
+    pub fn key(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        if let Some(line) = self.line {
+            said.push(trf("The dashed line with diamond markers is {line}.", &[("line", line.label())]));
+        }
+        if let Some(divider) = self.divider {
+            said.push(trf(
+                "Before {divider} the amounts are recorded and drawn hollow; from it on they are projected.",
+                &[("divider", divider.label)],
+            ));
+        }
+        if !self.stages.is_empty() {
+            said.push(
+                tr("The patterned strips under the chart are the stages, each named under its strip.").to_owned(),
+            );
+        }
+        if !self.events.is_empty() {
+            said.push(
+                tr("The boxes over the chart mark what happens in a period; a box with a number holds more of them.")
+                    .to_owned(),
+            );
+        }
+        said
+    }
+
     /// What the readout of `readout`'s period adds for the parts: the line's value, written by `amount`, each age, the
     /// stage, which side of the divider, and the marks.
     pub fn read(&self, readout: &Readout<'_>, amount: &dyn Fn(f64) -> String) -> Vec<String> {
@@ -124,8 +151,8 @@ impl<'a> ChartParts<'a> {
                 said.push(trf("{person} aged {age}", &[("person", row.label), ("age", age)]));
             }
         }
-        if let Some(stage) = readout.stage {
-            said.push(trf("stage: {stage}", &[("stage", stage)]));
+        if !readout.stages.is_empty() {
+            said.push(trf("stage: {stage}", &[("stage", &readout.stages.join(", "))]));
         }
         match readout.recorded {
             Some(true) => said.push(tr("recorded").to_owned()),
@@ -160,7 +187,7 @@ impl<'a> ChartParts<'a> {
         let mut cells: Vec<String> =
             self.ages.iter().map(|r| r.values.get(index).cloned().unwrap_or_default()).collect();
         if !self.stages.is_empty() {
-            cells.push(overlay.stage_at(index).unwrap_or_default().to_owned());
+            cells.push(overlay.stages_at(index).join(", "));
         }
         if self.divider.is_some() {
             let side = if overlay.recorded(index).unwrap_or(false) { tr("recorded") } else { tr("projected") };
@@ -172,9 +199,10 @@ impl<'a> ChartParts<'a> {
         cells
     }
 
-    /// Makes each mark drawn in `layout` a target the pointer and the keyboard reach, named by its label and the period
-    /// it falls in (`labels`), under `key`. Returns the period of a mark chosen this pass. A mark with the focus has the
-    /// theme's focus ring.
+    /// Makes each mark drawn in `layout`, and each box gathering the marks of a period with no room of their own, a
+    /// target the pointer and the keyboard reach, in the order of their periods, under `key`. A mark is named by its
+    /// label and the period it falls in (`labels`); a gathering box by what it shows ("+3"), its period and the marks it
+    /// holds. Returns the period of a target chosen this pass. A target with the focus has the theme's focus ring.
     pub fn targets(&self, ui: &mut Ui, key: &str, layout: &PlotLayout, labels: &[String]) -> Option<usize> {
         // Only in the real run: a widget made in a measuring run would be made twice in one pass.
         if !pass::real(ui.ctx()) {
@@ -183,20 +211,41 @@ impl<'a> ChartParts<'a> {
         let tokens = Env::of(ui).tokens.clone();
         let [r, g, b, a] = tokens.color.line.focus.0;
         let ring = Stroke::new(tokens.stroke.thick, Color32::from_rgba_unmultiplied(r, g, b, a));
-        let mut chosen = None;
+        let period_of = |i: usize| labels.get(i).map(String::as_str).unwrap_or_default();
+        // (period, order within it, rect, name, id salt)
+        let mut targets: Vec<(usize, usize, Rect, String, usize)> = Vec::new();
         for (k, (event, rect)) in self.events.iter().zip(&layout.marks).enumerate() {
-            if !rect.is_positive() {
+            if rect.is_positive() {
+                let name = trf("{event}, {period}", &[("event", event.label), ("period", period_of(event.period))]);
+                targets.push((event.period, k, *rect, name, k));
+            }
+        }
+        for (m, more) in layout.more.iter().enumerate() {
+            if !more.rect.is_positive() {
                 continue;
             }
-            let period = labels.get(event.period).map(String::as_str).unwrap_or_default();
-            let name = trf("{event}, {period}", &[("event", event.label), ("period", period)]);
-            let response = ui.interact(*rect, ui.scope_id().with((key, '#', k)), Sense::click());
+            let held: Vec<&str> = more.hidden.iter().filter_map(|k| self.events.get(*k)).map(|e| e.label).collect();
+            let count = u64::try_from(held.len()).unwrap_or(u64::MAX);
+            let name = trf(
+                "{count}, {period}: {marks}",
+                &[
+                    ("count", &trn(count, "+{n} more", "+{n} more")),
+                    ("period", period_of(more.period)),
+                    ("marks", &held.join(", ")),
+                ],
+            );
+            targets.push((more.period, usize::MAX, more.rect, name, self.events.len() + m));
+        }
+        targets.sort_by_key(|t| (t.0, t.1));
+        let mut chosen = None;
+        for (period, _, rect, name, salt) in targets {
+            let response = ui.interact(rect, ui.scope_id().with((key, '#', salt)), Sense::click());
             response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
             if response.has_focus() {
                 ui.painter().rect_stroke(rect.expand(ring.width), CornerRadius::ZERO, ring, StrokeKind::Outside);
             }
             if response.clicked() {
-                chosen = Some(event.period);
+                chosen = Some(period);
             }
         }
         chosen

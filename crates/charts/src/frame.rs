@@ -31,25 +31,38 @@ pub struct PlotLayout {
     /// Where each of the chart's marks at a period ([`crate::EventMark`]) is drawn, in the order given: the place a
     /// pointer or the app's focus picks it. Empty when there are none.
     pub marks: Vec<Rect>,
+    /// The boxes that gather a period's marks with no room of their own above the plot. Empty when every mark has its
+    /// own box.
+    pub more: Vec<crate::marks::MoreMarks>,
 }
 
 impl PlotLayout {
     /// The positions the periods are spaced by, from the plot's left to its right: `None` when they are spaced evenly.
-    /// Bars keep half the closest gap between two periods beyond the first and the last, so their columns stay inside
-    /// the plot.
+    /// Bars keep, beyond the first and the last period, half the gap to that period's own neighbour, so the end columns
+    /// are as wide as their neighbours let them be and stay inside the plot.
     fn span(&self) -> Option<(f64, f64)> {
         let p = &self.places;
         if p.len() != self.periods || p.len() < 2 || !p.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let gaps = p.windows(2).map(|w| w.get(1).copied().unwrap_or(0.0) - w.first().copied().unwrap_or(0.0));
-        let closest = gaps.fold(f64::INFINITY, f64::min);
+        let gaps: Vec<f64> =
+            p.windows(2).map(|w| w.get(1).copied().unwrap_or(0.0) - w.first().copied().unwrap_or(0.0)).collect();
+        let closest = gaps.iter().copied().fold(f64::INFINITY, f64::min);
         if !(closest > 0.0 && closest.is_finite()) {
             return None;
         }
         let (first, last) = (p.first().copied()?, p.last().copied()?);
-        let pad = if self.slots { closest / 2.0 } else { 0.0 };
-        Some((first - pad, last + pad))
+        let (before, after) = if self.slots {
+            (gaps.first().copied().unwrap_or(0.0) / 2.0, gaps.last().copied().unwrap_or(0.0) / 2.0)
+        } else {
+            (0.0, 0.0)
+        };
+        Some((first - before, last + after))
+    }
+
+    /// Whether the periods are placed by [`PlotLayout::places`] rather than evenly.
+    pub fn spaced(&self) -> bool {
+        self.span().is_some()
     }
 
     /// The x of period `index`: the centre of its slot for bars; for points, the plot's left for the first and its
