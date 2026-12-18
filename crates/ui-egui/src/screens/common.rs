@@ -257,46 +257,81 @@ impl PendingRemoval {
 /// What one item recorded: an amount at each month it has one.
 pub type Amounts = Vec<(Month, f64)>;
 
-/// A named group of items' recorded amounts, which a chart shows as one series.
-pub type Group = (String, Vec<Amounts>);
+/// One item's name and what it recorded.
+pub type Named = (String, Amounts);
 
-/// Recorded amounts as series over the months they were recorded in, for a chart of balances or values over time.
+/// A named group of items' recorded amounts, which a chart shows as one series.
+pub type Group = (String, Vec<Named>);
+
+/// Recorded amounts as series over the months they were recorded in, for a chart of balances or values over time (#538):
+/// the months are spaced by date ([`Recorded::places`]), and an item first recorded after the first month is said to
+/// start there ([`Recorded::starts`]) rather than drawn as growth. No amount is made up for a month before an item's
+/// first record.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Recorded {
     /// The months anything was recorded in, oldest first.
     pub months: Vec<Month>,
     /// Each series: its name, and its value at each month, `NaN` before any of its items has one.
     pub series: Vec<(String, Vec<f64>)>,
+    /// Each item first recorded after the first month: its name and the month it starts at, as an index into
+    /// [`Recorded::months`]. A series rises there because the item is first counted, not because anything grew.
+    pub starts: Vec<(String, usize)>,
 }
 
 impl Recorded {
-    /// The series of `groups`, each a name and the observations of each of its items. At each month an item counts at
-    /// its latest amount recorded on or before it, and a group is the sum of its items that have one.
+    /// The series of `groups`, each a name and the named observations of each of its items. At each month an item
+    /// counts at its latest amount recorded on or before it, and a group is the sum of its items that have one.
     pub fn of(groups: Vec<Group>) -> Recorded {
-        let mut months: Vec<Month> =
-            groups.iter().flat_map(|(_, items)| items.iter().flatten().map(|(m, _)| *m)).collect();
+        let mut months: Vec<Month> = groups
+            .iter()
+            .flat_map(|(_, items)| items.iter().flat_map(|(_, amounts)| amounts.iter().map(|(m, _)| *m)))
+            .collect();
         months.sort();
         months.dedup();
+        let mut starts = Vec::new();
+        for (_, items) in &groups {
+            for (name, amounts) in items {
+                let first = amounts.iter().map(|(m, _)| *m).min();
+                if let Some(at) = first.and_then(|first| months.iter().position(|m| *m == first)).filter(|at| *at > 0) {
+                    starts.push((name.clone(), at));
+                }
+            }
+        }
+        starts.sort_by_key(|(_, at)| *at);
         let series = groups
             .into_iter()
             .map(|(name, items)| {
                 let values = months
                     .iter()
                     .map(|month| {
-                        let found: Vec<f64> = items.iter().filter_map(|item| at_or_before(item, *month)).collect();
+                        let found: Vec<f64> =
+                            items.iter().filter_map(|(_, amounts)| at_or_before(amounts, *month)).collect();
                         if found.is_empty() { f64::NAN } else { found.iter().sum() }
                     })
                     .collect();
                 (name, values)
             })
             .collect();
-        Recorded { months, series }
+        Recorded { months, series, starts }
     }
 
     /// The months as labels.
     pub fn labels(&self) -> Vec<String> {
         self.months.iter().map(|m| month_text(*m)).collect()
     }
+
+    /// Where each month falls on the chart's axis, so the months are spaced by date ([`month_places`]).
+    pub fn places(&self) -> Vec<f64> {
+        month_places(&self.months)
+    }
+}
+
+/// Where each of `months` falls on a chart's axis of time: the months since the first, so two months two years apart
+/// lie twelve times as far apart as two a month apart. The one place every chart of dated months takes it from.
+pub fn month_places(months: &[Month]) -> Vec<f64> {
+    let count = |m: &Month| i64::from(m.year) * 12 + i64::from(m.month);
+    let Some(first) = months.first().map(count) else { return Vec::new() };
+    months.iter().map(|m| (count(m) - first) as f64).collect()
 }
 
 /// The amount recorded latest on or before `month`.

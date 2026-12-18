@@ -11,6 +11,7 @@ use super::accounts::{
 };
 use super::balance_task::BalanceIntent;
 use super::balance_task_view::{self as balance, BalanceDrawn, BalanceView};
+use super::chart_parts::EventMark;
 use super::contributions_task::ContributionsIntent;
 use super::contributions_task_view::{self, ContributionsView};
 use super::data::{Allocation, Role};
@@ -651,8 +652,9 @@ impl AccountsScreen {
 
     /// The hub's output (docs/ui-style-guide.md §2): the recorded balances, in a panel that holds, over the picture, the
     /// total they add up to, the output's headline, and "Group balances", a way of viewing them; under it, the chart's
-    /// slider and table, and "About this chart", closed at first, with the line on reading it and the accounts it leaves
-    /// out for having no balance recorded (rule 15). The grouping is the view's own: it changes nothing in the household.
+    /// slider and table, and "About this chart", closed at first, with the line on reading it, each account first recorded
+    /// after the chart's first month (marked where it starts, #538) and the accounts it leaves out for having no balance
+    /// recorded (rule 15). The grouping is the view's own: it changes nothing in the household.
     fn chart(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         let recorded = model.recorded();
@@ -662,15 +664,26 @@ impl AccountsScreen {
             Grouping::Owner => tr("Recorded balances by owner, in the money of each month"),
         };
         let currency = model.currency().to_owned();
+        // Spaced by date, as points joined by lines (#538): a line a group keeps each group's own amounts readable, and
+        // a gap of two years reads as one. An account first recorded after the first month starts at a mark of its own.
+        let places = recorded.places();
+        let started: Vec<String> =
+            recorded.starts.iter().map(|(name, _)| trf("{account} first recorded", &[("account", name)])).collect();
+        let marks: Vec<EventMark<'_>> = recorded
+            .starts
+            .iter()
+            .zip(&started)
+            .map(|((_, period), label)| EventMark { period: *period, label })
+            .collect();
         let chart = SeriesChart {
             heading,
             labels: &labels,
             series: &recorded.series,
-            kind: ChartKind::Stacked,
+            kind: ChartKind::Lines,
             currency: &currency,
             shares: false,
             point: tr("Month shown"),
-            parts: ChartParts::default(),
+            parts: ChartParts { events: &marks, places: &places, ..ChartParts::default() },
         };
         let total = money(&currency, model.total(), Style::NoMinor);
         // The total is what the chart adds up to: in its panel, once there is something to add up (#392, rule 15).
@@ -683,6 +696,18 @@ impl AccountsScreen {
                 trf(
                     "{name} has no balance recorded, so it is not on the chart.",
                     &[("name", &model.account_name(&a.id))],
+                )
+            })
+            .collect();
+        // What each start mark means, in "About this chart": nothing is made up for the months before it.
+        let starts: Vec<String> = recorded
+            .starts
+            .iter()
+            .map(|(name, period)| {
+                let month = labels.get(*period).cloned().unwrap_or_default();
+                trf(
+                    "{account} was first recorded in {month}: its group counts it from there, so the rise is not growth.",
+                    &[("account", name), ("month", &month)],
                 )
             })
             .collect();
@@ -700,7 +725,7 @@ impl AccountsScreen {
             }
         };
         series_chart_headed(ui, "accounts", &chart, &mut self.buffers, notes, head, |ui, _| {
-            for line in &unrecorded {
+            for line in starts.iter().chain(&unrecorded) {
                 Text::new(line.clone()).shade(Shade::Muted).show(ui);
             }
         });
