@@ -197,16 +197,20 @@ fn net_worth_at_retirement_is_of_the_period_each_person_retires_in() -> Got<()> 
         assert_eq!(at.label, output.periods[j].label);
     }
     let (window, _shell) = window_over(shell, View::NetWorth);
-    // Each figure is said in full, as its label's name, while its label on screen is short.
+    // Each figure is said in full, as its label's name, which starts with the shorter label on screen.
     let names = names_of(&window, AccessRole::Label);
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let mut figures = vec!["Now".to_owned()];
     for at in &model.retirements {
-        let start = format!("At {}'s retirement, aged", at.person);
-        let line = names.iter().find(|t| t.starts_with(&start)).ok_or(format!("{start}: {names:?}"))?;
-        assert!(line.contains(&format!("in tax year {}:", at.label)), "{line}");
         let shown = format!("At {}'s retirement (", at.person);
         let label = texts.iter().find(|t| t.starts_with(&shown)).ok_or(format!("{shown}: {texts:?}"))?;
-        assert!(label.contains(&at.label) && line.len() > label.len(), "{label} is shorter than {line}");
+        assert!(label.contains(&at.label), "{label}: in {}", at.label);
+        figures.push(label.clone());
+    }
+    figures.push(texts.iter().find(|t| t.starts_with("At the plan's end (")).cloned().ok_or("the end's label")?);
+    for label in &figures {
+        let line = names.iter().find(|n| n.starts_with(&format!("{label}: "))).ok_or(format!("{label}: {names:?}"))?;
+        assert!(line.contains("net worth") || line.contains("nothing"), "{line} says the figure");
     }
     Ok(())
 }
@@ -275,13 +279,20 @@ fn a_layer_hidden_and_the_next_ten_years_shown_change_what_the_chart_says() -> G
 
 /// The England sample with its household's month moved to `as_of`, so its plan starts there, and a shell over it.
 fn uk_from(as_of: Month) -> Got<(tempfile::TempDir, ShellModel)> {
+    uk_with(|household| {
+        if let Some(slot) = household.get_mut("as_of") {
+            *slot = json!(as_of);
+        }
+    })
+}
+
+/// The England sample as `edit` changes it, and a shell over it.
+fn uk_with(edit: impl FnOnce(&mut serde_json::Value)) -> Got<(tempfile::TempDir, ShellModel)> {
     set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
     let found = sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the sample is built in")?;
     let mut household = serde_json::to_value(found.household()?)?;
-    if let Some(slot) = household.get_mut("as_of") {
-        *slot = json!(as_of);
-    }
+    edit(&mut household);
     Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
     let root = dir.path().to_path_buf();
     let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
@@ -508,5 +519,70 @@ fn an_event_opened_from_net_worth_keeps_what_was_typed_in_an_open_task() -> Got<
     let why = "still open with what was typed";
     assert!(window.texts().iter().any(|t| t.text.contains(why)), "the task says why");
     assert_eq!(focused_name(&window), "Events: add a period of extra income", "the kept task's heading has the focus");
+    Ok(())
+}
+
+#[test]
+fn a_balance_recorded_after_the_household_s_month_is_not_in_the_history() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let household = read_household(&shell).map_err(|e| e.to_string())?.household;
+    let account = household.accounts.first().map(|a| a.id.clone()).ok_or("an account")?;
+    let later = months_before(household.as_of, -1);
+    record_elsewhere(&mut shell, &account, later, 1.0)?;
+    let (model, _output) = model_of(&mut shell)?;
+    let history = &model.labels[..model.recorded];
+    assert!(!history.contains(&month_text(later)), "{} is after today: {history:?}", month_text(later));
+    assert!(history.contains(&month_text(household.as_of)), "today's month is: {history:?}");
+    Ok(())
+}
+
+#[test]
+fn a_person_whose_life_expectancy_ends_as_a_period_starts_has_an_age_in_that_period() -> Got<()> {
+    // Ellis born in April, as the plan's tax years start: the life expectancy ends in a period's first month.
+    let (_dir, mut shell) = uk_with(|household| {
+        if let Some(birth) = household.pointer_mut("/people/0/birth/month") {
+            *birth = json!(4);
+        }
+    })?;
+    let (model, output) = model_of(&mut shell)?;
+    let household = read_household(&shell).map_err(|e| e.to_string())?.household;
+    let ellis = household.people.first().ok_or("a person")?;
+    let (_, death) = deaths(&shell, &output.scenario.id)?.into_iter().next().ok_or("a life expectancy")?;
+    assert_eq!(ellis.birth.month, 4);
+    let k =
+        output.periods.iter().position(|p| month_of(&p.start) == death).ok_or(format!("a period starts {death:?}"))?;
+    assert!(k + 1 < output.periods.len(), "the plan goes on after it");
+    let (_, ages) = model.ages.first().ok_or("an age row")?;
+    assert!(!ages[model.recorded + k].is_empty(), "an age in the period it ends in: {ages:?}");
+    assert!(ages[model.recorded + k + 1].is_empty(), "none after: {ages:?}");
+    Ok(())
+}
+
+#[test]
+fn a_result_whose_household_can_t_be_read_says_so_rather_than_projecting_for_ever() -> Got<()> {
+    let (dir, mut shell) = uk_shell()?;
+    model_of(&mut shell)?;
+    // The household's file spoilt after the run: the result stands, the household is not read.
+    let mut spoilt = 0;
+    let mut folders = vec![dir.path().to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder)?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.to_string_lossy().contains(UK) {
+                std::fs::write(&path, "not: [a household")?;
+                spoilt += 1;
+            }
+        }
+    }
+    assert!(spoilt > 0, "the household is kept in a file");
+    let (window, _shell) = window_over(shell, View::NetWorth);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts.iter().any(|t| t == "The household could not be read, so its net worth can't be shown."),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t == "Projecting the plan."), "{texts:?}");
     Ok(())
 }
