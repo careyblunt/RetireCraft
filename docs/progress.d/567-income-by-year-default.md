@@ -1,0 +1,1 @@
+- The Income hub opens on "Income by year", with the timeline as its second view (#567).

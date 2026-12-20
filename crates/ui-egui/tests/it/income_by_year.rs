@@ -48,7 +48,7 @@ fn agree(a: f64, b: f64, n: usize) -> bool {
 }
 
 /// Income over the UK sample, the Cash flow run landed before it is drawn and its toasts taken unshown.
-fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     model.apply(Intent::Show(View::Income));
     assert!(polled_until(&mut model, charted), "the run lands");
@@ -59,13 +59,18 @@ fn settled() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
 
 /// Chooses a view by keyboard: Tab to the choice, open it, move with `arrow` to the other view and press Enter. What
 /// was said over the next frames.
-fn choose(window: &mut Fixture, arrow: Key) -> Vec<String> {
+pub fn choose(window: &mut Fixture, arrow: Key) -> Vec<String> {
     let reached = tab_to(window, VIEW);
     assert!(focused_name(window).starts_with(VIEW), "Tab reaches the choice: {reached:?}");
     said_after(window, 4, |w| {
         w.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(arrow, Modifiers::NONE).idle(2);
         w.key(Key::Enter, Modifiers::NONE).idle(4);
     })
+}
+
+/// Shows the timeline of when each starts and stops, by keyboard: the hub opens on the income by year (#567).
+pub fn timeline(window: &mut Fixture) -> Vec<String> {
+    choose(window, Key::ArrowUp)
 }
 
 /// Shows the income by year, by keyboard.
@@ -148,7 +153,10 @@ fn the_view_is_chosen_by_keyboard_said_and_changes_nothing_in_the_household() ->
     };
     let before = stored(&shell)?;
     let generation = shell.borrow().model.generation();
-    assert!(hub_parts_of(&window, TIMELINE, &[TILE, ANNUITY_TILE]).is_ok(), "the timeline is the first view");
+    assert!(hub_parts_of(&window, CHART, &[TILE, ANNUITY_TILE]).is_ok(), "the income by year is the first view (#567)");
+    let said = timeline(&mut window);
+    assert_eq!(said.iter().filter(|s| *s == "Showing when each starts and stops").count(), 1, "said once: {said:?}");
+    assert!(hub_parts_of(&window, TIMELINE, &[TILE, ANNUITY_TILE]).is_ok(), "the timeline, then the tiles");
     let said = by_year(&mut window);
     assert_eq!(said.iter().filter(|s| *s == "Showing income by year").count(), 1, "said once: {said:?}");
     assert!(focused_name(&window).starts_with(VIEW), "the choice keeps the focus: {}", focused_name(&window));
@@ -225,16 +233,16 @@ fn tiles_in_view(window: &mut Fixture, output: &str) -> Got<()> {
 #[test]
 fn the_tiles_are_in_view_at_1920_by_1080_in_both_views() -> Got<()> {
     let (_dir, mut window, _shell) = settled()?;
-    tiles_in_view(&mut window, TIMELINE)?;
-    by_year(&mut window);
-    tiles_in_view(&mut window, CHART)
+    tiles_in_view(&mut window, CHART)?;
+    timeline(&mut window);
+    tiles_in_view(&mut window, TIMELINE)
 }
 
 #[test]
 fn while_the_run_goes_the_income_by_year_says_how_far_and_a_cancelled_one_says_so_with_run_again() -> Got<()> {
     let (_dir, model) = uk_shell()?;
+    // The hub opens on the income by year (#567), so its run starts as the window opens.
     let (mut window, shell) = window_over(model, View::Income);
-    by_year(&mut window);
     let progress = names_of(&window, AccessRole::ProgressIndicator);
     assert!(progress.iter().any(|n| n.starts_with("Income chart progress")), "its progress: {progress:?}");
     shell.borrow_mut().model.apply(Intent::CancelRun);

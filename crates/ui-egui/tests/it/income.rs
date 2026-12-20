@@ -1,10 +1,9 @@
 //! The Income screen: its view model run headless over the England UK sample (docs/07 §11.7 C11), the typed results it
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{
-    Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
-};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell};
 use crate::hub::hub_parts;
+use crate::income_by_year::{settled, timeline};
 use crate::overview::{expanded, open_fold};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
@@ -362,7 +361,9 @@ pub fn shared_names(mut names: Vec<String>) -> Vec<String> {
 
 #[test]
 fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() {
-    let (_dir, window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     assert_eq!(shell.borrow().model.household(), Some(UK));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
@@ -422,7 +423,7 @@ fn task_open(window: &Fixture) -> bool {
 
 #[test]
 fn the_tile_opens_its_task_in_the_hub_s_place_with_the_focus_on_its_heading_and_cancel_gives_it_back() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     assert!(window.by_label("Add the income").is_none(), "the hub has no inline income form");
     assert!(window.by_label(ANNUITY_TILE).is_some(), "the hub's other tile is drawn");
     open_task(&mut window);
@@ -451,7 +452,7 @@ fn the_tile_opens_its_task_in_the_hub_s_place_with_the_focus_on_its_heading_and_
 
 #[test]
 fn leaving_the_task_after_typing_asks_first_and_with_nothing_typed_does_not() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     open_task(&mut window);
     let reached = tab_to(&mut window, "Name");
     assert!(focused_name(&window).starts_with("Name"), "Tab reaches Name: {reached:?}");
@@ -484,7 +485,7 @@ fn leaving_the_task_after_typing_asks_first_and_with_nothing_typed_does_not() {
 
 #[test]
 fn an_income_added_by_keyboard_in_its_task_returns_to_the_hub_with_the_focus_on_the_tile() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     let before = screen(&mut shell.borrow_mut().model).streams().len();
     open_task(&mut window);
     tab_to(&mut window, "Name");
@@ -502,7 +503,7 @@ fn an_income_added_by_keyboard_in_its_task_returns_to_the_hub_with_the_focus_on_
 
 #[test]
 fn choosing_an_income_in_the_task_offers_its_changes_and_its_removal() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     let first = screen(&mut shell.borrow_mut().model).streams().first().map(|s| s.name.clone()).expect("an income");
     open_task(&mut window);
     let radio = window.by_label(&first);
@@ -538,7 +539,7 @@ fn other_scenario(shell: &ShellModel) -> Option<String> {
 
 #[test]
 fn a_task_closes_when_its_plan_changes_and_what_was_typed_is_saved_into_neither() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let stream = screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).ok_or("an income")?;
     choose_income(&mut window, &stream.name);
     type_name(&mut window, "Renamed pay");
@@ -560,7 +561,7 @@ fn a_task_closes_when_its_plan_changes_and_what_was_typed_is_saved_into_neither(
 
 #[test]
 fn choosing_another_income_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let names: Vec<String> = screen(&mut shell.borrow_mut().model).streams().iter().map(|s| s.name.clone()).collect();
     let (first, second) = (names.first().ok_or("an income")?.clone(), names.get(1).ok_or("a second")?.clone());
     choose_income(&mut window, &first);
@@ -585,7 +586,7 @@ fn choosing_another_income_after_typing_asks_first_and_keep_editing_puts_the_cho
 
 #[test]
 fn a_link_to_the_task_from_another_screen_keeps_one_with_something_typed() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     open_task(&mut window);
     type_name(&mut window, "Rent");
     shell.borrow_mut().model.ask_form(AddForm::Income);
@@ -605,7 +606,7 @@ fn a_link_to_the_task_from_another_screen_keeps_one_with_something_typed() -> Go
 
 #[test]
 fn escape_in_a_field_of_the_task_is_cancel_and_on_an_open_list_only_closes_the_list() -> Got<()> {
-    let (_dir, mut window, _shell) = window(View::Income)?;
+    let (_dir, mut window, _shell) = settled()?;
     open_task(&mut window);
     let reached = tab_to(&mut window, "Taxed as");
     assert!(focused_name(&window).starts_with("Taxed as"), "{reached:?}");
@@ -663,7 +664,7 @@ fn window_purchases(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, count: usi
 
 #[test]
 fn the_annuity_tile_opens_its_task_with_the_owner_and_the_pot_asked_and_cancel_gives_its_focus_back() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     assert!(window.by_label("Annuity rate").is_none(), "the hub has no inline annuity form");
     assert!(window.by_label(TILE).is_some(), "the hub's other tile is drawn");
     open_annuity_task(&mut window);
@@ -702,7 +703,7 @@ fn the_annuity_tile_opens_its_task_with_the_owner_and_the_pot_asked_and_cancel_g
 
 #[test]
 fn an_annuity_purchase_added_by_keyboard_in_its_task_returns_to_the_hub_with_the_focus_on_its_tile() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let before = screen(&mut shell.borrow_mut().model).annuities().len();
     open_annuity_task(&mut window);
     type_into_field(&mut window, "Share of the pot", "50");
@@ -836,7 +837,7 @@ fn a_purchase_changed_elsewhere_closes_its_task_and_neither_confirm_nor_remove_a
 #[test]
 fn two_purchases_from_one_pot_at_the_same_time_are_named_apart_and_the_removal_question_names_the_one_chosen() -> Got<()>
 {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let mut model = screen(&mut shell.borrow_mut().model);
     add_purchase(&mut shell.borrow_mut().model, &mut model, |_, _| {})?;
     model.take_said();
@@ -911,7 +912,7 @@ fn a_survivor_dropped_again_is_not_a_change_so_leaving_asks_nothing() -> Got<()>
 
 #[test]
 fn uses_switched_away_and_back_on_a_purchase_keeps_its_value_so_cancel_asks_nothing() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = window_purchases(&mut window, &shell, 1)?;
     let name = model.purchase_name(0);
     open_annuity_task(&mut window);
@@ -934,7 +935,7 @@ fn uses_switched_away_and_back_on_a_purchase_keeps_its_value_so_cancel_asks_noth
 
 #[test]
 fn a_new_owner_moves_a_purchase_bought_at_the_old_owner_s_retirement_and_drops_them_as_its_survivor() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = screen(&mut shell.borrow_mut().model);
     open_annuity_task(&mut window);
     let owner = field_value(&window, "Belongs to");
@@ -961,7 +962,7 @@ fn a_new_owner_moves_a_purchase_bought_at_the_old_owner_s_retirement_and_drops_t
 
 #[test]
 fn leaving_the_annuity_task_after_typing_asks_first_and_discard_changes_nothing() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     open_annuity_task(&mut window);
     type_into_field(&mut window, "Annuity rate", "6");
     tab_to(&mut window, "Cancel");
@@ -986,7 +987,7 @@ fn leaving_the_annuity_task_after_typing_asks_first_and_discard_changes_nothing(
 
 #[test]
 fn a_purchase_removed_from_its_task_closes_it_and_gives_the_focus_to_its_tile() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = window_purchases(&mut window, &shell, 1)?;
     let name = model.annuities().first().map(|a| model.annuity_name(a)).ok_or("the purchase")?;
     open_annuity_task(&mut window);
@@ -1006,7 +1007,7 @@ fn a_purchase_removed_from_its_task_closes_it_and_gives_the_focus_to_its_tile() 
 
 #[test]
 fn choosing_another_purchase_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = window_purchases(&mut window, &shell, 2)?;
     let names: Vec<String> = model.annuities().iter().map(|a| model.annuity_name(a)).collect();
     let (first, second) = (names.first().ok_or("a purchase")?, names.get(1).ok_or("a second")?);
@@ -1028,7 +1029,7 @@ fn choosing_another_purchase_after_typing_asks_first_and_keep_editing_puts_the_c
 
 #[test]
 fn the_annuity_task_closes_when_its_plan_changes_and_what_was_typed_is_not_saved() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     open_annuity_task(&mut window);
     type_into_field(&mut window, "Share of the pot", "50");
     type_into_field(&mut window, "Annuity rate", "6");
@@ -1055,7 +1056,7 @@ fn switch_what_if(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, on: bool) ->
 
 #[test]
 fn the_income_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_is_not_saved() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     for on in [true, false] {
         let stream =
             screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).ok_or("an income")?;
@@ -1079,7 +1080,7 @@ fn the_income_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_
 
 #[test]
 fn the_annuity_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_is_not_saved() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     for on in [true, false] {
         open_annuity_task(&mut window);
         type_into_field(&mut window, "Annuity rate", "6");
@@ -1096,7 +1097,7 @@ fn the_annuity_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed
 
 #[test]
 fn a_link_to_the_income_task_keeps_an_annuity_task_with_something_typed() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     open_annuity_task(&mut window);
     type_into_field(&mut window, "Annuity rate", "6");
     let typed = field_value(&window, "Annuity rate");
@@ -1110,7 +1111,7 @@ fn a_link_to_the_income_task_keeps_an_annuity_task_with_something_typed() -> Got
 
 #[test]
 fn choosing_whose_pot_it_is_offers_their_pensions() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = screen(&mut shell.borrow_mut().model);
     open_annuity_task(&mut window);
     let was = field_value(&window, "Bought from");
@@ -1143,7 +1144,9 @@ fn the_annuity_tile_needs_attention_once_the_projection_makes_no_purchase() -> G
 
 #[test]
 fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     let before = shown_text(&window);
     assert!(!before.iter().any(|t| t.contains("event_before_plan_start")), "no such warning to begin with");
     // An event dated before the plan starts: working out the dates warns of it.
@@ -1167,7 +1170,9 @@ const ABOUT: &str = "About this chart";
 
 #[test]
 fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is_open() -> Got<()> {
-    let (_dir, mut window, _shell) = window(View::Income)?;
+    let (_dir, mut window, _shell) = settled()?;
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     // The England sample's investment account has no yields entered, which working out the dates warns of.
     let code = "uk.gia_yield_not_entered";
     let texts = shown_text(&window);
@@ -1648,7 +1653,7 @@ fn a_start_anchored_to_a_milestone_or_an_event_is_placed_and_named() {
 
 #[test]
 fn a_start_is_set_by_keyboard_to_months_before_a_death() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     let stream = screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).expect("an income");
     // Moved from the hub's income details to the task screen (#455).
     choose_income(&mut window, &stream.name);
@@ -1739,7 +1744,9 @@ fn only_events_on_in_the_scenario_are_offered_and_each_gives_a_projection_with_e
 fn an_income_with_no_date_within_the_plan_is_counted_outside_the_closed_fold() -> Got<()> {
     let (_dir, shell, _income) = with_a_switched_off_event(true)?;
     let mut screen = IncomeScreen::default();
-    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     assert_eq!(expanded(&window, ABOUT), Some(false), "the fold is closed");
     let texts = shown_text(&window);
     let count = texts.iter().find(|t| t.contains(ABOUT) && t.starts_with(|c: char| c.is_ascii_digit()));
@@ -1755,6 +1762,8 @@ fn a_date_set_to_an_event_the_scenario_switches_off_is_named_and_said_but_not_of
     let name = name.ok_or("the income")?;
     let mut screen = IncomeScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     // What the projection says of it is shown with the timeline, on the hub, in the chart's notes (the lead, 2026-12-15).
     open_fold(&mut window, ABOUT);
     let texts = shown_text(&window);
@@ -1902,7 +1911,9 @@ fn a_closed_fold_opens_when_a_field_in_it_newly_has_a_problem() {
 
 #[test]
 fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
-    let (_dir, window, _shell) = window(View::Income)?;
+    let (_dir, mut window, _shell) = settled()?;
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     let (timeline, tiles) = hub_parts(&window)?;
     let titles: Vec<&str> = tiles.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(titles.len(), 2, "two tiles: {titles:?}");
@@ -1948,7 +1959,7 @@ fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
 
 #[test]
 fn each_tile_opens_its_own_task_in_the_hub_s_place() -> Got<()> {
-    let (_dir, mut window, _shell) = window(View::Income)?;
+    let (_dir, mut window, _shell) = settled()?;
     for (tile, heading) in [(TILE, HEADING), (ANNUITY_TILE, ANNUITY_HEADING)] {
         let reached = tab_to(&mut window, tile);
         assert!(focused_name(&window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
@@ -1965,7 +1976,9 @@ fn each_tile_opens_its_own_task_in_the_hub_s_place() -> Got<()> {
 
 #[test]
 fn the_keyboard_goes_from_the_timeline_to_each_tile_in_reading_order() -> Got<()> {
-    let (_dir, mut window, _shell) = window(View::Income)?;
+    let (_dir, mut window, _shell) = settled()?;
+    // The hub opens on the income by year (#567): these lines are the timeline's.
+    timeline(&mut window);
     let (timeline, tiles) = hub_parts(&window)?;
     // Where each Tab lands on the screen, from the top bar round to the first tile's second visit.
     let mut landed: Vec<(String, Rect)> = Vec::new();
@@ -1978,6 +1991,11 @@ fn the_keyboard_goes_from_the_timeline_to_each_tile_in_reading_order() -> Got<()
             break;
         }
         landed.push((name.to_owned(), rect));
+    }
+    // The view choice keeps the focus once the timeline is chosen, so the walk began after it: it is read from the
+    // choice, the timeline panel's first control, round the window.
+    if let Some(at) = landed.iter().position(|(name, _)| name.starts_with("View")) {
+        landed.rotate_left(at);
     }
     let on_timeline: Vec<usize> =
         landed.iter().enumerate().filter(|(_, (_, rect))| timeline.contains_rect(*rect)).map(|(at, _)| at).collect();
@@ -2020,7 +2038,7 @@ fn keep_from_the_question(window: &mut Fixture, remove: &str) {
 
 #[test]
 fn keeping_an_income_from_its_task_s_removal_question_gives_the_focus_back_to_remove() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, mut window, shell) = settled().expect("the window opens");
     let first = screen(&mut shell.borrow_mut().model).streams().first().map(|s| s.name.clone()).expect("an income");
     choose_income(&mut window, &first);
     keep_from_the_question(&mut window, "Remove the income…");
@@ -2035,7 +2053,7 @@ fn keeping_an_income_from_its_task_s_removal_question_gives_the_focus_back_to_re
 
 #[test]
 fn keeping_a_purchase_from_its_task_s_removal_question_gives_the_focus_back_to_remove() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Income)?;
+    let (_dir, mut window, shell) = settled()?;
     let model = window_purchases(&mut window, &shell, 1)?;
     let name = model.annuities().first().map(|a| model.annuity_name(a)).ok_or("the purchase")?;
     open_annuity_task(&mut window);
