@@ -86,9 +86,10 @@ pub struct IncomeScreen {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Output {
     /// The timeline of when each starts and stops.
-    #[default]
     Timeline,
-    /// The income by source in each tax year, with spending and tax as a line over it.
+    /// The income by source in each tax year, with spending and tax as a line over it: shown first, as the most useful
+    /// view (the lead, 2026-12-18, #567). Until the plan's run lands, its panel says the run's progress or why it failed.
+    #[default]
     ByYear,
 }
 
