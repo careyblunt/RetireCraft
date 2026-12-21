@@ -1,11 +1,13 @@
 //! The warnings' English texts and the one shape of a warning (docs/07 §7.6, §9.2, #110).
 //!
-//! Every UK warning code has a text, and every argument a text uses is in that code's data. The packs name their
-//! warning codes as literals where they raise them; they have no list of them. So the codes and their data are read
-//! from the sources of the core and the packs: a code is a string literal passed to a call or given as a `code:`,
-//! whose statement goes on to give its data as `json!(...)` (whose keys are the data's names) or `Value::Null` (no
-//! data), or that `issue_warning` wraps (an Issue's code, path and message). A new warning raised this way is found
-//! without a list to keep. The texts' own files are left out of the scan.
+//! Every UK and US warning code has a text, and every argument a text uses is in that code's data. The packs name
+//! their warning codes where they raise them, as literals or as `&str` constants of their own; they have no list of
+//! them. So the codes and their data are read from the sources of the core and the packs: a code is a string literal
+//! passed to a call or given as a `code:`, or a constant whose value is one given as a `code:` or passed to a call
+//! whose name says it makes a warning (`warning`, `account_warning`, `about`), whose statement goes on to give its data
+//! as `json!(...)` (whose keys are the data's names) or `Value::Null` (no data), or that `issue_warning` wraps (an
+//! Issue's code, path and message). A new warning raised this way is found without a list to keep. The texts' own
+//! files are left out of the scan.
 
 use retirecraft_core::{CORE_WARNING_TEXTS, TextArg, WarningText};
 use retirecraft_ops::project::Output;
@@ -22,6 +24,9 @@ struct Site {
     file: String,
     /// The names of its data.
     keys: BTreeSet<String>,
+    /// The fields of its data whose value is a string literal, with that value: a text whose `when` asks for
+    /// another value is not for this warning.
+    values: BTreeMap<String, String>,
     /// Whether it names the account it concerns.
     account: bool,
 }
@@ -121,10 +126,11 @@ fn is_code(text: &str) -> bool {
         && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
 }
 
-/// The names of the object `json!(` opens at `i`; none for anything else.
-fn json_keys(src: &[char], mut i: usize) -> BTreeSet<String> {
+/// The names of the object `json!(` opens at `i`, each with its value where that is a string literal; none for
+/// anything else.
+fn json_keys(src: &[char], mut i: usize) -> BTreeMap<String, Option<String>> {
     let at = |i: usize| src.get(i).copied().unwrap_or('\0');
-    let mut keys = BTreeSet::new();
+    let mut keys = BTreeMap::new();
     while at(i).is_whitespace() {
         i += 1;
     }
@@ -149,7 +155,22 @@ fn json_keys(src: &[char], mut i: usize) -> BTreeSet<String> {
                     j += 1;
                 }
                 if depth == 1 && at(j) == ':' {
-                    keys.insert(name);
+                    j += 1;
+                    while at(j).is_whitespace() {
+                        j += 1;
+                    }
+                    let mut value = None;
+                    if at(j) == '"' {
+                        let (text, close) = read_string(src, j);
+                        let mut k = close + 1;
+                        while at(k).is_whitespace() {
+                            k += 1;
+                        }
+                        if matches!(at(k), ',' | '}') {
+                            value = Some(text);
+                        }
+                    }
+                    keys.insert(name, value);
                 }
             }
             _ => {}
@@ -165,41 +186,136 @@ fn find(src: &[char], from: usize, to: usize, needle: &str) -> Option<usize> {
     (from..to).find(|&i| src.get(i..).is_some_and(|rest| rest.starts_with(&needle)))
 }
 
+/// The crate's `&str` constants whose value could be a code, by name: `const NAME: &str = "value";` on a line of
+/// its own.
+fn constants(files: &[PathBuf]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for file in files {
+        let source = std::fs::read_to_string(file).unwrap_or_default();
+        for line in source.lines() {
+            let line = line.trim_start();
+            let line = line.strip_prefix("pub(crate) ").or_else(|| line.strip_prefix("pub ")).unwrap_or(line);
+            let Some(rest) = line.strip_prefix("const ") else { continue };
+            let Some((name, value)) = rest.split_once(": &str = \"") else { continue };
+            let Some(value) = value.strip_suffix("\";") else { continue };
+            if is_code(value) {
+                out.insert(name.trim().to_owned(), value.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// The identifiers of `src` that name one of `constants`, outside comments, strings and char literals: each one's
+/// value, and where it starts and ends.
+fn constant_uses(src: &[char], constants: &BTreeMap<String, String>) -> Vec<(String, usize, usize)> {
+    let at = |i: usize| src.get(i).copied().unwrap_or('\0');
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        match at(i) {
+            '/' if at(i + 1) == '/' => {
+                while i < src.len() && at(i) != '\n' {
+                    i += 1;
+                }
+            }
+            '\'' if at(i + 1) == '\\' => {
+                i += 2;
+                while i < src.len() && at(i) != '\'' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\'' if at(i + 2) == '\'' => i += 3,
+            '"' => i = read_string(src, i).1 + 1,
+            c if ident(c) => {
+                let start = i;
+                while ident(at(i)) {
+                    i += 1;
+                }
+                // Not one whose value a method is called on, as `CODE.to_owned()`: a warning's code is the `&str`.
+                let mut next = i;
+                while at(next).is_whitespace() {
+                    next += 1;
+                }
+                if let Some(value) = constants.get(&text(src, start, i)).filter(|_| matches!(at(next), ',' | ')' | '}'))
+                {
+                    out.push((value.clone(), start, i - 1));
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    out
+}
+
+/// The name of the call whose argument list `src` ends inside: the identifier before its unclosed `(`.
+fn enclosing_call(src: &[char]) -> String {
+    let mut depth = 0usize;
+    let mut i = src.len();
+    while i > 0 {
+        i -= 1;
+        match src.get(i) {
+            Some(')') => depth += 1,
+            Some('(') if depth == 0 => {
+                let end = i;
+                while i > 0 && src.get(i - 1).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                    i -= 1;
+                }
+                return text(src, i, end);
+            }
+            Some('(') => depth -= 1,
+            _ => {}
+        }
+    }
+    String::new()
+}
+
 /// Where the warnings of the crate in `crates/<name>` are raised, test code left out.
 fn sites(name: &str) -> Vec<Site> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name).join("src");
     let mut files = Vec::new();
     rust_files(&dir, &mut files);
+    let constants = constants(&files);
     let mut out = Vec::new();
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap_or_default();
         let src: Vec<char> = source.split("#[cfg(test)]").next().unwrap_or_default().chars().collect();
-        for (code, start, end) in literals(&src) {
-            if !is_code(&code) {
-                continue;
-            }
+        let codes = literals(&src).into_iter().filter(|(code, _, _)| is_code(code));
+        let uses = constant_uses(&src, &constants).into_iter().map(|(code, start, end)| (code, start, end, true));
+        for (code, start, end, constant) in codes.map(|(code, start, end)| (code, start, end, false)).chain(uses) {
             let before = text(&src, 0, start);
             let before = before.trim_end();
             if !(before.ends_with('(') || before.ends_with(',') || before.ends_with("code:")) {
                 continue;
             }
+            // A constant is also an account kind's id, a milestone's or a character's: it is a code only where a
+            // warning is made with it.
+            if constant && !before.ends_with("code:") {
+                let call = enclosing_call(&before.chars().collect::<Vec<_>>());
+                if !(call.contains("warning") || call == "about") {
+                    continue;
+                }
+            }
             let statement_end = (end..src.len()).find(|&i| src.get(i) == Some(&';')).unwrap_or(src.len());
             let statement_start = (0..start).rev().find(|&i| src.get(i) == Some(&';')).unwrap_or(0);
-            let keys = if before.ends_with("issue_warning(") {
-                ["code", "path", "message"].map(str::to_owned).into()
+            let data = if before.ends_with("issue_warning(") {
+                ["code", "path", "message"].map(|name| (name.to_owned(), None)).into()
             } else {
                 let data = find(&src, end, statement_end, "json!(");
                 let null = find(&src, end, statement_end, "Value::Null");
                 match (data, null) {
                     (Some(d), n) if n.is_none_or(|n| d < n) => json_keys(&src, d + "json!(".len()),
-                    (_, Some(_)) => BTreeSet::new(),
+                    (_, Some(_)) => BTreeMap::new(),
                     _ => continue,
                 }
             };
             out.push(Site {
                 code,
                 file: file.display().to_string(),
-                keys,
+                keys: data.keys().cloned().collect(),
+                values: data.into_iter().filter_map(|(name, value)| Some((name, value?))).collect(),
                 account: text(&src, statement_start, statement_end).contains("account: Some("),
             });
         }
@@ -210,6 +326,12 @@ fn sites(name: &str) -> Vec<Site> {
 /// The `{name}`s of an English sentence.
 fn placeholders(english: &str) -> BTreeSet<String> {
     english.split('{').skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_owned())).collect()
+}
+
+/// Whether `text` could be for the warning raised at `site`: each field its `when` names is in the data, and has the
+/// value asked for wherever the source gives the value as a literal.
+fn could_fit(text: &WarningText, site: &Site) -> bool {
+    text.when.iter().all(|(field, value)| site.values.get(*field).is_none_or(|literal| literal == value))
 }
 
 /// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one, and
@@ -231,6 +353,25 @@ fn every_uk_warning_code_has_a_text() {
     let uk = packs::pack("uk").map(|p| p.warning_texts()).unwrap_or_default();
     let missing: Vec<&String> = codes.iter().filter(|code| !uk.iter().any(|t| t.code == *code)).collect();
     assert!(missing.is_empty(), "UK warning codes with no text: {missing:?}");
+}
+
+/// How many US warning codes the scan found when it was last checked (#334), on the same terms as
+/// [`UK_CODES_FOUND`].
+const US_CODES_FOUND: usize = 48;
+
+#[test]
+fn every_us_warning_code_has_a_text_for_each_of_its_warnings() {
+    let sites: Vec<Site> = sites("juris-us").into_iter().filter(|site| site.code.starts_with("us.")).collect();
+    let codes: BTreeSet<&str> = sites.iter().map(|site| site.code.as_str()).collect();
+    assert!(codes.len() >= US_CODES_FOUND, "the scan finds every US warning it found before: {codes:?}");
+    let us = packs::pack("us").map(|p| p.warning_texts()).unwrap_or_default();
+    // A code whose warnings differ in a literal value of their data needs a text for each.
+    let missing: BTreeSet<String> = sites
+        .iter()
+        .filter(|site| !us.iter().any(|t| t.code == site.code && could_fit(t, site)))
+        .map(|site| format!("{} at {} {:?}", site.code, site.file, site.values))
+        .collect();
+    assert!(missing.is_empty(), "US warnings with no text: {missing:#?}");
 }
 
 #[test]
@@ -261,10 +402,13 @@ fn every_argument_a_text_uses_is_in_its_codes_data() {
             if !literals_seen.contains(entry.code) {
                 wrong.push(format!("{}: {name} has a text for it but does not have this code", entry.code));
             }
+            // The US pack raises some codes through a value (a state's notes on its return), which the scan can't
+            // place; that the code is still in its sources is checked above.
             if entry.code.starts_with("uk.") && !by_code.contains_key(entry.code) {
                 wrong.push(format!("{}: no UK warning has this code", entry.code));
             }
-            for site in by_code.get(entry.code).map(Vec::as_slice).unwrap_or_default() {
+            let sites = by_code.get(entry.code).map(Vec::as_slice).unwrap_or_default();
+            for site in sites.iter().filter(|site| could_fit(entry, site)) {
                 for (name, arg) in entry.args {
                     let present = if *arg == TextArg::Account { site.account } else { site.keys.contains(*name) };
                     if !present {
