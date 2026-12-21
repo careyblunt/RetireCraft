@@ -122,6 +122,39 @@ fn the_seniors_deduction_is_added_back_in_adjusted_taxable_income() {
     assert!(close(carried(&rules, &state, "ann"), 8_150.0), "{}", carried(&rules, &state, "ann"));
 }
 
+/// The NIIT line's amount, or zero when the return has none.
+fn niit(rules: &UsRules, state: &PackState, year: i32, who: &[&str], parts: &IncomeBreakdown) -> f64 {
+    let result = rules.tax(&ctx(year, &alive(who), state), parts);
+    result.lines.iter().filter(|l| l.label_key == "Net investment income tax").map(|l| l.amount).sum()
+}
+
+#[test]
+fn a_net_capital_loss_reduces_net_investment_income_by_the_3000_allowed_and_the_carry_counts_next_year() {
+    // 26 CFR 1.1411-4(d)(3)(ii), Example 1 (#578; us.md §3.7 [S143]): single, wages $300,000,
+    // interest $5,000. Year 1, a net capital loss of $30,000: NII may be reduced by the $3,000 that
+    // §1211(b) allows, so NII = 5,000 − 3,000 = 2,000 and NIIT = 3.8% × 2,000 = $76.
+    let rules = rules_for(&[person("ann", (1980, 6, 15))], single());
+    let mut state = rules.initial_state();
+    let year_one = income(&[
+        ("ann", Character::Earnings, 300_000.0),
+        ("ann", Character::Interest, 5_000.0),
+        ("ann", Character::RealisedGain, -30_000.0),
+    ]);
+    let first = niit(&rules, &state, 2026, &["ann"], &year_one);
+    assert!(close(first, 76.0), "{first}");
+    end_year(&rules, &mut state, 2026, &["ann"], &year_one);
+    assert!(close(carried(&rules, &state, "ann"), 27_000.0), "{}", carried(&rules, &state, "ann"));
+
+    // Year 2, a $30,000 gain less the $27,000 carried: NII = 5,000 + 3,000 = 8,000; NIIT = $304.
+    let year_two = income(&[
+        ("ann", Character::Earnings, 300_000.0),
+        ("ann", Character::Interest, 5_000.0),
+        ("ann", Character::RealisedGain, 30_000.0),
+    ]);
+    let second = niit(&rules, &state, 2027, &["ann"], &year_two);
+    assert!(close(second, 304.0), "{second}");
+}
+
 #[test]
 fn a_joint_carry_forward_is_halved_at_a_death_and_says_so() {
     let rules = rules_for(&[person("ann", (1975, 2, 1)), person("ben", (1978, 9, 9))], joint());

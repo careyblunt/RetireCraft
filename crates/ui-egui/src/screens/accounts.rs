@@ -5,9 +5,10 @@
 //! The screen is a hub (docs/ui-style-guide.md §2, #471, #480): the chart, then the task tiles. An account is added,
 //! changed or removed in the "Add or change an account" task, which holds an [`AccountTask`] draft and changes nothing
 //! until it is confirmed, through the commands the CLI and MCP use (#474). A pension income (an entitlement of the
-//! pack, such as a state pension) is added, changed and removed in the same task (#461, #471 decision 2). A balance is
-//! recorded in "Record a balance" (#475), and the plan's contributions are changed in "Add or change contributions"
-//! (#476). The hub keeps no selection of its own: an item is chosen in its task's first question.
+//! pack, such as a state pension) is added, changed and removed in the same task (#461, #471 decision 2), through
+//! [`super::pension_income`], whose host the task is (#571). A balance is recorded in "Record a balance" (#475), and
+//! the plan's contributions are changed in "Add or change contributions" (#476). The hub keeps no selection of its
+//! own: an item is chosen in its task's first question.
 
 use super::balance_task::{BalanceIntent, BalanceTask};
 use super::common::{
@@ -16,12 +17,12 @@ use super::common::{
 };
 use super::contributions_task::{ContributionsIntent, ContributionsTask};
 use super::data::{
-    AccountItem, AccountPolicyItem, Allocation, ContributionRule, EntitlementItem, EntitlementPolicyItem,
-    EntitlementSpec, FieldSet, FieldType, Growth, HouseholdData, KindSpec, Kinds, ObservationItem, ObservationSource,
-    OfHousehold, PersonRow, PolicyKind, PutAccount, PutEntitlement, RemovalPreview, Remove, Role, ScenarioItem,
-    SetPolicy, args, empty_object,
+    AccountItem, AccountPolicyItem, Allocation, ContributionRule, EntitlementItem, EntitlementSpec, FieldSet,
+    FieldType, Growth, HouseholdData, KindSpec, Kinds, ObservationItem, ObservationSource, OfHousehold, PersonRow,
+    PolicyKind, PutAccount, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args, empty_object,
 };
 use super::fields::{missing_fields, pack_defaults};
+use super::pension_income::{self, PensionIncomeDraft, PensionIncomeField};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -29,9 +30,8 @@ use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
-use retirecraft_ops::edit::{
-    ADD_ACCOUNT, ADD_ENTITLEMENT, LIST_KINDS, REMOVE_ACCOUNT, REMOVE_ENTITLEMENT, UPDATE_ACCOUNT, UPDATE_ENTITLEMENT,
-};
+use retirecraft_ops::OpError;
+use retirecraft_ops::edit::{ADD_ACCOUNT, LIST_KINDS, REMOVE_ACCOUNT, UPDATE_ACCOUNT};
 use retirecraft_ops::scenarios::SET_POLICY;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -76,6 +76,29 @@ pub struct AccountDraft {
     /// rather than of an account (#461). Only its name, who it is paid to, its kind's facts and its decisions are
     /// asked and sent; the account's own fields are kept as they started and not used.
     pub income: bool,
+}
+
+impl AccountDraft {
+    /// Its pension income's part: its name, who it is paid to, its kind, its facts and its decisions.
+    pub fn pension_income(&self) -> PensionIncomeDraft {
+        PensionIncomeDraft {
+            name: self.name.clone(),
+            owner: self.owner.clone(),
+            kind: self.kind.clone(),
+            pack: self.pack.clone(),
+            policy: self.policy.clone(),
+        }
+    }
+
+    /// Puts pension income `income`'s part into it: its name, who it is paid to, its kind, its facts and its decisions.
+    pub fn put_pension_income(&mut self, income: PensionIncomeDraft) {
+        let PensionIncomeDraft { name, owner, kind, pack, policy } = income;
+        self.name = name;
+        self.owner = owner;
+        self.kind = kind;
+        self.pack = pack;
+        self.policy = policy;
+    }
 }
 
 /// How a recurring contribution's amount is worked out, as the contributions task offers it: [`ContributionRule`]
@@ -410,18 +433,17 @@ impl AccountsModel {
 
     /// The pension-income kind of id `kind`.
     pub fn income_kind(&self, kind: &str) -> Option<&EntitlementSpec> {
-        self.income_kinds.iter().find(|k| k.id == kind)
+        pension_income::kind(&self.income_kinds, kind)
     }
 
     /// The pension-income kind's name, from the pack through the catalogue; the id for a kind the pack does not list.
     pub fn income_kind_name(&self, kind: &str) -> String {
-        self.income_kind(kind).map_or_else(|| kind.to_owned(), |k| tr_text(&k.label_key))
+        pension_income::kind_name(&self.income_kinds, kind)
     }
 
     /// The decisions a pension income of `kind` takes in each plan, when the household has a plan and the kind has any.
     pub fn income_policy_fields(&self, kind: &str) -> Option<&FieldSet> {
-        let fields = &self.income_kind(kind)?.policy_fields;
-        (self.has_scenarios() && !fields.fields.is_empty()).then_some(fields)
+        pension_income::decisions_of(&self.income_kinds, kind, self.has_scenarios())
     }
 
     /// The plan shown, by its scenario id, as the household was last read.
@@ -438,7 +460,7 @@ impl AccountsModel {
     /// The plan's decisions about pension income `id`, as read: an empty object when it has none.
     pub fn income_policy(&self, id: &str) -> Value {
         match (&self.reading, self.plan_id()) {
-            (Some(reading), Some(plan)) => income_policy_in(&reading.household, plan, id),
+            (Some(reading), Some(plan)) => pension_income::policy_in(&reading.household, plan, id),
             _ => empty_object(),
         }
     }
@@ -814,11 +836,7 @@ impl AccountsModel {
     fn income_draft(&self, id: &str) -> Option<AccountDraft> {
         let income = self.incomes().iter().find(|e| e.id == id)?;
         let mut draft = self.fresh_draft()?;
-        draft.name = income.name.clone();
-        draft.owner = income.owner.clone();
-        draft.kind = income.kind.clone();
-        draft.pack = income.pack.as_object().cloned().unwrap_or_default();
-        draft.policy = self.income_policy(id).as_object().cloned().unwrap_or_default();
+        draft.put_pension_income(PensionIncomeDraft::of(income, &self.income_policy(id)));
         draft.income = true;
         Some(draft)
     }
@@ -906,8 +924,9 @@ impl AccountsModel {
     /// Confirms the task: adds the new account through `add_account`, with every plan's decisions for it, or saves the
     /// changes to the one chosen through `update_account`; adds a new pension income through `add_entitlement`, with
     /// every plan's decisions about it, or saves the changes to the one chosen through `update_entitlement` and, for
-    /// its decisions in this plan, `set_policy`. These are the commands the CLI and MCP use (AGENTS.md rule 14). On
-    /// success the task closes; on a refusal it stays open with its draft, and says why.
+    /// its decisions in this plan, `set_policy` ([`pension_income::add`], [`pension_income::save`]). These are the
+    /// commands the CLI and MCP use (AGENTS.md rule 14). On success the task closes; on a refusal it stays open with its
+    /// draft, and says why.
     fn confirm_task(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
         // A second guard: nothing typed in one plan or household is saved into another.
@@ -933,10 +952,17 @@ impl AccountsModel {
             return;
         }
         match &task.which {
-            None if income => self.confirm_new_income(shell, &task),
+            None if income => pension_income::add(self, shell, &task.draft.pension_income()),
             None => self.confirm_new(shell, &task.draft),
             Some(Holding::Account(id)) => self.confirm_change(shell, &task, id),
-            Some(Holding::PensionIncome(id)) => self.confirm_income_change(shell, &task, id),
+            Some(Holding::PensionIncome(id)) => {
+                let held = match &task.stored {
+                    Some(Stored::Income(was, policy)) => Some((was, policy)),
+                    _ => None,
+                };
+                let (draft, start) = (task.draft.pension_income(), task.start.pension_income());
+                pension_income::save(self, shell, id, &draft, &start, held);
+            }
         }
     }
 
@@ -964,189 +990,6 @@ impl AccountsModel {
         if self.put_new(shell, draft).is_some() {
             self.task = None;
         }
-    }
-
-    /// The labels of the decisions the task asks that its draft leaves unanswered; once there are some, each says so
-    /// beside it.
-    fn unanswered_decisions(&mut self, task: &AccountTask) -> Vec<String> {
-        let missing: Vec<String> = self
-            .task_decisions(task)
-            .map(|fields| missing_fields(fields, &Value::Object(task.draft.policy.clone())))
-            .unwrap_or_default()
-            .iter()
-            .map(|f| tr_text(&f.label_key))
-            .collect();
-        if !missing.is_empty()
-            && let Some(open) = self.task.as_mut()
-        {
-            open.decisions_asked = true;
-        }
-        missing
-    }
-
-    /// Reads the household fresh from the shell, as a confirm must: what it saves is put onto what is held now, never
-    /// onto what was read before. A household that does not read refuses the confirm.
-    fn fresh(&mut self, shell: &ShellModel) -> Option<Reading> {
-        match read_household(shell) {
-            Ok(reading) => Some(reading),
-            Err(error) => {
-                let why = trf(
-                    "The household could not be read: {message} ({code})",
-                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
-                );
-                self.refuse_task(AccountField::Whole, why);
-                None
-            }
-        }
-    }
-
-    /// Adds the task's new pension income through `add_entitlement`, once every decision its kind gives each plan is
-    /// answered: none is made up.
-    fn confirm_new_income(&mut self, shell: &mut ShellModel, task: &AccountTask) {
-        let missing = self.unanswered_decisions(task);
-        if !missing.is_empty() {
-            let why = trf(
-                "Answer {fields} before adding the pension income: each plan is given these.",
-                &[("fields", &missing.join(", "))],
-            );
-            self.refuse_task(AccountField::Decisions, why);
-            return;
-        }
-        let Some(reading) = self.fresh(shell) else { return };
-        let draft = &task.draft;
-        let taken: Vec<&str> = reading.household.entitlements.iter().map(|e| e.id.as_str()).collect();
-        let id = new_id(&draft.name, &taken);
-        let income = EntitlementItem {
-            id: id.clone(),
-            owner: draft.owner.clone(),
-            name: draft.name.trim().to_owned(),
-            kind: draft.kind.clone(),
-            pack: Value::Object(draft.pack.clone()),
-        };
-        let policy = (!reading.household.scenarios.is_empty())
-            .then(|| EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) });
-        // Named as the task's first question will name it once it is added.
-        let after: Vec<EntitlementItem> = reading.household.entitlements.iter().chain([&income]).cloned().collect();
-        let names = holding_names(&reading.household.accounts, &after);
-        let done =
-            trf("Added the pension income {name}.", &[("name", &named_apart(&names, &Holding::PensionIncome(id)))]);
-        let household = reading.household.id.clone();
-        let request = args(&PutEntitlement { household: &household, entitlement: &income, policy: policy.as_ref() });
-        let outcome = commit(shell, Some(&reading), ADD_ENTITLEMENT, request, &done);
-        if self.took(outcome) {
-            self.task = None;
-        }
-    }
-
-    /// Saves the changes to pension income `id`, chosen in `task`, onto it as the household holds it now: its name and
-    /// facts through `update_entitlement`, then its decisions in this plan through `set_policy`. Nothing is saved once
-    /// it was changed or removed elsewhere since it was chosen, as a backstop to the task closing when it is read so.
-    fn confirm_income_change(&mut self, shell: &mut ShellModel, task: &AccountTask, id: &str) {
-        let Some(reading) = self.fresh(shell) else { return };
-        let Some(now) = reading.household.entitlements.iter().find(|e| e.id == id).cloned() else {
-            self.refuse_task(
-                AccountField::Whole,
-                tr("This pension income is no longer in the household. Choose another, or a new one.").to_owned(),
-            );
-            return;
-        };
-        let plan = shell.scenario().map(str::to_owned);
-        let policy_now =
-            plan.as_deref().map_or_else(empty_object, |plan| income_policy_in(&reading.household, plan, id));
-        let unchanged = match &task.stored {
-            Some(Stored::Income(was, policy)) => same_income(was, &now) && *policy == policy_now,
-            _ => false,
-        };
-        if !unchanged {
-            self.refuse_task(
-                AccountField::Whole,
-                tr("This pension income was changed elsewhere, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
-            return;
-        }
-        let draft = &task.draft;
-        let decided = draft.policy != task.start.policy;
-        if decided {
-            let missing = self.unanswered_decisions(task);
-            if !missing.is_empty() {
-                let why = trf("Answer {fields} before saving the changes.", &[("fields", &missing.join(", "))]);
-                self.refuse_task(AccountField::Decisions, why);
-                return;
-            }
-        }
-        let next = EntitlementItem {
-            name: draft.name.trim().to_owned(),
-            // The facts as held when none was changed, so an item read with none is saved as it was.
-            pack: if draft.pack == task.start.pack { now.pack.clone() } else { Value::Object(draft.pack.clone()) },
-            ..now.clone()
-        };
-        if next == now && !decided {
-            self.task = None;
-            self.said.push(tr("Nothing was changed.").to_owned());
-            return;
-        }
-        // Named as the task's first question will name it once it is saved.
-        let after: Vec<EntitlementItem> =
-            reading.household.entitlements.iter().map(|e| if e.id == id { next.clone() } else { e.clone() }).collect();
-        let name = named_apart(&holding_names(&reading.household.accounts, &after), &Holding::PensionIncome(id.into()));
-        let household = reading.household.id.clone();
-        // What the first step announced as done, so a split save can take back that line, and only it: the warnings
-        // it announced still stand.
-        let mut saved: Option<(usize, String)> = None;
-        if next != now {
-            let done = trf("Changed the pension income {name}.", &[("name", &name)]);
-            let request = args(&PutEntitlement { household: &household, entitlement: &next, policy: None });
-            let outcome = commit(shell, Some(&reading), UPDATE_ENTITLEMENT, request, &done);
-            let line = outcome.as_ref().map(|o| o.said.clone()).unwrap_or_default();
-            let at = self.said.len();
-            if !self.took(outcome) {
-                return;
-            }
-            saved = Some((at, line));
-            // What the task saved is no change made elsewhere: should its decisions be refused, it stays open on them.
-            if let Some(open) = self.task.as_mut() {
-                open.stored = Some(Stored::Income(next.clone(), policy_now.clone()));
-                open.start.name.clone_from(&draft.name);
-                open.start.pack.clone_from(&draft.pack);
-            }
-        }
-        if decided && let Some(plan) = plan {
-            let plan_name = reading.household.scenarios.iter().find(|s| s.id == plan).map(|s| s.name.clone());
-            let plan_name = plan_name.unwrap_or_default();
-            let done = trf("Changed the decisions about {name} in {plan}.", &[("name", &name), ("plan", &plan_name)]);
-            let pack = EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) };
-            let outcome = serde_json::to_value(pack).map_err(|error| error.to_string()).and_then(|policy| {
-                let request =
-                    SetPolicy { household: &household, scenario: &plan, kind: PolicyKind::Entitlement, id, policy };
-                commit(shell, Some(&reading), SET_POLICY, args(&request), &done)
-            });
-            if let Err(reason) = outcome {
-                self.took(Err(reason.clone()));
-                if let Some((at, line)) = saved {
-                    // Half of the change stands: said plainly, beside the decisions, in place of "Changed …".
-                    if self.said.get(at) == Some(&line) {
-                        self.said.remove(at);
-                    }
-                    self.problem = None;
-                    let why = if shell.what_if() {
-                        trf(
-                            "The name and facts were held as a what-if edit; the decisions in {plan} were not: {reason}",
-                            &[("plan", &plan_name), ("reason", &reason)],
-                        )
-                    } else {
-                        trf(
-                            "The name and facts were saved; the decisions in {plan} were not: {reason}",
-                            &[("plan", &plan_name), ("reason", &reason)],
-                        )
-                    };
-                    self.refuse_task(AccountField::Decisions, why);
-                }
-                return;
-            }
-            self.took(outcome);
-        }
-        self.task = None;
     }
 
     /// Saves the changes to account `id`, chosen in `task`, unless it was changed elsewhere since: then nothing is saved,
@@ -1327,16 +1170,12 @@ impl AccountsModel {
     fn ask_remove(&mut self, which: &Holding) {
         let Some(reading) = &self.reading else { return };
         let name = self.holding_name(which);
-        let (op, id) = match which {
-            Holding::Account(id) => (REMOVE_ACCOUNT, id.as_str()),
-            Holding::PensionIncome(id) => (REMOVE_ENTITLEMENT, id.as_str()),
+        let preview = match which {
+            Holding::Account(id) => preview_account_removal(reading, id, &name),
+            Holding::PensionIncome(id) => pension_income::preview_removal(reading, id, &name),
         };
-        let request = Remove { household: &reading.household.id, id, confirm: false };
-        let preview = retirecraft_ops::call(&reading.session, op, args(&request)).and_then(read::<RemovalPreview>);
         match preview {
-            Ok(preview) => {
-                let scenarios = scenario_names(&reading.household);
-                let mut removal = PendingRemoval::of(op, id, &name, &preview.changes, &preview.warnings, &scenarios);
+            Ok(mut removal) => {
                 self.asked += 1;
                 removal.serial = self.asked;
                 self.removal = Some(removal);
@@ -1361,14 +1200,14 @@ impl AccountsModel {
         else {
             return;
         };
-        let income = removal.op == REMOVE_ENTITLEMENT;
-        let done = if income {
-            trf("Removed the pension income {name}.", &[("name", &removal.name)])
+        let income = pension_income::removes(&removal);
+        let outcome = if income {
+            pension_income::remove(shell, self.reading.as_ref(), &household, &removal)
         } else {
-            trf("Removed the account {name}.", &[("name", &removal.name)])
+            let done = trf("Removed the account {name}.", &[("name", &removal.name)]);
+            let request = Remove { household: &household, id: &removal.id, confirm: true };
+            commit(shell, self.reading.as_ref(), removal.op, args(&request), &done)
         };
-        let request = Remove { household: &household, id: &removal.id, confirm: true };
-        let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
         if self.took(outcome) {
             let gone = if income { Holding::PensionIncome(removal.id) } else { Holding::Account(removal.id) };
             // An item removed from its task closes the task: there is nothing left to change.
@@ -1380,7 +1219,7 @@ impl AccountsModel {
 
     /// Whether the removal waiting for its confirmation is of a pension income.
     pub fn removing_income(&self) -> bool {
-        self.removal.as_ref().is_some_and(|r| r.op == REMOVE_ENTITLEMENT)
+        self.removal.as_ref().is_some_and(pension_income::removes)
     }
 }
 
@@ -1412,29 +1251,15 @@ fn named_apart(names: &[(Holding, String)], which: &Holding) -> String {
     trf("{name} ({n})", &[("name", name), ("n", &n.to_string())])
 }
 
-/// The plan `plan`'s decisions about pension income `id` in `household`: an empty object when it has none.
-fn income_policy_in(household: &HouseholdData, plan: &str, id: &str) -> Value {
-    household
-        .scenarios
-        .iter()
-        .find(|s| s.id == plan)
-        .and_then(|s| s.entitlements.get(id))
-        .map_or_else(empty_object, |p| p.pack.clone())
-}
-
 /// Whether `a` and `b` hold the same of what the account task changes.
 fn same_stored(a: &Stored, b: &Stored) -> bool {
     match (a, b) {
         (Stored::Account(a), Stored::Account(b)) => same_settings(a, b),
-        (Stored::Income(a, policy_a), Stored::Income(b, policy_b)) => same_income(a, b) && policy_a == policy_b,
+        (Stored::Income(a, policy_a), Stored::Income(b, policy_b)) => {
+            pension_income::same(a, b) && policy_a == policy_b
+        }
         _ => false,
     }
-}
-
-/// Whether `a` and `b` hold the same of what the account task changes of a pension income: its name and facts, with
-/// who it is paid to and its kind, which it keeps.
-fn same_income(a: &EntitlementItem, b: &EntitlementItem) -> bool {
-    a.name == b.name && a.owner == b.owner && a.kind == b.kind && a.pack == b.pack
 }
 
 /// Whether `a` and `b` hold the same of what the account task changes: name, owner, kind, how it is invested, fee and
@@ -1447,6 +1272,66 @@ fn same_settings(a: &AccountItem, b: &AccountItem) -> bool {
         && a.allocation == b.allocation
         && a.fee == b.fee
         && a.pack == b.pack
+}
+
+/// Previews the removal of account `id`, named `name`, in the session `reading` was read from (the copy, in the
+/// what-if mode), so nothing changes until it is confirmed (C5).
+fn preview_account_removal(reading: &Reading, id: &str, name: &str) -> Result<PendingRemoval, OpError> {
+    let request = Remove { household: &reading.household.id, id, confirm: false };
+    let preview =
+        retirecraft_ops::call(&reading.session, REMOVE_ACCOUNT, args(&request)).and_then(read::<RemovalPreview>)?;
+    let scenarios = scenario_names(&reading.household);
+    Ok(PendingRemoval::of(REMOVE_ACCOUNT, id, name, &preview.changes, &preview.warnings, &scenarios))
+}
+
+/// The account task is the host of a pension income's commands (#571): it holds the draft, says why a confirm was
+/// refused beside the field it is about, and names the pension income among the accounts and pension incomes.
+impl pension_income::Host for AccountsModel {
+    fn decisions(&self, kind: &str) -> Option<&FieldSet> {
+        self.income_policy_fields(kind)
+    }
+
+    fn refuse(&mut self, field: PensionIncomeField, why: String) {
+        let field = match field {
+            PensionIncomeField::Decisions => AccountField::Decisions,
+            PensionIncomeField::Whole => AccountField::Whole,
+        };
+        self.refuse_task(field, why);
+    }
+
+    fn ask_decisions(&mut self) {
+        if let Some(open) = self.task.as_mut() {
+            open.decisions_asked = true;
+        }
+    }
+
+    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+        AccountsModel::took(self, outcome)
+    }
+
+    fn said(&mut self) -> &mut Vec<String> {
+        &mut self.said
+    }
+
+    fn clear_problem(&mut self) {
+        self.problem = None;
+    }
+
+    fn close(&mut self) {
+        self.task = None;
+    }
+
+    fn saved(&mut self, held: (EntitlementItem, Value), draft: &PensionIncomeDraft) {
+        if let Some(open) = self.task.as_mut() {
+            open.stored = Some(Stored::Income(held.0, held.1));
+            open.start.name.clone_from(&draft.name);
+            open.start.pack.clone_from(&draft.pack);
+        }
+    }
+
+    fn name(&self, household: &HouseholdData, incomes: &[EntitlementItem], id: &str) -> String {
+        named_apart(&holding_names(&household.accounts, incomes), &Holding::PensionIncome(id.to_owned()))
+    }
 }
 
 #[cfg(test)]
