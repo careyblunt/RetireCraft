@@ -2,9 +2,9 @@
 
 **Parts 1 and 2.** Issue #62. Part 1 covers the federal income tax structure and decumulation (§1–§6). Part 2 covers the rest of docs/07 Appendix B in §11–§19: contributions, Social Security, capital losses and property sales, windfalls, targets and the ACA ceiling, Medicare and IRMAA, state tax, milestones, and the scheduled changes found. Part 2 sections are numbered from §11 and placed before the back matter. The shared back matter is §7 (Appendix E), §8 (where the traits fall short), §9 (open questions) and §10 (what the pack doesn't model). The numbering follows `docs/rules/uk.md`, so "§8 U1" and "§9 Q3" mean the same kind of thing in both specs.
 
-**Contents.** §0 Sources · §1 The tax year, ages and dates · §2 Filing status · §3 Federal income tax · §4 Account kinds, how withdrawals are taxed, and access · §5 Required minimum distributions and Roth conversions · §6 On death: what a surviving spouse inherits · §11 Contributions · §12 Social Security · §13 Capital losses and property sales · §14 Windfalls · §15 Targets and the ACA ceiling · §16 Medicare and IRMAA · §17 State income tax · §18 Milestones · §19 Scheduled changes and proposals · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
+**Contents.** §0 Sources · §1 The tax year, ages and dates · §2 Filing status · §3 Federal income tax · §4 Account kinds, how withdrawals are taxed, and access · §5 Required minimum distributions and Roth conversions · §6 On death: what a surviving spouse inherits · §11 Contributions · §12 Social Security · §13 Capital losses and property sales · §14 Windfalls · §15 Targets and the ACA ceiling · §16 Medicare and IRMAA · §17 State income tax · §18 Milestones · §19 Scheduled changes and proposals · **§20 Default assumptions for a new plan** · **§21 Life expectancy default for a new plan** · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
 
-This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix B). It contains no code and no figures file. Every rule and figure carries a citation `[Sn]` to the source list in §0, with the section or page read. **Part 1's sources (S1–S33) were read on 2026-12-02; part 2's (S34–S88) on 2026-12-02 or 2026-12-03. The state research (issue #73) read S89–S140 and re-read S68, S69, S70 and S86 on 2026-12-03.** Nothing here is taken from memory, and eelozano's US rules (`vendor/eelozano/crates/`) were used only as a list of what to look up. Where a source could not be fetched, or a point could not be confirmed, the item is left open and listed in §9.
+This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix B). It contains no code and no figures file. Every rule and figure carries a citation `[Sn]` to the source list in §0, with the section or page read. **Part 1's sources (S1–S33) were read on 2026-12-02; part 2's (S34–S88) on 2026-12-02 or 2026-12-03. The state research (issue #73) read S89–S140 and re-read S68, S69, S70 and S86 on 2026-12-03.** **The default assumptions (§20, §21; issue #593) read S145–S150 on 2026-12-21.** Nothing here is taken from memory, and eelozano's US rules (`vendor/eelozano/crates/`) were used only as a list of what to look up. Where a source could not be fetched, or a point could not be confirmed, the item is left open and listed in §9.
 
 **Conventions**
 - **†** marks an item that docs/07 Appendix B singles out, or one where a Verifier could easily go wrong. The lead reads every † item against its source (§16.2).
@@ -21,7 +21,7 @@ This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix
 
 ## 0. Sources
 
-S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 read 2026-12-03 (issue #73), when S68, S69, S70 and S86 were also read again. "Edition" is the date or year the document itself shows.
+S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 read 2026-12-03 (issue #73), when S68, S69, S70 and S86 were also read again. S145–S150 read 2026-12-21 (issue #593). "Edition" is the date or year the document itself shows.
 
 | Id | Document | URL | Edition |
 |---|---|---|---|
@@ -169,8 +169,16 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 re
 | S142 | IRS Publication 915 (2026), Social Security and Equivalent Railroad Retirement Benefits: Worksheet 1, Example 1 | https://www.irs.gov/publications/p915 | 2026 ("for use in preparing 2026 returns"); read 2026-12-03 for #82 |
 | S143 | 26 CFR 1.1411-4(d)(2) (net gain may not be less than zero; losses allowable under §1211(b)) and (d)(3)(ii) Example 1 | https://www.ecfr.gov/current/title-26/section-1.1411-4 | eCFR current; read 2026-12-21 by the Verifier (#84, #578), and Example 1 re-read on LII by the #84 review |
 | S144 | Instructions for Form 8960 (2025), lines 5a–5d (net gain or loss from disposition of property) | https://www.irs.gov/pub/irs-pdf/i8960.pdf | 2025; read 2026-12-21 by the Verifier (#84, #578) |
+| S145 | The 2026 Annual Report of the Board of Trustees of the Federal Old-Age and Survivors Insurance and Federal Disability Insurance Trust Funds (House Document 119-163): Table II.C1 (p. 12); §V.A.5 and Tables V.A4 and V.A5 (pp. 108–110); §V.B (p. 111); §V.B.1, the CPI (p. 113); Table V.B1 (p. 118); §V.B.7, interest rates (p. 123); Table V.B2 (p. 124). Page numbers are the report's printed ones | https://www.govinfo.gov/content/pkg/CDOC-119hdoc163/pdf/CDOC-119hdoc163.pdf (ssa.gov's copy, https://www.ssa.gov/oact/TR/2026/, returned 403) | transmitted 18 June 2026; read 2026-12-21 by the Rule Researcher for #593, through `pdftotext` |
+| S146 | Federal Open Market Committee, "Statement on Longer-Run Goals and Monetary Policy Strategy": the paragraph on price stability (2 percent, PCE) | https://www.federalreserve.gov/monetarypolicy/files/FOMC_LongerRunGoals.pdf | adopted effective 24 January 2012, reaffirmed effective 27 January 2026; read 2026-12-21 for #593 |
+| S147 | NCHS, National Vital Statistics Reports Vol. 75, No. 5, "United States Life Tables, 2024" (Arias, Xu and Tejada-Vera): Tables 1 (total population), 2 (males) and 3 (females), with their spreadsheets `Table01.xlsx`, `Table02.xlsx` and `Table03.xlsx` (column eₓ); and the NCHS life tables page listing the editions | https://www.cdc.gov/nchs/data/nvsr/nvsr75/nvsr75-05.pdf ; spreadsheets: https://ftp.cdc.gov/pub/Health_Statistics/NCHS/Publications/NVSR/75-05/Table01.xlsx (and `Table02.xlsx`, `Table03.xlsx`); editions: https://www.cdc.gov/nchs/products/life_tables.htm | 25 August 2026; read 2026-12-21 for #593 |
+| S148 | 29 CFR 2520.105-3, lifetime income disclosure for individual account plans: (b)(2)–(4), (c)(2), (c)(3) | https://www.ecfr.gov/current/title-29/subtitle-B/chapter-XXV/subchapter-C/part-2520/subpart-F/section-2520.105-3 (read through the eCFR versioner API, `…/api/versioner/v1/full/2026-12-17/title-29.xml?part=2520&section=2520.105-3`, because the page redirected to a bot check) | eCFR, Title 29 up to date as of 17 December 2026; read 2026-12-21 for #593 |
+| S149 | Census Bureau, "Supplemental Poverty Measure: Technical Documentation": §4.2.1, Equivalence Scales, with footnote 21 (p. 10) | https://www2.census.gov/programs-surveys/supplemental-poverty-measure/datasets/spm/spm_techdoc.pdf | "Last Updated: 9-15-2026"; read 2026-12-21 for #593 |
+| S150 | Census Bureau, "Poverty Thresholds for 2025 by Size of Family and Number of Related Children Under 18 Years", file `thresh25.xlsx`, and the historical thresholds page that links it | https://www2.census.gov/programs-surveys/cps/tables/time-series/historical-poverty-thresholds/thresh25.xlsx ; page: https://www.census.gov/data/tables/time-series/demo/income-poverty/historical-poverty-thresholds.html | page last revised 17 December 2026; read 2026-12-21 for #593 |
 
 **Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read. The lead decided that they are added as the source for `us.aca_ceiling_near` (§9 Q26).
+
+**Not used in the default research (#593, 2026-12-21).** ssa.gov again refused every request (HTTP 403): the Trustees Report's own pages, the Office of the Chief Actuary's cohort and period life tables, and its memoranda. The report was read from its House Document copy on govinfo.gov [S145]. cbo.gov returned 403 for *The Budget and Economic Outlook: 2026 to 2036*, so no CBO figure is cited. The eCFR page for 29 CFR 2520.105-3 redirected to a bot check, so the regulation was read through the eCFR API [S148].
 
 **Not reached in the state research (#73, 2026-12-03).**
 - **Michigan: nothing.** Every michigan.gov page and PDF tried (the Treasury tax pages and the 2025 MI-1040 book) returned 403 to curl and to the fetch tool, and legislature.mi.gov refused the connection. So §17.12 has no Michigan rules.
@@ -1459,6 +1467,197 @@ No scheduled change was found for New Jersey's rates or exclusions, or Virginia'
 
 ---
 
+## 20. Default assumptions for a new plan (docs/07 §19 q12)
+
+Issue #593, the US counterpart of the UK's #394 (uk.md §21). docs/07 §11.8 and §19 q12 say a new plan starts from cited defaults, each shown beside its input with its source, which the user can change; an assumption with no citable source has no default. `describe-pack us` returned `"defaults": {"returns": {}, "volatility": {}}` and `"life_expectancy": []` on main at c08225a (run 2026-12-21). So a US plan had no inflation, which stops Monte Carlo (`assumption_not_entered`), and a US couple had no survivor share, which stops every run (docs/07 §11.8).
+
+Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.** Each subsection ends with a proposal, and §9 Q63–Q66 put the choices to the lead.
+
+**What this section is, and is not.**
+- These are figures that a public body publishes for a purpose of its own: a policy goal, the trust fund projections, a poverty measure. They are **not** recommendations, and RetireCraft does not say that any of them is right for a household (R17). The form says what each figure is and where it comes from, and nothing more.
+- Every figure is taken from the cited publication, not chosen by whoever writes the code (R21). Where a figure is our own arithmetic on published numbers, this section says so. Where no source gives a figure, there is no default, and this section says so.
+- All sources are US federal works, so they are in the public domain. Nothing is quoted, and no `ATTRIBUTION.md` row is needed (see Conventions).
+- All sources in §20 and §21 were read on 2026-12-21.
+
+### 20.1 What each field means in RetireCraft
+The fields are the same as the UK's (uk.md §21.1; `crates/core/src/model/assumptions.rs`; docs/07 §7.5, §7.7):
+- `inflation` is one yearly rate for every year of the plan.
+  - In the US pack it also drives the Social Security COLA (the default `GrowthRule::Inflation`, §12.5).
+  - It is also the rate at which the figures timeline carries the latest year's indexed limits forward (§19).
+- `returns` is, for each of the five tiers, a **nominal arithmetic mean** yearly return, **before fees**.
+- `volatility` is the standard deviation of a tier's yearly return.
+- `correlation` is one value for every pair of tiers.
+- `survivor_expense_factor` is the share of the household's spending that continues after the first death of a couple (uk.md §21.7).
+
+### 20.2 Inflation: the sources found
+- **The Federal Reserve's longer-run goal** [S146].
+  - The FOMC judges that inflation of **2 percent**, measured by the annual change in the price index for **personal consumption expenditures (PCE)**, is most consistent over the longer run with its mandate.
+  - The statement was adopted effective 24 January 2012 and reaffirmed effective 27 January 2026.
+  - This is the US counterpart of the Bank of England's target (uk.md §21.2): a policy goal, not a forecast.
+- **The Social Security Trustees' intermediate CPI assumption** [S145].
+  - The assumed ultimate annual rate of change in the CPI is **2.40%** under the intermediate assumptions. The low-cost and high-cost assumptions use 3.00% and 1.80%. These are unchanged from the 2025 report [S145 p. 113].
+  - The intermediate path reaches the ultimate rate in 2028 [S145 p. 113]. Table V.B1 gives **2.62% for 2026, 2.46% for 2027, and 2.40% from 2028** through 2100 [S145 p. 118].
+  - The report's "CPI" is the **CPI-W**, the index the law uses for the Social Security COLA [S145 p. 113; Table II.C1, p. 12, which gives 2.4%].
+  - The intermediate assumptions are the Trustees' best estimates [S145 p. 111].
+- **Not used.**
+  - CBO's Budget and Economic Outlook: 2026 to 2036 (cbo.gov) returned HTTP 403 on 2026-12-21, so no CBO figure is cited. It would have been the counterpart of the OBR forecast that the UK keeps as context.
+  - The BLS publishes the CPI's history but no forecast, so it gives no default.
+
+**Which parallels the UK choice.** The UK default is the Bank of England's target, 2.0% on CPI (uk.md §21.6 decision 2). It is a policy target, and three other UK sources give the same figure. The US has two candidates, and they differ.
+- **Fed 2% (PCE).** This is the closest in kind to the UK choice: a central bank's policy goal.
+  - It is measured on **PCE**, not on a CPI. The COLA is indexed to the CPI-W [S145 p. 113], not to PCE.
+  - The Trustees assume that the CPI-W runs 0.35 points a year above the GDP price index from 2028 [S145 p. 113]. That difference is not the CPI-PCE gap, and no source read gives the CPI-PCE gap, so it is not stated here.
+- **Trustees 2.4% (CPI-W).** This is an official body's long-range assumption for the index that drives the COLA, which this field also drives (§12.5).
+  - It is a projection assumption, not a target, and it is higher than the Fed's goal.
+  - In the UK the policy target and the projection assumptions agreed at 2.0% (uk.md §21.3). In the US they do not, so either choice leaves the other figure as context.
+
+**Proposed: 2.4%, the Trustees' intermediate ultimate CPI-W assumption [S145 pp. 12, 113].** This is a recommendation to the lead, not a decision (§9 Q63).
+- It measures the index the US pack applies the inflation path to: the COLA (§12.5) and, through the figures timeline, the indexed limits (§19).
+- Applied to a PCE goal, those indexes would rise more slowly than the Trustees assume.
+- **Considered alternative:** 2.0%, the Fed's longer-run goal [S146], which mirrors the UK's choice of a central bank target most closely.
+- **Caveat for either figure:** the Trustees' path is above 2.40% in 2026 and 2027 [S145 p. 118]. One flat rate cannot follow that path; a stress test with an inflation override can (docs/07 §7.5).
+
+### 20.3 Returns and volatility: the sources found
+- **The Trustees' interest rate on new trust fund securities** [S145 pp. 12, 123, 124].
+  - The rate is for special US Government obligations issuable to the trust funds. The nominal rate is the average of their rates in each of the 12 months of the year [S145 p. 123].
+  - Under the intermediate assumptions, the **real** rate averages 1.7% from 2025 to 2035 and reaches its ultimate **2.3%** in 2043 (Table II.C1 gives 2.3% for 2044 and later). The **nominal** rate reaches its ultimate **4.7%** in 2042 [S145 p. 123].
+  - In Table V.B2 the intermediate nominal rate is 4.2% for 2026, 4.1% from 2027 to 2035, 4.6% in 2040, and 4.7% from 2045 [S145 p. 124]. The low-cost and high-cost ultimate nominal rates are 5.8% and 3.6% [S145 p. 123].
+  - **What it measures:** the yield on US Treasury obligations issued to the trust funds. It is a government bond rate with no default risk. It is not the return on a mixed portfolio, and the report gives no rate for equities or corporate bonds.
+- **The Department of Labor's lifetime income illustrations** [S148 29 CFR 2520.105-3].
+  - A defined contribution plan's benefit statement shows the **current** account balance as a lifetime income stream [S148 (b)(2)–(4)].
+  - It converts the balance using the 10-year constant maturity Treasury yield and the §417(e)(3)(B) mortality table [S148 (c)(3)].
+  - It **projects no future balance** and prescribes no rate of return, inflation rate or volatility. So the US counterpart of the UK's regulated projections (COBS 13, TM1) gives no return figure.
+- **Not found.** No figure for the expected return on equities, bonds or a balanced portfolio, for volatility, or for correlation was found in [S145], [S146] or [S148].
+  - The SSA Office of the Chief Actuary's own pages (ssa.gov) refused every request on 2026-12-21 (HTTP 403), as they did on 2026-12-02 and 2026-12-03 (§0). Its memoranda were not searched.
+  - CBO returned 403 too.
+  - No other federal publication giving such a figure was found.
+
+**How the figures map onto RetireCraft.**
+- **No US source gives a `moderate` rate.** The UK's 5% rests on the FCA's projection rules and its review of a balanced portfolio (uk.md §21.2, §21.4). No US rule or official review found plays that part.
+- **The Trustees' rate is a bond rate.** Mapping it to `very_conservative` would be our reading (as uk.md §21.4 says of the FCA's 5% on `moderate`). No source says what a RetireCraft tier holds.
+- **A long-range rate.** The 4.7% is the intermediate ultimate, reached in 2042. The rates for 2026 to 2035 are lower: 4.1% to 4.2% [S145 p. 124].
+- **No fee.** It is a yield with no fee. A fund holding Treasuries charges a fee, and RetireCraft's returns are before fees (docs/07 §7.7), so the form would ask for the fee as the UK form does (uk.md §21.6 decision 5).
+
+**Proposed** (a recommendation, §9 Q64):
+1. `returns.moderate`, `aggressive`, `very_aggressive` and `conservative`: **no default**. No primary source gives a figure. The user enters each.
+2. `returns.very_conservative`: the lead chooses either **no default**, or **4.7%**, the Trustees' intermediate ultimate nominal rate on new trust fund securities [S145 p. 123], labelled as a Treasury rate.
+3. `volatility` (every tier) and `correlation`: **no default**, as in the UK (uk.md §21.5). The plan runs the single projection, and Monte Carlo waits until they are entered; the form says so (AGENTS.md rule 15).
+4. **For the Implementer to check.** With no return default for a tier, a plan's accounts in that tier have no return entered. Check what Create's later steps and `project` do then, and that they say so (#593 asks for this check).
+
+### 20.4 The survivor spending share
+**What the field is**, as in uk.md §21.7: the share of the household's spending that continues after the first death of a couple. A higher share is the cautious direction.
+
+**What the US pack already models, and what it does not.**
+- The Social Security widow(er)'s benefit (§12.6) is on the **income** side: after a death, the survivor receives the larger of their own benefit and the widow(er)'s benefit.
+- A pension's survivor percentage is income too.
+- Neither says how much the household **spends** after a death, so they don't answer this field. The concept is the same as the UK's; only the source differs.
+
+**The sources found.**
+- **Census Bureau, Supplemental Poverty Measure (SPM)** [S149 §4.2.1, p. 10].
+  - The SPM adjusts its thresholds for family size with a three-parameter equivalence scale. For one and two adults the scale is the square root of the number of adults, and it is set to **1.41** for two adults.
+  - So one adult has 1 / 1.41 = **0.709** of a couple's need. That is **our division** of the published scale, as uk.md §21.7 divides the Retirement Living Standards figures.
+  - The interagency technical working group's (ITWG) guidelines for the SPM say this scale is to be used [S149 §4.2.1].
+- **Census Bureau, official poverty thresholds for 2025** [S150]. These are thresholds by family size, and for one and two people they vary with whether the householder is 65 or over:
+
+  | | One person | Two people, no children | One person as a share of two (our division) |
+  |---|---|---|---|
+  | Householder 65 and over | $15,440 | $19,460 | 0.793 |
+  | Householder under 65 | $16,749 | $21,558 | 0.777 |
+
+  - The official measure adjusts its thresholds for family size, the number of children and adults, and whether the householder is 65 or over [S149 §4.2.1, footnote 21].
+  - How the thresholds were built was not read, so this section makes no claim about why the ratio for those 65 and over is higher.
+- **Not used.**
+  - HHS poverty guidelines and the Federal Register are not on the source list (§0).
+  - BLS Consumer Expenditure Survey tables compare different households, not the same household before and after a death (uk.md §21.7 sets aside ONS Family Spending for the same reason). They were not searched.
+  - The DOL illustrations assume a 100% survivor annuity [S148 (c)(2)(ii)]. That is a payout form for the illustration, not a spending share.
+
+**What the figures do and don't measure.**
+- Like the UK figures, both compare one person with a couple at the **same standard of living**. Neither measures what widowed people actually spend.
+- Neither source publishes a share directly. Each share above is our division of two published figures, unlike the UK default, which HBAI publishes as it stands (uk.md §21.7).
+- The cited shares run from 0.71 to 0.79, against the UK's 0.67.
+
+**Proposed: 0.71, from the SPM's two-adult scale of 1.41 [S149 §4.2.1].** This is a recommendation (§9 Q65).
+- It is the equivalence scale in the Census Bureau's poverty measure, and it is a convention rather than a figure for one survey year. That parallels the UK choice of HBAI's scale.
+- The arithmetic, 1 / 1.41 rounded to two places, can be checked by reading.
+- **Considered alternative:** 0.79, the official thresholds' ratio for a householder 65 or over [S150]. It is more cautious and specific to older households, but the thresholds change every year.
+- **Keeping it current:** the yearly figures procedure checks that the SPM technical documentation still sets the two-adult scale at 1.41 (R4).
+- **Source note (draft).** "71%: one adult's share of a couple's needs, in the equivalence scale of the Census Bureau's Supplemental Poverty Measure (two adults count 1.41 times one)."
+
+### 20.5 Summary of the proposals
+
+| Field | Proposed default | Source | What the figure measures | Status |
+|---|---|---|---|---|
+| `inflation` | **2.4%** (alternative 2.0%) | Trustees 2026, intermediate ultimate CPI-W [S145 pp. 12, 113] (alternative: FOMC longer-run goal, PCE [S146]) | a long-range projection assumption for the CPI-W (alternative: a policy goal on PCE) | for the lead (§9 Q63) |
+| `returns.very_conservative` | **none**, or **4.7%** | Trustees 2026, intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield; no default risk, no fee | for the lead (§9 Q64) |
+| every other tier's return | **none** | no primary source gives one (§20.3) | — | the user enters each |
+| `volatility`, `correlation` | **none** | no primary source gives one (§20.3) | — | the user enters them |
+| `survivor_expense_factor` | **0.71** (alternative 0.79) | Census SPM three-parameter scale [S149 §4.2.1] (alternative: Census 2025 thresholds [S150]) | one adult's need as a share of a couple's at the same standard of living; our division | for the lead (§9 Q65) |
+| life expectancy | §21 | NCHS United States Life Tables, 2024 [S147] | a period average age at death | for the lead (§9 Q66) |
+
+These are figures data under the yearly figures procedure, like the UK's (R4; `crates/juris-uk/src/defaults.rs`).
+
+---
+
+## 21. Life expectancy default for a new plan (docs/07 §11.8)
+
+Issue #593, the US counterpart of uk.md §22. The field is `PersonPolicy.life_expectancy_age`, a whole age. The plan funds the person up to the month they reach it (uk.md §22.1).
+
+**What the figures are, and are not (R17).** Each figure is an average for the US population at one age under the death rates of one year. It is not a prediction for any person and not advice, and the user can change it to anything.
+
+### 21.1 The sources found
+- **The Trustees' cohort life expectancy** [S145 Table V.A5, p. 110].
+  - It is cohort life expectancy, by sex, **at birth and at 65 only**, under each set of assumptions.
+  - At 65, the rows are each calendar year to 2025 and then every five years: for example, intermediate males 19.1 and females 21.7 for those reaching 65 in 2025, and 19.5 and 22.0 in 2030.
+  - So it gives no figure for a person aged 55 or 70, and none for 2026.
+- **The Trustees' period life expectancy** [S145 Table V.A4, p. 109]. This is also at birth and at 65 only. At 65 in 2024 it gives males 18.3 and females 20.8, estimated from preliminary data.
+- **SSA's full cohort and period life tables**, by single year of age, are published by the Office of the Chief Actuary on ssa.gov. **Not read:** ssa.gov refused every request on 2026-12-21 (HTTP 403). The Trustees Report itself was read from its House Document copy on govinfo.gov [S145].
+- **NCHS, United States Life Tables, 2024** [S147].
+  - These are complete **period** life tables based on 2024 death rates, by single year of age from 0 to "100 and over".
+  - Table 1 is for the **total population**; Tables 2 and 3 are for males and females. Each is also published as a spreadsheet, and the figures below were read from them at full precision.
+  - At 65, Tables 2 and 3 give 18.36 (males) and 20.83 (females). These agree with the Trustees' 18.3 and 20.8 for 2024 [S145 Table V.A4].
+
+### 21.2 Period or cohort, and sex
+- **Period, not cohort.** The UK default uses ONS **cohort** figures (uk.md §22.2).
+  - The only US cohort figures that could be read are the Trustees' at 65, and only for the listed years [S145 Table V.A5].
+  - A period figure assumes no future fall in death rates, so it is lower than the cohort figure [S145 p. 108]. At 65, the NCHS 2024 period figure is 0.7 to 0.9 year below the Trustees' cohort figure for those reaching 65 in 2025 (males 18.36 against 19.1; females 20.83 against 21.7).
+  - A shorter life needs less money, so a period default **flatters the plan** by about that much.
+- **A published sex-free figure exists.** Unlike ONS (uk.md §22.4), NCHS publishes a total-population table [S147 Table 1].
+  - Using it needs no blend of ours, which suits R21.
+  - The UK's method, a simple average of the male and female tables, gives nearly the same ages (below).
+  - Either way, nothing about sex is asked or stored (uk.md §22.7 decision 2).
+
+### 21.3 The figures
+The lookup is the UK's: x = figures year − birth year, and the default is x + eₓ, rounded to the nearest whole year with an exact half rounding up (uk.md §22.7). For the figures year 2026, from [S147] Tables 1–3:
+
+| Age in 2026 (born) | Total x + eₓ (Table 1) | Male x + eₓ (Table 2) | Female x + eₓ (Table 3) | Simple average of male and female | Default from Table 1 | Default from the average |
+|---|---|---|---|---|---|---|
+| 36 (1990) | 80.67 | 78.63 | 82.69 | 80.66 | 81 | 81 |
+| 55 (1971) | 82.69 | 81.07 | 84.23 | 82.65 | 83 | 83 |
+| 60 (1966) | 83.55 | 82.07 | 84.92 | 83.50 | 84 | 83 |
+| 64 (1962) | 84.42 | 83.08 | 85.63 | 84.36 | 84 | 84 |
+| 65 (1961) | 84.66 | 83.36 | 85.83 | 84.60 | 85 | 85 |
+| 70 (1956) | 85.98 | 84.88 | 86.93 | 85.91 | 86 | 86 |
+| 75 (1951) | 87.51 | 86.60 | 88.24 | 87.42 | 88 | 87 |
+
+- The x + eₓ values are our addition to the published eₓ, as in uk.md §22.3.
+- From age 18 to 100 in Table 1, only age 75 (87.51) is within 0.02 of a half, so a new edition could move it by a year.
+- **Limits.** The last row is "100 and over", so a person over 100 has no figure.
+- **The calendar year doesn't matter.** A period table has no calendar-year column. The same table serves every figures year until NCHS publishes the next one. NCHS publishes one a year: its life tables page lists an edition for each data year from 2018 to 2024, and the 2024 tables are dated 25 August 2026 [S147].
+
+### 21.4 Shipping it, and keeping it current
+- **Size.** One eₓ column for ages 18 to 100 is 83 values; with males and females it is 249.
+- **Licence.** NCHS tables are US federal works, so they need no `ATTRIBUTION.md` row.
+- **Keeping it current.** The yearly figures procedure checks the NCHS life tables page for a new edition and replaces the column when one appears (R4). The form shows the edition, "NCHS United States Life Tables, 2024 (period)".
+
+**Proposed** (a recommendation, §9 Q66):
+- **NCHS 2024, Table 1 (total population)** [S147]: x + eₓ, rounded to the nearest whole year, with an exact half rounding up. It is published as it stands, so the default involves no blend of ours.
+- **The form says it is a period figure.** It assumes today's death rates, so it is likely to be shorter than a cohort figure.
+- **Considered alternatives:**
+  - the simple average of Tables 2 and 3, the UK's method (uk.md §22.7);
+  - SSA's cohort tables, which are the closer match to the UK's cohort basis, once someone can fetch them from ssa.gov. That would need the lead or someone with a browser, since automated requests are refused (§9 Q66).
+
+---
+
 ## 7. How this spec maps onto Appendix E
 
 | Case | Expressible? | Note |
@@ -1729,6 +1928,20 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
 - **Q62. Georgia: when the $1,300 age addition ended (§17.10).** S111 lists the addition for 2021 and 2022 and none for 2024, and says only "no changes" for 2023. HB 1437 [S105] shows the old text of §48-7-27(a)(1)(D) inside a strike-through the extract lost. It matters only for history; 2025 and 2026 have no addition [S99 p. 16].
   - **Decided (lead, 2026-12-03):** History only. No decision is needed.
 
+
+**From the default assumptions (#593, 2026-12-21).** These are not legal questions. They are choices of cited defaults, recorded here as uk.md §21.6 and §22.7 record the UK's.
+- **Q63. Inflation default (§20.2).** The options are 2.4%, the Trustees' intermediate ultimate CPI-W assumption [S145], or 2.0%, the Fed's longer-run goal on PCE [S146].
+  - The Researcher proposes 2.4%. It is the official assumption for the index that the COLA and this field share.
+  - 2.0% mirrors the UK's choice of a central bank target more closely.
+- **Q64. Returns (§20.3).** No primary source gives a return for a mixed portfolio, or any volatility or correlation.
+  - Does `very_conservative` take the Trustees' 4.7% nominal ultimate rate on trust fund Treasuries [S145 p. 123], labelled as a Treasury rate, or no default?
+  - Every other tier, all volatility and the correlation have no default (proposed).
+  - Does a cited plan's deterministic line use `Arithmetic`, as in the UK (uk.md §21.6 decision 4)?
+- **Q65. Survivor share (§20.4).** The options are 0.71, from the SPM's two-adult scale of 1.41 [S149], or 0.79, the 2025 official thresholds' ratio for a householder 65 or over [S150]. Both are our division of published figures.
+  - The Researcher proposes 0.71.
+- **Q66. Life expectancy (§21).** The available table is the NCHS 2024 **period** table [S147]. A period figure is likely about 0.7 to 0.9 year shorter at 65 than a cohort one, which flatters the plan.
+  - The Researcher proposes Table 1 (total population), as published, rather than a blend of Tables 2 and 3.
+  - Should someone fetch SSA's cohort tables from ssa.gov by hand, which automated requests cannot reach, to replace it with a cohort basis like the UK's?
 ---
 
 ## 10. What it doesn't model
