@@ -2,7 +2,7 @@
 //! #457): a person's name, date of birth and pack facts, a second person added and one removed, over the England UK
 //! sample, by its view model and by keyboard. The People section of the Income screen moved here; its tests with it.
 
-use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window};
+use crate::accounts::{Got, UK, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
 use crate::events::value_shown;
 use crate::income::{control_names, shared_names};
 use crate::overview::{disclosure, expanded};
@@ -500,6 +500,50 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
     assert_eq!(expanded(&fresh, "Advanced"), Some(true), "a fold holding a value starts open");
 }
 
+#[test]
+fn a_group_of_a_person_s_pack_facts_is_a_form_whose_edit_is_saved_under_the_group() -> Got<()> {
+    // The US pack's "Already this year" is a group of amounts for a plan that starts part way through a year. It is a
+    // real input, so it is drawn as its fields and saved as one value, not shown as a sentence that it can't be changed.
+    let (_dir, shell_model) = sample_shell(sample::US_ILLINOIS_COUPLE)?;
+    let kinds = call(shell_model.session(), edit::LIST_KINDS, json!({ "household": sample::US_ILLINOIS_COUPLE }))
+        .and_then(read::<Kinds>)?;
+    let group = kinds
+        .person_fields
+        .fields
+        .iter()
+        .find(|f| matches!(f.ty, FieldType::Group { .. }))
+        .ok_or("the US pack asks a group of each person")?;
+    let FieldType::Group { fields: inner, .. } = &group.ty else { return Err("a group".into()) };
+    let first = inner.fields.first().ok_or("the group has fields")?;
+    let (mut window, shell) = window_over(shell_model, View::Start);
+    open_task(&mut window, &shell);
+    if expanded(&window, "Advanced") != Some(true) {
+        tab_to(&mut window, "Advanced");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    }
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold opens: {:?}", control_names(&window));
+    let has_control = |window: &Fixture, label: &str| control_names(window).iter().any(|n| n.starts_with(label));
+    assert!(has_control(&window, &first.label_key), "the group's {} has a control", first.label_key);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(
+        !texts.iter().any(|t| t.contains("can't be changed on this screen")),
+        "nothing is said to be fixed: {texts:?}"
+    );
+    type_into(&mut window, &first.label_key, "1200");
+    tab_to(&mut window, "Save the changes");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let people = model(&shell.borrow().model);
+    let written = people
+        .people()
+        .iter()
+        .filter_map(|p| p.pack.get(group.name.as_str()))
+        .filter_map(|g| g.get(first.name.as_str()))
+        .filter_map(serde_json::Value::as_f64)
+        .collect::<Vec<_>>();
+    assert_eq!(written, [1200.0], "the amount is saved inside the group, for the one person edited");
+    Ok(())
+}
+
 /// A screen reader closes the fold in the same frame a value typed into it commits: the fold takes the value as its own
 /// edit, not as one that came from outside it, so it stays closed and says nothing (#436 review).
 #[test]
@@ -561,4 +605,17 @@ fn a_sample_with_no_row_on_start_opens_its_task_from_a_button_that_takes_the_foc
     assert!(!task_open(&window), "Escape closes it, nothing typed");
     assert!(focused_name(&window).starts_with(&change), "the focus goes back to it: {}", focused_name(&window));
     Ok(())
+}
+
+#[test]
+fn a_date_is_written_with_its_whole_year_in_each_region_and_day_and_month_keep_their_order() {
+    // en-US writes a short date with two digits of year (4/14/66), which reads as 1966 or 2066. Every date written by
+    // `date_text` carries all four digits; en-GB, which already did, is unchanged.
+    let _us = crate::RegionGuard::set("en-US");
+    let us = retirecraft_ui::format::date_text(1966, 4, 14);
+    assert!(us.contains("1966") && us.starts_with('4'), "month first, whole year: {us}");
+    drop(_us);
+    let _gb = crate::RegionGuard::set("en-GB");
+    let gb = retirecraft_ui::format::date_text(1966, 4, 14);
+    assert!(gb.contains("1966") && gb.starts_with("14"), "day first, whole year: {gb}");
 }

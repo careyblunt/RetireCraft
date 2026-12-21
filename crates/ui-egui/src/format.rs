@@ -50,8 +50,10 @@ fn with_dates(write: impl FnOnce(&DateFormat) -> String) -> Option<String> {
     })
 }
 
-/// A calendar date in the region's short form, such as `21/09/1970` for en-GB, day first, and `9/21/70` for en-US,
-/// month first (docs/07 §12.1, C6). ISO `YYYY-MM-DD` when it is no calendar date or the region can't write it.
+/// A calendar date in the region's short form with the whole year, such as `21/09/1970` for en-GB, day first, and
+/// `9/21/1970` for en-US, month first (docs/07 §12.1, C6). A region whose short form writes the year in two digits
+/// (en-US's `9/21/70`) is written with four, so a birth year is never read as another century. ISO `YYYY-MM-DD` when it
+/// is no calendar date or the region can't write it.
 pub fn date_text(year: i32, month: u32, day: u32) -> String {
     let iso = || format!("{year:04}-{month:02}-{day:02}");
     let date = u8::try_from(month)
@@ -59,10 +61,44 @@ pub fn date_text(year: i32, month: u32, day: u32) -> String {
         .zip(u8::try_from(day).ok())
         .and_then(|(month, day)| CalendarDate::new(i64::from(year), month, day));
     let Some(date) = date else { return iso() };
-    let at = DateTime { date, hour: 0, minute: 0, second: 0 };
-    let style = DateStyle { date: Some(DateLength::Short), time: None };
-    let text = with_dates(|dates| dates.format(at, style));
-    text.filter(|t| !t.is_empty()).unwrap_or_else(iso)
+    let short = |date: CalendarDate| {
+        let at = DateTime { date, hour: 0, minute: 0, second: 0 };
+        let style = DateStyle { date: Some(DateLength::Short), time: None };
+        with_dates(|dates| dates.format(at, style)).filter(|t| !t.is_empty())
+    };
+    let Some(text) = short(date) else { return iso() };
+    // The run of digits that is the year is the one that changes with it; a year already in four digits is left alone.
+    let next = CalendarDate { year: date.year + 1, month: date.month, day: date.day.min(28) };
+    let probe = CalendarDate { day: date.day.min(28), ..date };
+    let year_run = short(probe).zip(short(next)).and_then(|(a, b)| {
+        let (a, b) = (digit_runs(&a), digit_runs(&b));
+        (a.len() == b.len()).then(|| a.iter().zip(&b).position(|(x, y)| x.2 != y.2)).flatten()
+    });
+    let runs = digit_runs(&text);
+    match year_run.and_then(|i| runs.get(i)) {
+        Some((from, to, digits)) if digits.len() == 2 => {
+            format!("{}{:04}{}", &text[..*from], year, &text[*to..])
+        }
+        _ => text,
+    }
+}
+
+/// The runs of ASCII digits in `text`: where each starts and ends, and what it holds.
+fn digit_runs(text: &str) -> Vec<(usize, usize, String)> {
+    let mut runs: Vec<(usize, usize, String)> = Vec::new();
+    for (at, c) in text.char_indices() {
+        if !c.is_ascii_digit() {
+            continue;
+        }
+        match runs.last_mut() {
+            Some(run) if run.1 == at => {
+                run.1 = at + 1;
+                run.2.push(c);
+            }
+            _ => runs.push((at, at + 1, c.to_string())),
+        }
+    }
+    runs
 }
 
 /// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above none

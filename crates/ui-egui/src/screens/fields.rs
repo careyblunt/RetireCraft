@@ -1032,11 +1032,30 @@ fn pack_field(ui: &mut Ui, cx: FormCx<'_>, field: &FieldSpec, buffers: &mut Buff
                 Text::new(help.clone()).shade(Shade::Muted).show(ui);
             }
         }
-        FieldType::Group { .. } => {
-            // A nested group has no control here yet: say so rather than hide it (rule 15).
-            Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
-                .shade(Shade::Muted)
-                .show(ui);
+        FieldType::Group { fields, .. } => {
+            // A group is its fields drawn under its label, as a group a screen reader names. What they commit is
+            // written back as the group's one value: a field emptied is left out of it, and a group left with nothing
+            // in it is emptied.
+            let own = current.filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
+            let inner = FieldGroup::new(label.clone())
+                .show(ui, |ui, _| {
+                    if let Some(help) = &help {
+                        Text::new(help.clone()).shade(Shade::Muted).show(ui);
+                    }
+                    let inside = FormCx { prefix: &key, values: &own, ..cx };
+                    let mut inner = Vec::new();
+                    for field in fields.fields.iter().filter(|f| shown(f, &own)) {
+                        pack_field(ui, inside, field, buffers, &mut inner);
+                    }
+                    inner
+                })
+                .inner
+                .unwrap_or_default();
+            if !inner.is_empty() {
+                let group = merged(&own, inner);
+                let empty = group.as_object().is_none_or(serde_json::Map::is_empty);
+                edits.push((field.name.clone(), if empty { Value::Null } else { group }));
+            }
         }
     }
 }
