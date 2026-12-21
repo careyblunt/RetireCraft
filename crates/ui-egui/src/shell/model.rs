@@ -1917,9 +1917,7 @@ impl ShellModel {
         if let Some(warnings) = made.get("warnings").and_then(Value::as_array) {
             for warning in warnings {
                 let message = warning.get("message").and_then(Value::as_str).unwrap_or_default();
-                let code = warning.get("code").and_then(Value::as_str).unwrap_or_default();
-                let text = trf("{message} ({code})", &[("message", &tr_text(message)), ("code", code)]);
-                self.toast(text, ToastKind::Done);
+                self.toast(tr_text(message), ToastKind::Done);
             }
         }
         self.landing = Some(View::Income);
@@ -1993,10 +1991,7 @@ impl ShellModel {
                         continue;
                     }
                     let data = warning.data.as_ref().map(Value::to_string).unwrap_or_default();
-                    let text = trf(
-                        "{message} ({code}) {data}",
-                        &[("message", &tr_text(&warning.message)), ("code", &warning.code), ("data", &data)],
-                    );
+                    let text = trf("{message} {data}", &[("message", &tr_text(&warning.message)), ("data", &data)]);
                     self.toast(text, ToastKind::Error);
                 }
                 let failed = |code: &str| matches!(code, "household_not_saved" | "figures_not_saved");

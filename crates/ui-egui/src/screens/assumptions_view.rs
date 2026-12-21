@@ -50,13 +50,13 @@ pub(crate) fn assumptions(
             Text::new(summary(figures)).shade(Shade::Muted).show(ui);
         }
         Text::new(tr(
-            "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
+            "A figure filled in here is a default, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
         ))
         .shade(Shade::Muted)
         .show(ui);
         if fold.arithmetic {
             Text::new(tr(
-                "With a published return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
+                "With a default return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
             ))
             .shade(Shade::Muted)
             .show(ui);
@@ -88,7 +88,7 @@ fn figure_field(
     let cited = figures.default_of(assumption);
     let published = cited.map(|c| {
         trf(
-            "The published figure is {value}, from {source}: type it to use it.",
+            "The default is {value}, from {source}: type it to use it.",
             &[
                 ("value", &shown(assumption, c.value)),
                 ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
@@ -97,12 +97,12 @@ fn figure_field(
     });
     let help = match (figures.figure(assumption), cited) {
         (Figure::Cited, Some(c)) => trf(
-            "Published figure, from {source}.",
+            "The default, from {source}.",
             &[("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year))],
         ),
         // Cited from a source the pack no longer gives as its default.
         (Figure::Cited, None) => trf(
-            "Published figure, from source {source}.",
+            "The default, from source {source}.",
             &[("source", &figures.cited_id(assumption).unwrap_or_default())],
         ),
         (Figure::Entered(_), _) => match &published {

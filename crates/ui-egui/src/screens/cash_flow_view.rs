@@ -400,7 +400,10 @@ fn tax_lines_body(ui: &mut Ui, model: &InspectorModel, heading: &str) {
             .iter()
             .map(|line| {
                 let person = if line.person.is_empty() { tr("Household").to_owned() } else { line.person.clone() };
-                vec![line.label.clone(), person, amount(model, line.base), amount(model, line.amount)]
+                // A line that only shows a figure has no tax: its cell says so in place of a "0".
+                let tax =
+                    if line.is_information() { tr("No tax on its own").to_owned() } else { amount(model, line.amount) };
+                vec![line.label.clone(), person, amount(model, line.base), tax]
             })
             .collect();
         let headers =
@@ -441,15 +444,17 @@ fn margins(ui: &mut Ui, model: &InspectorModel) {
         Text::new(tr("The pack gives no marginal rate for this tax year.")).show(ui);
         return;
     }
-    for margin in &model.margins {
+    for margin in &model.margin_rows() {
+        let rate = rate(margin.rate);
+        let who = if margin.household { tr("Household").to_owned() } else { margin.person.clone() };
         let text = match margin.next_threshold {
             Some(more) => trf(
-                "{person}: {rate} on the next amount of taxable pension income, until {more} more.",
-                &[("person", &margin.person), ("rate", &rate(margin.rate)), ("more", &amount(model, more))],
+                "{person}: {rate} on the next amount of pension or retirement-account income, until {more} more.",
+                &[("person", &who), ("rate", &rate), ("more", &amount(model, more))],
             ),
             None => trf(
-                "{person}: {rate} on the next amount of taxable pension income, however much more there is.",
-                &[("person", &margin.person), ("rate", &rate(margin.rate))],
+                "{person}: {rate} on the next amount of pension or retirement-account income, however much more there is.",
+                &[("person", &who), ("rate", &rate)],
             ),
         };
         Text::new(text).show(ui);

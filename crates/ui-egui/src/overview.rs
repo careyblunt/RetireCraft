@@ -326,7 +326,7 @@ fn top_warnings(output: &Output, context: &Context) -> (Vec<Said>, usize) {
 }
 
 /// A code's line on the Overview: its first warning's sentence, with when it first arose and how many times in the
-/// details before the code.
+/// details.
 fn top_warning(first: &OpWarning, count: usize, context: &Context) -> Said {
     let mut concerns = Vec::new();
     match first.tax_year.as_ref().map(|y| &y.label) {

@@ -130,8 +130,8 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     }
     for warning in &output.warnings {
         match &warning.tax_year {
-            Some(year) => writeln!(out, "Warning: {} (tax year {})", warning.code, year.label)?,
-            None => writeln!(out, "Warning: {}", warning.code)?,
+            Some(year) => writeln!(out, "Warning: {} (tax year {})", warning.message, year.label)?,
+            None => writeln!(out, "Warning: {}", warning.message)?,
         }
     }
     writeln!(out)?;

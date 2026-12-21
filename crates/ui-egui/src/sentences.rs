@@ -1,10 +1,10 @@
 //! Warnings in words (docs/07 §11.7 C8, gap 34): each warning code's sentence, a translation key with named arguments
 //! filled from the warning's `data`. A code with no sentence, or a warning whose data lacks an argument its sentence
-//! needs, is said in its English message where it has one, or else in a sentence that says it has none; its code and
-//! its data then go in its details.
+//! needs, is said in its English message where it has one, or else in a sentence that says it has none; its data
+//! then goes in its details. Its code is never shown: it is data for automation.
 //!
 //! Every place that shows a warning says it through [`said`] and shows it with [`show`] or [`notice`] (#306): the
-//! sentence is the main text, and what it concerns and its stable code are a details line under it, never the text.
+//! sentence is the main text, and what it concerns is a details line under it, never the text.
 //!
 //! The sentences are not the interface's (#110): the core and each pack own the English texts of their codes, and
 //! the interface reads them through ops, with `list_warning_texts` ([`read_texts`]), into a [`Context`]. So a new
@@ -135,7 +135,7 @@ pub fn sentence(raised: &Raised) -> Option<String> {
 }
 
 /// A warning in words, as every screen shows it (C8): the sentence is the main text; the details say what it concerns
-/// and its stable code, and with no sentence for it, its data.
+/// and, with no sentence for it, its data. Its code is never shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     /// The warning's sentence, its own English message, or a sentence saying it has none.
@@ -147,13 +147,16 @@ pub struct Said {
 impl Said {
     /// The sentence and its details on one line, for a place with room for one: "{sentence} ({details})".
     pub fn line(&self) -> String {
+        if self.details.is_empty() {
+            return self.sentence.clone();
+        }
         trf("{sentence} ({details})", &[("sentence", &self.sentence), ("details", &self.details)])
     }
 }
 
 /// The warning in words: its sentence from its text, or else `message`, its English message (a translation key), or
 /// else a sentence that says why there is neither, with its data in the details. `concerns` are what it concerns, in
-/// words, which go in the details before the code.
+/// words, which go in the details.
 ///
 /// A message that is only the code, or the code in words, is no message: it is never shown as if it were a sentence
 /// (AGENTS.md rule 15). Ops never gives one (#110), and a warning built elsewhere is held to the same.
@@ -171,7 +174,6 @@ pub fn said(raised: &Raised, message: Option<&str>, concerns: Vec<String>) -> Sa
             tr("There is no description of this warning in this version.").to_owned()
         }
     });
-    details.push(trf("code {code}", &[("code", raised.code)]));
     Said { sentence, details: details.join("; ") }
 }
 
@@ -200,15 +202,21 @@ fn value_text(value: &Value) -> String {
 pub fn show(ui: &mut Ui, said: &Said) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         craft::ui::display::Text::new(said.sentence.clone()).show(ui);
-        craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        if !said.details.is_empty() {
+            craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        }
     });
 }
 
 /// A warning as a notice: its sentence as the message, and its details in a muted line under it.
 pub fn notice(said: &Said) -> Notice<'static> {
     // A notice's message is a caption, so its details line is one too, and no larger than what it belongs to.
+    let notice = Notice::new(Tone::Warn, said.sentence.clone());
+    if said.details.is_empty() {
+        return notice;
+    }
     let details = craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted);
-    Notice::new(Tone::Warn, said.sentence.clone()).content(details, |_| ())
+    notice.content(details, |_| ())
 }
 
 /// A month given as `{year, month}` or as `YYYY-MM`.

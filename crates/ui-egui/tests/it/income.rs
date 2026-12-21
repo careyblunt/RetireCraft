@@ -1165,7 +1165,8 @@ fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
     assert!(added.is_ok(), "{added:?}");
     window.idle(4);
     let texts = shown_text(&window);
-    assert!(texts.iter().any(|t| t.contains("event_before_plan_start")), "the warning is shown: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("The event Past move is before the plan starts")), "shown: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("event_before_plan_start")), "not as its code: {texts:?}");
     assert!(texts.iter().any(|t| t.contains("about these dates")), "under a count: {texts:?}");
 }
 
@@ -1179,19 +1180,23 @@ fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is
     timeline(&mut window);
     // The England sample's investment account has no yields entered, which working out the dates warns of.
     let code = "uk.gia_yield_not_entered";
+    let said = "yield was entered for this account";
     let texts = shown_text(&window);
     let count = texts.iter().find(|t| t.contains("see About this chart")).cloned().unwrap_or_default();
     let counted: usize = count.split_whitespace().next().and_then(|n| n.parse().ok()).unwrap_or(0);
-    assert!(counted > 0 && count.contains(ABOUT), "a line outside the fold counts it: {texts:?}");
-    assert!(!texts.iter().any(|t| t.contains(code)), "the warning itself is folded away: {texts:?}");
+    // The sample has pay too, so the pack's tax-on-pay warning is counted with the yield one (#608).
+    let pay = "National Insurance on pay is not taken off";
+    assert!(counted >= 2 && count.contains(ABOUT), "a line outside the fold counts both: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains(said) || t.contains(pay)), "the warnings are folded away: {texts:?}");
     assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed");
     open_fold(&mut window, ABOUT);
     let texts = shown_text(&window);
-    assert!(texts.iter().any(|t| t.contains(code)), "the open fold says the warning: {texts:?}");
-    // The sample has pay, so the pack's tax-on-pay warning is among them, and the count is of the lines the fold says.
-    assert!(texts.iter().any(|t| t.contains("pay_tax_not_modelled")), "the fold says the pay warning: {texts:?}");
-    let said = texts.iter().filter(|t| t.starts_with("code uk.")).collect::<std::collections::BTreeSet<_>>().len();
-    assert_eq!(counted, said, "the count is of the warnings the open fold says: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains(said)), "the open fold says the warning: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains(pay)), "and the pay warning: {texts:?}");
+    assert!(
+        !texts.iter().any(|t| t.contains(code) || t.contains("pay_tax_not_modelled")),
+        "and not as codes: {texts:?}"
+    );
     Ok(())
 }
 

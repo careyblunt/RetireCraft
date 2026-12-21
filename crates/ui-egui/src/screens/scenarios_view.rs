@@ -750,7 +750,8 @@ impl ScenariosScreen {
     }
 }
 
-/// Who published a cited source, short: its title up to the first comma ("DWP" for "DWP, Households Below Average
+/// Who published a cited source, short (used only for the survivor share, whose titles start with the publisher; a
+/// title of another form, such as a default's "the app's own working …", is cut at its first comma): its title up to the first comma ("DWP" for "DWP, Households Below Average
 /// Income: …"), the way the packs' titles start; the whole title when it has no comma.
 fn publisher(title: &str) -> &str {
     title.split_once(", ").map_or(title, |(head, _)| head).trim()

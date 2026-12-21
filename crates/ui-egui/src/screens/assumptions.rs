@@ -69,7 +69,7 @@ pub(crate) fn summary(figures: &dyn Figures) -> String {
     }
     let mut said = Vec::new();
     if !cited.is_empty() {
-        said.push(trf("The plan assumes the published {figures}.", &[("figures", &listed(&cited))]));
+        said.push(trf("The plan assumes the default {figures}.", &[("figures", &listed(&cited))]));
     }
     if !own.is_empty() {
         said.push(trf("Your own figures: {figures}.", &[("figures", &listed(&own))]));

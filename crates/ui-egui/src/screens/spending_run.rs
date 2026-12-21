@@ -618,8 +618,7 @@ pub fn set_aside_why(why: &RuleSetAside) -> (&'static str, &'static str) {
     }
 }
 
-/// Why the rule did not act, in words, with no judgement of it (R17); the warning's code in the details, as every
-/// warning's is ([`crate::sentences::said`]).
+/// Why the rule did not act, in words, with no judgement of it (R17).
 pub fn set_aside_text(why: &RuleSetAside) -> Said {
     let (_, because) = set_aside_why(why);
     Said {
@@ -627,7 +626,7 @@ pub fn set_aside_text(why: &RuleSetAside) -> Said {
             "The spending rule did not act in this run, because {because}. The results are without the rule, so nothing was cut.",
             &[("because", because)],
         ),
-        details: trf("code {code}", &[("code", &why.code)]),
+        details: String::new(),
     }
 }
 

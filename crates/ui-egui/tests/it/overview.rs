@@ -248,8 +248,7 @@ fn england_overview() -> Result<(Vec<String>, Output), Box<dyn std::error::Error
 }
 
 #[test]
-fn the_top_warnings_say_the_catalogue_sentence_and_keep_the_code_to_the_details()
--> Result<(), Box<dyn std::error::Error>> {
+fn the_top_warnings_say_the_catalogue_sentence_and_never_the_code() -> Result<(), Box<dyn std::error::Error>> {
     let (labels, output) = england_overview()?;
     let code = "uk.mpaa_triggered";
     let first = output.warnings.iter().find(|w| w.code == code).ok_or("the England sample triggers the MPAA")?;
@@ -261,10 +260,7 @@ fn the_top_warnings_say_the_catalogue_sentence_and_keep_the_code_to_the_details(
     let shown = labels.iter().any(|l| l.contains(&expected));
     assert!(shown, "the top warning says the catalogue's sentence {expected:?}: {labels:?}");
     assert!(labels.iter().all(|l| !l.starts_with(code)), "no line leads with the code: {labels:?}");
-    // The tree's labels are not in reading order, so the details line is found as a line of its own.
-    let details = labels.iter().any(|l| l.contains(code) && !l.contains(&expected));
-    assert!(details, "the code is in a details line of its own: {labels:?}");
-    assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "not in the sentence's own line");
+    assert!(labels.iter().all(|l| !l.contains(code)), "the code is not shown, as a line or in one: {labels:?}");
     Ok(())
 }
 

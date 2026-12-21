@@ -27,7 +27,7 @@ use retirecraft_ops::edit::LIST_KINDS;
 use retirecraft_ops::pack_lists::{LIST_CONVERSION_PAIRS, LIST_TARGETS};
 use retirecraft_ops::queries::LIST_MILESTONES;
 use retirecraft_ops::scenarios::{SET_CONVERSIONS, SET_DRAWDOWN};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 /// The warning codes with which the projection sets a conversion aside: it does not run, in some years or at all.
 pub const CONVERSION_SET_ASIDE: [&str; 5] = [
@@ -107,9 +107,9 @@ pub struct DrawnModel {
     pub currency: String,
     /// Whether the amounts are in today's money.
     pub real: bool,
-    /// The conversions the projection set aside: each one's number, counted from 1, and the codes it was set aside
-    /// with. A conversion the warning does not name is under 0.
-    pub set_aside: BTreeMap<usize, Vec<String>>,
+    /// The conversions the projection set aside: each one's number, counted from 1. A conversion the warning does
+    /// not name is 0.
+    pub set_aside: BTreeSet<usize>,
 }
 
 impl DrawnModel {
@@ -135,14 +135,11 @@ impl DrawnModel {
                 conversion_tax: y.conversion.tax,
             })
             .collect();
-        let mut set_aside: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        let mut set_aside: BTreeSet<usize> = BTreeSet::new();
         for warning in run.warnings().iter().filter(|w| CONVERSION_SET_ASIDE.contains(&w.code.as_str())) {
             let at = warning.data.as_ref().and_then(|d| d.get("conversion")).and_then(serde_json::Value::as_u64);
             let number = at.and_then(|i| usize::try_from(i).ok()).map_or(0, |i| i + 1);
-            let codes = set_aside.entry(number).or_default();
-            if !codes.contains(&warning.code) {
-                codes.push(warning.code.clone());
-            }
+            set_aside.insert(number);
         }
         DrawnModel {
             accounts: ids.iter().map(|id| account(id)).collect(),
