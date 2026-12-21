@@ -238,6 +238,32 @@ fn a_us_couple_s_plan_starts_at_the_cited_survivor_share_and_projects_with_what_
     assert!(run("deterministic").unwrap()["periods"].as_array().is_some_and(|p| !p.is_empty()));
 }
 
+/// A couple on the flat test pack, which publishes no default of any kind, and a first plan with nothing entered but
+/// inflation.
+fn flat_couple() -> Value {
+    let person =
+        |id: &str, year: i32| json!({"id": id, "name": id, "birth": {"year": year, "month": 5, "day": 20}, "pack": {}});
+    let policy = json!({"retirement": {"year": 2030, "month": 1}, "life_expectancy_age": 90});
+    json!({
+        "name": "The Lees", "pack": "flat", "region": null, "currency": "USD", "as_of": {"year": 2026, "month": 1},
+        "people": [person("ann", 1964), person("bo", 1966)],
+        "scenario": {"name": "My plan", "people": {"ann": policy, "bo": policy}, "pack": {}, "assumptions": {"inflation": 0.025}}
+    })
+}
+
+#[test]
+fn a_couple_s_plan_on_a_pack_with_no_survivor_share_is_created_with_it_not_entered_and_the_run_says_so() {
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", flat_couple()).unwrap()["id"].as_str().unwrap().to_owned();
+    let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
+    assert_eq!(plan.assumptions.survivor_expense_factor, None, "no figure is invented");
+    assert_eq!(plan.assumptions.sources.survivor_expense_factor, AssumptionSource::NotEntered);
+    let refused = call(&session, "project", json!({"household": id, "scenario": plan.id, "method": "deterministic"}))
+        .unwrap_err();
+    assert_eq!(refused.code(), "assumption_not_entered");
+    assert_eq!(refused.data().unwrap()["assumption"], json!("survivor_expense_factor"));
+}
+
 #[test]
 fn a_tier_the_pack_gives_no_return_for_is_refused_by_name_and_so_is_every_monte_carlo_run() {
     let (_dir, session) = folder();

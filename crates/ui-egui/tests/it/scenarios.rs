@@ -605,7 +605,7 @@ fn the_survivor_share_is_reached_by_keyboard_named_by_its_label_and_says_its_sou
     // The line under the field is short; the full reference is the field's accessible description (and the line's
     // tooltip), so a screen reader reaches it from the field.
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(texts.iter().any(|t| t == "Your own figure. Published figure: 67% (DWP)"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Your own figure. Figure from DWP: 67%"), "{texts:?}");
     assert!(texts.iter().all(|t| !t.contains("S170")), "the full reference is not on the line: {texts:?}");
     let tree = window.tree();
     let field = tree
@@ -621,7 +621,7 @@ fn the_survivor_share_is_reached_by_keyboard_named_by_its_label_and_says_its_sou
     assert_eq!(source["Cited"]["source"], "S170", "typed by keyboard, the default is cited again: {source}");
     window.idle(4);
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(texts.iter().any(|t| t == "Published figure: 67% (DWP)"), "cited again, in short: {texts:?}");
+    assert!(texts.iter().any(|t| t == "Figure from DWP: 67%"), "cited again, in short: {texts:?}");
     Ok(())
 }
 
@@ -692,7 +692,7 @@ fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and
 
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     assert!(texts.iter().any(|t| t == "Not entered: the plan can't be projected."), "{texts:?}");
-    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Figure from")), "there is no published figure to name: {texts:?}");
 
     let label = "Spending that continues after the first death";
     let reached = tab_to(&mut window, label);
@@ -702,7 +702,7 @@ fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and
     window.idle(4);
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     assert!(texts.iter().any(|t| t == "Your own figure."), "{texts:?}");
-    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Figure from")), "there is no published figure to name: {texts:?}");
     Ok(())
 }
 

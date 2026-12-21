@@ -1471,7 +1471,7 @@ No scheduled change was found for New Jersey's rates or exclusions, or Virginia'
 
 Issue #593, the US counterpart of the UK's #394 (uk.md §21). docs/07 §11.8 and §19 q12 say a new plan starts from cited defaults, each shown beside its input with its source, which the user can change; an assumption with no citable source has no default. `describe-pack us` returned `"defaults": {"returns": {}, "volatility": {}}` and `"life_expectancy": []` on main at c08225a (run 2026-12-21). So a US plan had no inflation, which stops Monte Carlo (`assumption_not_entered`), and a US couple had no survivor share, which stops every run (docs/07 §11.8).
 
-Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.** Each subsection ends with a proposal, and §9 Q63–Q66 put the choices to the lead.
+Researched 2026-12-21 by the Rule Researcher. The lead decided Q63–Q66 on 2026-12-21 (§9). Each subsection ends with the proposal, and the decision is recorded beside it and in §20.5.
 
 **What this section is, and is not.**
 - These are figures that a public body publishes for a purpose of its own: a policy goal, the trust fund projections, a poverty measure. They are **not** recommendations, and RetireCraft does not say that any of them is right for a household (R17). The form says what each figure is and where it comes from, and nothing more.
@@ -1587,12 +1587,12 @@ The fields are the same as the UK's (uk.md §21.1; `crates/core/src/model/assump
 
 | Field | Proposed default | Source | What the figure measures | Status |
 |---|---|---|---|---|
-| `inflation` | **2.4%** (alternative 2.0%) | Trustees 2026, intermediate ultimate CPI-W [S145 pp. 12, 113] (alternative: FOMC longer-run goal, PCE [S146]) | a long-range projection assumption for the CPI-W (alternative: a policy goal on PCE) | for the lead (§9 Q63) |
-| `returns.very_conservative` | **none**, or **4.7%** | Trustees 2026, intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield; no default risk, no fee | for the lead (§9 Q64) |
+| `inflation` | **2.4%** (alternative 2.0%) | Trustees 2026, intermediate ultimate CPI-W [S145 pp. 12, 113] (alternative: FOMC longer-run goal, PCE [S146]) | a long-range projection assumption for the CPI-W (alternative: a policy goal on PCE) | decided 2026-12-21: 2.4% (§9 Q63) |
+| `returns.very_conservative` | **none**, or **4.7%** | Trustees 2026, intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield; no default risk, no fee | decided 2026-12-21: 4.7% on `very_conservative` only; the other tiers' returns are #614 (§9 Q64) |
 | every other tier's return | **none** | no primary source gives one (§20.3) | — | the user enters each |
 | `volatility`, `correlation` | **none** | no primary source gives one (§20.3) | — | the user enters them |
-| `survivor_expense_factor` | **0.71** (alternative 0.79) | Census SPM three-parameter scale [S149 §4.2.1] (alternative: Census 2025 thresholds [S150]) | one adult's need as a share of a couple's at the same standard of living; our division | for the lead (§9 Q65) |
-| life expectancy | §21 | NCHS United States Life Tables, 2024 [S147] | a period average age at death | for the lead (§9 Q66) |
+| `survivor_expense_factor` | **0.71** (alternative 0.79) | Census SPM three-parameter scale [S149 §4.2.1] (alternative: Census 2025 thresholds [S150]) | one adult's need as a share of a couple's at the same standard of living; our division | decided 2026-12-21: 0.71 (§9 Q65) |
+| life expectancy | §21 | NCHS United States Life Tables, 2024 [S147] | a period average age at death | decided 2026-12-21: NCHS 2024 Table 1, period, now; SSA cohort tables later (#611) (§9 Q66) |
 
 These are figures data under the yearly figures procedure, like the UK's (R4; `crates/juris-uk/src/defaults.rs`).
 
@@ -1933,15 +1933,19 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
 - **Q63. Inflation default (§20.2).** The options are 2.4%, the Trustees' intermediate ultimate CPI-W assumption [S145], or 2.0%, the Fed's longer-run goal on PCE [S146].
   - The Researcher proposes 2.4%. It is the official assumption for the index that the COLA and this field share.
   - 2.0% mirrors the UK's choice of a central bank target more closely.
+  - **Decided (lead, 2026-12-21):** 2.4%, the Trustees' intermediate CPI-W assumption [S145].
 - **Q64. Returns (§20.3).** No primary source gives a return for a mixed portfolio, or any volatility or correlation.
   - Does `very_conservative` take the Trustees' 4.7% nominal ultimate rate on trust fund Treasuries [S145 p. 123], labelled as a Treasury rate, or no default?
   - Every other tier, all volatility and the correlation have no default (proposed).
   - Does a cited plan's deterministic line use `Arithmetic`, as in the UK (uk.md §21.6 decision 4)?
+  - **Decided (lead, 2026-12-21):** 4.7% on `very_conservative` only, labelled as a Treasury rate. The other tiers' returns move to #614, because the lead later ruled that every tier in every pack gets a default. Volatility and correlation get none here. A cited plan's deterministic line uses `Arithmetic`: yes, as in the UK.
 - **Q65. Survivor share (§20.4).** The options are 0.71, from the SPM's two-adult scale of 1.41 [S149], or 0.79, the 2025 official thresholds' ratio for a householder 65 or over [S150]. Both are our division of published figures.
   - The Researcher proposes 0.71.
+  - **Decided (lead, 2026-12-21):** 0.71, from the SPM scale [S149]. The division is ours.
 - **Q66. Life expectancy (§21).** The available table is the NCHS 2024 **period** table [S147]. A period figure is likely about 0.7 to 0.9 year shorter at 65 than a cohort one, which flatters the plan.
   - The Researcher proposes Table 1 (total population), as published, rather than a blend of Tables 2 and 3.
   - Should someone fetch SSA's cohort tables from ssa.gov by hand, which automated requests cannot reach, to replace it with a cohort basis like the UK's?
+  - **Decided (lead, 2026-12-21):** the NCHS 2024 Table 1 period figures now, labelled as period figures. SSA cohort tables later (#611).
 ---
 
 ## 10. What it doesn't model
