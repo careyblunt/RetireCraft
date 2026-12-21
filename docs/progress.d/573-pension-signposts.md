@@ -1,0 +1,1 @@
+- Signposts between the hubs for the pension split: the account task says a pension that pays a yearly amount is added on Income and links to a new pension income there; the pension task says a pension pot is added on Assets and debts and links to a new account; a typed Income task kept over the link says why. A fixed pension's save reads the household fresh (#573).

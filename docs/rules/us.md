@@ -669,6 +669,7 @@ docs/07 Appendix A moves eelozano's `ContributionRule::FederalMaximum` to the US
 ## 12. Social Security
 
 ### 12.1 What the pack takes as input
+- **Where.** On Income, in "Add or change a pension income", as it pays a yearly amount (docs/07 §11.2, #570, #573).
 - **The primary insurance amount.** The pack does **not** compute it. The user enters each person's **benefit at full retirement age** (the primary insurance amount, PIA) in today's money, as on their Social Security statement (accepted, §9 Q17).
   - The pack does not compute the PIA formula (42 U.S.C. §415(a)), earnings records or bend points. None of them was read.
   - What the statement assumes about future earnings was not read either. ssa.gov refused every automated request on 2026-12-02 and 2026-12-03, so no ssa.gov page is cited.

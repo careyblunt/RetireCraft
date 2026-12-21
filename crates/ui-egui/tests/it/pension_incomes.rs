@@ -4,7 +4,10 @@
 //! sample (docs/07 §11.7 C11), and what a keyboard and a screen reader reach in it (C9, rule 21). The tests of the
 //! Accounts task's pension incomes (#461) moved here with them; the account task now holds accounts only.
 
-use crate::account_task::{field_value, model_of as accounts_of, press, shown, type_into};
+use crate::account_task::{
+    HEADING as ACCOUNT_HEADING, field_value, model_of as accounts_of, open_task as open_account_task, press, shown,
+    type_into,
+};
 use crate::accounts::{Got, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
 use crate::income::{control_names, shared_names};
 use craft::egui::accesskit::Role as AccessRole;
@@ -161,8 +164,7 @@ fn listed(window: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn the_question_lists_the_pension_incomes_by_name_with_their_kind_and_the_kind_choice_offers_the_pack_s_kinds()
--> Got<()> {
+fn the_question_lists_the_pension_incomes_by_name_with_their_kind_the_pack_s_before_the_fixed_amounts() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = model_of(&mut shell);
     let fixed = add_fixed(&mut model, &mut shell, "Works pension", 5_000.0)?;
@@ -1025,5 +1027,106 @@ fn in_the_what_if_mode_a_split_save_says_the_name_and_facts_were_held_not_saved(
     assert!(!said.iter().any(|s| s.contains("were saved")), "never as saved: {said:?}");
     let problem = model.pension_task().and_then(|t| t.problem.clone()).ok_or("the task stays open")?;
     assert!(problem.1.starts_with(held), "beside the decisions too: {}", problem.1);
+    Ok(())
+}
+
+/// The account task's line on where a pension income goes, and its link (#573): it opens Income's pension task on a new
+/// pension income, with the focus on its heading, which is said. Opening the Income hub alone fails it.
+#[test]
+fn the_account_task_s_link_opens_the_pension_task_on_a_new_one_with_its_heading_focused_and_said() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    open_account_task(&mut window);
+    let line = "A pension that pays a yearly amount";
+    assert!(shown(&window).iter().any(|t| t.starts_with(line)), "the task says where: {:?}", shown(&window));
+    let link = "Add a pension income on Income";
+    let reached = tab_to(&mut window, link);
+    assert!(focused_name(&window).starts_with(link), "Tab reaches the link: {reached:?}");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert_eq!(shell.borrow().model.view(), View::Income, "the link opens Income");
+    assert!(task_open(&window), "with the pension task open, not the hub alone: {:?}", shown(&window));
+    assert!(window.by_label("Add the pension income").is_some(), "on a new pension income: {:?}", shown(&window));
+    assert_eq!(focused_name(&window), HEADING, "the task's heading takes the focus");
+    assert!(said.iter().any(|s| s.starts_with(HEADING)), "and is said: {said:?}");
+    Ok(())
+}
+
+/// The pension task's line on where a pension pot goes, and its link (#573): it opens Assets and debts' account task on
+/// a new account, with the focus on its heading, which is said. Opening the hub alone fails it.
+#[test]
+fn the_pension_task_s_link_opens_the_account_task_on_a_new_one_with_its_heading_focused_and_said() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    open_task(&mut window);
+    let line = "A pension pot, with a balance you draw from, is added on Assets and debts.";
+    assert!(shown(&window).iter().any(|t| t == line), "the task says where: {:?}", shown(&window));
+    let link = "Add a pension pot on Assets and debts";
+    let reached = tab_to(&mut window, link);
+    assert!(focused_name(&window).starts_with(link), "Tab reaches the link: {reached:?}");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
+    assert!(window.by_label(ACCOUNT_HEADING).is_some(), "with the account task open: {:?}", shown(&window));
+    assert!(window.by_label("Add the account").is_some(), "on a new account: {:?}", shown(&window));
+    assert_eq!(focused_name(&window), ACCOUNT_HEADING, "the task's heading takes the focus");
+    assert!(said.iter().any(|s| s.starts_with(ACCOUNT_HEADING)), "and is said: {said:?}");
+    Ok(())
+}
+
+/// A link to the pension task while another Income task holds something typed keeps that task, puts the focus on its
+/// heading and says why, at its top and in the live region, as a link to the income task does (#573).
+#[test]
+fn the_account_task_s_link_keeps_a_typed_income_task_and_says_why() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let reached = tab_to(&mut window, crate::income::TILE);
+    assert!(focused_name(&window).starts_with(crate::income::TILE), "Tab reaches the tile: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    type_into(&mut window, "Name", "Typed here");
+    shell.borrow_mut().model.apply(Intent::Show(View::Accounts));
+    window.idle(4);
+    open_account_task(&mut window);
+    let link = "Add a pension income on Income";
+    let reached = tab_to(&mut window, link);
+    assert!(focused_name(&window).starts_with(link), "Tab reaches the link: {reached:?}");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert_eq!(shell.borrow().model.view(), View::Income, "the link opens Income");
+    assert_eq!(field_value(&window, "Name"), "Typed here", "what was typed is kept");
+    let heading = "Income: add or change an income";
+    assert_eq!(focused_name(&window), heading, "the kept task's heading takes the focus");
+    let kept = "Add or change an income is still open with what was typed";
+    assert!(said.iter().any(|s| s.starts_with(kept)), "the live region says why: {said:?}");
+    assert!(shown(&window).iter().any(|t| t.starts_with(kept)), "and the task's top: {:?}", shown(&window));
+    Ok(())
+}
+
+/// Whichever Income task holds something typed, a link to the pension task keeps it and says why, naming it (#573).
+#[test]
+fn a_link_to_the_pension_task_keeps_whichever_task_holds_something_typed_and_names_it() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    // The pension task itself.
+    let mut model = model_of(&mut shell);
+    choose(&mut model, &mut shell, SP);
+    edit(&mut model, &mut shell, |d| d.name = "Typed here".to_owned())?;
+    model.take_said();
+    act(&mut model, &mut shell, PensionIntent::Open);
+    assert_eq!(pack_draft(&model)?.name, "Typed here", "what was typed is kept");
+    let kept = "Add or change a pension income is still open with what was typed";
+    assert!(model.pension_task().and_then(|t| t.kept.as_deref()).is_some_and(|k| k.starts_with(kept)), "at its top");
+    assert!(model.take_said().iter().any(|s| s.starts_with(kept)), "and in the live region");
+    // The annuity task.
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    let mut draft = model.annuity_task().map(|t| t.draft.clone()).ok_or("the annuity task is open")?;
+    draft.rate = Some(0.05);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.take_said();
+    act(&mut model, &mut shell, PensionIntent::Open);
+    assert!(model.pension_task().is_none(), "the pension task does not open over it");
+    let kept = "Add or change an annuity purchase is still open with what was typed";
+    assert!(model.annuity_task().and_then(|t| t.kept.as_deref()).is_some_and(|k| k.starts_with(kept)), "at its top");
+    assert!(model.take_said().iter().any(|s| s.starts_with(kept)), "and in the live region");
     Ok(())
 }

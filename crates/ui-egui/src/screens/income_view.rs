@@ -200,7 +200,7 @@ struct Drawn {
     pension_tile: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
-    /// The annuity task's link to Assets and debts was pressed, to add a pension there.
+    /// The annuity or pension task's link to Assets and debts was pressed, to add a pension pot there.
     to_pensions: bool,
     /// The view of the output chosen this pass, when another was.
     output: Option<Output>,
@@ -461,6 +461,11 @@ impl IncomeScreen {
         }
         if pass::real(&ctx) && shell.take_form(AddForm::Income) {
             drawn.intents.push(IncomeIntent::OpenIncomeTask);
+        }
+        // Assets and debts' link to add a pension income: the pension task opens on a new one, or a task with something
+        // typed is kept and says why (#573).
+        if pass::real(&ctx) && shell.take_form(AddForm::PensionIncome) {
+            drawn.intents.push(IncomeIntent::Pension(PensionIntent::Open));
         }
         self.first = drawn.first;
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
@@ -723,6 +728,10 @@ impl IncomeScreen {
                 _ => None,
             };
             task_notices(ui, model, whole);
+            // Kept over a link to the pension task with what was typed: why, at the top of the task (#573).
+            if let Some(why) = &task.kept {
+                Notice::new(Tone::Info, why.clone()).show(ui);
+            }
             if let Some(which) = which_income(ui, model, task, *focus_choice) {
                 intents.push(IncomeIntent::ChooseIncome(which));
             }
@@ -793,6 +802,10 @@ impl IncomeScreen {
                 _ => None,
             };
             task_notices(ui, model, whole);
+            // Kept over a link to the pension task with what was typed: why, at the top of the task (#573).
+            if let Some(why) = &task.kept {
+                Notice::new(Tone::Info, why.clone()).show(ui);
+            }
             // With no pension, nothing can be bought yet: the task says so, and where to add one (rule 15).
             if model.pension_accounts().is_empty() {
                 Notice::new(
@@ -801,7 +814,7 @@ impl IncomeScreen {
                         .to_owned(),
                 )
                 .show(ui);
-                let link = flat::icon_button(tr("Add a pension on Assets and debts"), flat::ADD)
+                let link = flat::icon_button(tr("Add a pension pot on Assets and debts"), flat::ADD)
                     .description(tr("Opens Assets and debts with a new account's form."))
                     .show(ui);
                 to_pensions = link.clicks > 0;
@@ -851,6 +864,7 @@ impl IncomeScreen {
         out.remove_button = page.remove;
         out.first = page.frame.first;
         out.frame = Some(page.frame);
+        out.to_pensions |= page.to_pots;
     }
 
     /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
@@ -1417,15 +1431,19 @@ pub(super) enum StreamUse<'a> {
     Pension {
         /// A problem with who it is paid to.
         alert: Option<&'a str>,
+        /// The name of who it is paid to now ([`IncomeModel::person_name`]), for one who is not among the people.
+        paid_to: &'a str,
     },
 }
 
-/// Who a pension paying a fixed yearly amount can be paid to: each person, and "No one chosen" while no one is.
-fn paid_to_entries(people: &[PersonRow], current: Option<&str>) -> Vec<Entry<Option<String>>> {
+/// Who a pension paying a fixed yearly amount can be paid to: each person, and "No one chosen" while no one is. One
+/// paid to someone who is not among the people is named by `current_name`, the model's name for them, as the pack's
+/// kind's choice of who it is paid to names them.
+fn paid_to_entries(people: &[PersonRow], current: Option<&str>, current_name: &str) -> Vec<Entry<Option<String>>> {
     let mut entries: Vec<Entry<Option<String>>> =
         people.iter().map(|p| Entry::new(Some(p.id.clone()), p.name.clone())).collect();
     if !people.iter().any(|p| Some(p.id.as_str()) == current) {
-        let name = current.map_or_else(|| tr("No one chosen").to_owned(), str::to_owned);
+        let name = if current.is_some() { current_name.to_owned() } else { tr("No one chosen").to_owned() };
         entries.push(Entry::new(current.map(str::to_owned), name));
     }
     entries
@@ -1450,8 +1468,8 @@ pub(super) fn stream_body(
         }
         let owner = match use_ {
             StreamUse::Income => choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)),
-            StreamUse::Pension { alert } => {
-                let entries = paid_to_entries(cx.people, draft.owner.as_deref());
+            StreamUse::Pension { alert, paid_to } => {
+                let entries = paid_to_entries(cx.people, draft.owner.as_deref(), paid_to);
                 let alert = alert.map(str::to_owned);
                 choice_alerted(ui, tr("Paid to"), draft.owner.clone(), &entries, alert.as_ref()).0
             }
