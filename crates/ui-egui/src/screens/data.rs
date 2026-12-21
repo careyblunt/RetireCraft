@@ -1593,10 +1593,10 @@ impl IncomeCharacter {
         IncomeCharacter::TaxFree,
     ];
 
-    /// Every character offered for a new income, in the order a form lists them.
-    pub const ALL: [IncomeCharacter; 8] = [
+    /// Every character "Add or change an income" offers a new income, in the order it lists them. A defined-benefit
+    /// pension is offered in "Add or change a pension income", as a pension paying a fixed yearly amount (#572).
+    pub const ALL: [IncomeCharacter; 7] = [
         IncomeCharacter::Earnings,
-        IncomeCharacter::DefinedBenefit,
         IncomeCharacter::Annuity,
         IncomeCharacter::Rental,
         IncomeCharacter::Interest,

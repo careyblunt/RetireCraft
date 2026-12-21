@@ -3,8 +3,8 @@
 //!
 //! The screen is a hub (docs/ui-style-guide.md §2, #471, #480): the recorded balances' chart, with its way of grouping
 //! them and its total, then the task tiles, and nothing else. Each tile opens its task screen in the hub's place
-//! ([`TaskFrame`]): "Add or change an account" (#474), where pension incomes are added, changed and removed too (#461),
-//! "Record a balance" (#475) and "Add or change contributions" (#476).
+//! ([`TaskFrame`]): "Add or change an account" (#474), "Record a balance" (#475) and "Add or change contributions"
+//! (#476). Pension incomes are entered on Income (#572).
 
 use super::accounts::{
     AccountDraft, AccountField, AccountTask, AccountsIntent, AccountsModel, Grouping, Holding, HoldingKind,
@@ -21,7 +21,6 @@ use super::fields::{
     removal_question, series_chart_headed, text_field_at,
 };
 use super::needs::AddForm;
-use super::pension_income_view;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, tile_grid, which_item};
 use crate::flat;
 use crate::format::money;
@@ -41,7 +40,6 @@ use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 /// The Accounts screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -74,25 +72,20 @@ const CONTRIBUTIONS_ICON: IconId = IconId::new("plus");
 /// The key of the Accounts hub's tile grid.
 const TILES: &str = "retirecraft.accounts.tiles";
 
-/// The key prefix the task's fields keep what is typed under: the account's or the pension income's id, each with a
-/// mark of its own, or the new item mark with the draft's serial for a new one, so the fields of two drafts never share
-/// what is typed.
+/// The key prefix the task's fields keep what is typed under: the account's id, with a mark of its own, or the new
+/// item mark with the draft's serial for a new one, so the fields of two drafts never share what is typed.
 fn task_prefix(task: &AccountTask) -> String {
     match &task.which {
         Some(Holding::Account(id)) => format!("~{id}"),
-        Some(Holding::PensionIncome(id)) => format!("{INCOME}{id}"),
         None => format!("{NEW}{}", task.serial()),
     }
 }
-
-/// The mark of a pension income's key prefix in the task.
-const INCOME: &str = "^";
 
 /// The mark of a new item's key prefix in the task.
 const NEW: &str = "+";
 
 /// The kinds the task's kind choice offers, each named by the pack (P2): [`AccountsModel::task_kinds`], the account
-/// kinds and then the pension-income kinds (#461).
+/// kinds only (#572).
 fn kind_entries(model: &AccountsModel) -> Vec<Entry<HoldingKind>> {
     model.task_kinds().into_iter().map(|k| Entry::new(k.key, k.name)).collect()
 }
@@ -196,31 +189,17 @@ struct Shape<'a> {
     owner_alert: Option<&'a String>,
 }
 
-/// The task's kind (#461): for a new item, chosen among the pack's account kinds and its pension-income kinds
-/// ([`kind_entries`]), so choosing a pension-income kind makes the draft a pension income's; for an item chosen, shown
-/// as text, since its facts and its decisions belong to its kind, and an account is never made a pension income. The
-/// kind picked.
+/// The task's kind: for a new account, chosen among the pack's account kinds ([`kind_entries`]); for an account
+/// chosen, shown as text, since its facts and its decisions belong to its kind. The kind picked.
 fn task_kind_field(ui: &mut Ui, model: &AccountsModel, task: &AccountTask) -> Option<HoldingKind> {
     let draft = &task.draft;
-    let name = if task.of_income() { model.income_kind_name(&draft.kind) } else { model.kind_name(&draft.kind) };
     match &task.which {
         Some(Holding::Account(_)) => {
-            Text::new(trf("Kind: {kind}", &[("kind", &name)])).show(ui);
+            Text::new(trf("Kind: {kind}", &[("kind", &model.kind_name(&draft.kind))])).show(ui);
             Text::new(tr("To change the kind, remove the account and add it again.")).shade(Shade::Muted).show(ui);
             None
         }
-        Some(Holding::PensionIncome(_)) => {
-            Text::new(trf("Kind: {kind}", &[("kind", &name)])).show(ui);
-            None
-        }
-        None => {
-            let current = if draft.income {
-                HoldingKind::PensionIncome(draft.kind.clone())
-            } else {
-                HoldingKind::Account(draft.kind.clone())
-            };
-            choice(ui, tr("Kind"), current, &kind_entries(model))
-        }
+        None => choice(ui, tr("Kind"), HoldingKind::Account(draft.kind.clone()), &kind_entries(model)),
     }
 }
 
@@ -462,9 +441,7 @@ impl AccountsScreen {
     /// The question before a removal, while one is asked (C5).
     fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
-            let title =
-                if self.model.removing_income() { tr("Remove the pension income") } else { tr("Remove the account") };
-            match removal_question(ui, &removal, title) {
+            match removal_question(ui, &removal, tr("Remove the account")) {
                 Some(true) => out.intents.push(AccountsIntent::ConfirmRemove),
                 Some(false) => out.intents.push(AccountsIntent::CancelRemove),
                 None => {}
@@ -486,7 +463,7 @@ impl AccountsScreen {
             let tile = TaskTile {
                 icon: ACCOUNT_ICON,
                 title: tr("Add or change an account").to_owned(),
-                description: tr("Adds an account or a pension income, or changes or removes one.").to_owned(),
+                description: tr("Adds an account, or changes or removes one.").to_owned(),
                 status: self.model.tile_status(),
             };
             tiles.push((tile, Opens::Account));
@@ -526,12 +503,7 @@ impl AccountsScreen {
         let words = TaskWords {
             heading: tr("Accounts: add or change an account").to_owned(),
             back: trf("Back to {hub}", &[("hub", tr("Accounts"))]),
-            confirm: match (&task.which, task.of_income()) {
-                (Some(_), _) => tr("Save the changes"),
-                (None, true) => tr("Add the pension income"),
-                (None, false) => tr("Add the account"),
-            }
-            .to_owned(),
+            confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the account") }.to_owned(),
         };
         let AccountsScreen { model, buffers, frame, focus_choice, .. } = self;
         let model: &AccountsModel = model;
@@ -552,7 +524,7 @@ impl AccountsScreen {
             if let Some(why) = &task.kept {
                 Notice::new(Tone::Info, why.clone()).show(ui);
             }
-            let label = tr("Which account or pension income");
+            let label = tr("Which account");
             if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice, None) {
                 intents.push(AccountsIntent::ChooseHolding(which));
             }
@@ -561,13 +533,6 @@ impl AccountsScreen {
                 remove = Some(button);
                 if pressed {
                     intents.push(AccountsIntent::AskRemove(id.to_owned()));
-                }
-            }
-            if let Some(id) = task.income() {
-                let (button, pressed) = ask_remove_button(ui, tr("Remove the pension income…"));
-                remove = Some(button);
-                if pressed {
-                    intents.push(AccountsIntent::AskRemoveIncome(id.to_owned()));
                 }
             }
             if let Some(next) = task_fields(ui, model, buffers, task) {
@@ -762,7 +727,7 @@ struct Drawn {
     intents: Vec<AccountsIntent>,
     /// The button of the "Add or change an account" tile.
     tile: Option<Id>,
-    /// The task's Remove, for an account or a pension income chosen.
+    /// The task's Remove, for an account chosen.
     task_remove: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
@@ -808,18 +773,16 @@ fn reading_notices_of(ui: &mut Ui, model: &AccountsModel) {
     }
 }
 
-/// The task's fields (docs/ui-style-guide.md §4), under a group named for the item, or "New account" or "New pension
-/// income": first its kind (shown as text once it exists); then, for an account, its name, whose it is, how it is
-/// invested, and the fold of its fee, cost basis and kind's facts, and for a new account its kind's decisions in every
-/// plan and the balance to record with it; for a pension income, [`income_fields`]. Each is keyed under the task's
-/// prefix. The new draft when a field committed.
+/// The task's fields (docs/ui-style-guide.md §4), under a group named for the account, or "New account": first its
+/// kind (shown as text once it exists); then its name, whose it is, how it is invested, and the fold of its fee, cost
+/// basis and kind's facts, and for a new account its kind's decisions in every plan and the balance to record with it.
+/// Each is keyed under the task's prefix. The new draft when a field committed.
 fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: &AccountTask) -> Option<AccountDraft> {
     let draft = &task.draft;
     let prefix = task_prefix(task);
     let currency = model.currency().to_owned();
     let title = match &task.which {
         Some(which) => model.holding_name(which),
-        None if draft.income => tr("New pension income").to_owned(),
         None => tr("New account").to_owned(),
     };
     let owner_alert = match &task.problem {
@@ -842,20 +805,8 @@ fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: 
             owner_alert,
         };
         // The kind comes first: what else is asked depends on it.
-        match task_kind_field(ui, model, task) {
-            Some(HoldingKind::Account(kind)) => {
-                next.kind = kind;
-                next.income = false;
-            }
-            Some(HoldingKind::PensionIncome(kind)) => {
-                next.kind = kind;
-                next.income = true;
-            }
-            None => {}
-        }
-        if task.of_income() {
-            income_fields(ui, model, buffers, task, owner_alert, &mut next);
-            return Some(next);
+        if let Some(HoldingKind::Account(kind)) = task_kind_field(ui, model, task) {
+            next.kind = kind;
         }
         let mut to_fixed = draft.fixed_pending;
         apply_to_draft(&mut next, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed));
@@ -897,40 +848,6 @@ fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: 
         Some(next)
     });
     next.filter(|next| next != draft)
-}
-
-/// A pension income's fields in the task (#461), as [`pension_income_view::fields`] shows them, keyed under the task's
-/// prefix. Each committed edit is put into `next`.
-fn income_fields(
-    ui: &mut Ui,
-    model: &AccountsModel,
-    buffers: &mut Buffers,
-    task: &AccountTask,
-    owner_alert: Option<&String>,
-    next: &mut AccountDraft,
-) {
-    let draft = &task.draft;
-    let prefix = task_prefix(task);
-    let owners = owner_entries(model, &draft.owner);
-    let paid_to = model.person_name(&draft.owner);
-    let decisions = model.task_decisions(task);
-    let alerts = if decisions.is_some() { model.task_alerts() } else { BTreeMap::new() };
-    let plan = model.plan().map(|p| (p.id.clone(), p.name.clone())).unwrap_or_default();
-    let about = pension_income_view::About {
-        prefix: &prefix,
-        existing: task.which.is_some(),
-        kind: model.income_kind(&draft.kind),
-        owners: &owners,
-        paid_to: &paid_to,
-        owner_alert,
-        decisions,
-        alerts,
-        plan: (&plan.0, &plan.1),
-        currency: model.currency(),
-    };
-    let mut income = next.pension_income();
-    pension_income_view::fields(ui, buffers, &about, &draft.pension_income(), &mut income);
-    next.put_pension_income(income);
 }
 
 /// Puts what the settings form committed into the task's draft.

@@ -47,6 +47,8 @@ pub mod override_task;
 pub mod override_task_view;
 pub mod pension_income;
 pub mod pension_income_view;
+pub mod pension_task;
+pub mod pension_task_view;
 pub mod rule_hub;
 pub mod rule_task;
 pub mod rule_task_view;

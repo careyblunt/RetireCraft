@@ -1,0 +1,1 @@
+- Pension incomes move to Income, in a new "Add or change a pension income" task beside "Add or change an income": the pack's pension-income kinds, then a pension paying a fixed yearly amount; the account task holds accounts only, and the income task no longer offers the defined-benefit character (#572, the lead's ruling #570).

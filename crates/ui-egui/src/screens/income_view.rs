@@ -1,11 +1,12 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): its output, then the grid of its two task tiles, and
+//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): its output, then the grid of its three task tiles, and
 //! nothing else. The output is the timeline, or, chosen with "View" in its panel, the income by year (#539,
-//! [`super::income_by_year`]); the choice is the view's own and changes nothing in the household. "Add or change an income" and "Add or change an annuity purchase" (#456) each open their task screen
-//! in the hub's place ([`TaskFrame`]). People are changed on Households and Plans (#457), entitlements on Assets and
-//! debts (#458).
+//! [`super::income_by_year`]); the choice is the view's own and changes nothing in the household. "Add or change an
+//! income", "Add or change a pension income" (#572, [`super::pension_task_view`]) and "Add or change an annuity
+//! purchase" (#456) each open their task screen in the hub's place ([`TaskFrame`]). People are changed on Households
+//! and Plans (#457).
 
 use super::cash_flow::CashFlowRun;
 use super::chart_parts::{AxisRow, Overline};
@@ -15,14 +16,16 @@ use super::data::{AnnuityAmount, AnnuityItem, Boundary, Growth, IncomeCharacter,
 use super::event_fields::Anchors;
 use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, Ctx, Held, Number, NumberInput, Questions, SeriesChart,
-    about_count, boundary_field, choice, choice_at, field_key, form, number_field, questions_fold, reading_notices,
-    removal_question, series_chart_headed, text_field, timeline_chart_headed,
+    about_count, boundary_field, choice, choice_alerted, choice_at, field_key, form, number_field, questions_fold,
+    reading_notices, removal_question, series_chart_headed, text_field, timeline_chart_headed,
 };
 use super::income::{
     AnnuityDraft, AnnuityField, AnnuityTask, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item,
     PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
+use super::pension_task::{PensionDraft, PensionField, PensionIntent, PensionTask};
+use super::pension_task_view;
 use super::spending_view::{RunWords, chart_run_status, said_warnings, source};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, WhichItem, tile_grid, which_item};
 use crate::flat;
@@ -47,6 +50,7 @@ use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_charts::Series;
 use retirecraft_money::Style;
+use retirecraft_ops::edit::REMOVE_ENTITLEMENT;
 use retirecraft_ops::scenarios::REMOVE_STREAM;
 use std::collections::BTreeMap;
 
@@ -96,6 +100,9 @@ pub enum Output {
 /// The icon of the "Add or change an income" tile: the rail's Income icon.
 const INCOME_ICON: IconId = IconId::new("layers");
 
+/// The icon of the "Add or change a pension income" tile: an income paid at its time, year after year.
+const PENSION_ICON: IconId = IconId::new("calendar");
+
 /// The icon of the "Add or change an annuity purchase" tile: income bought once, then paid again and again.
 const ANNUITY_ICON: IconId = IconId::new("refresh");
 
@@ -109,6 +116,8 @@ enum Task {
     Income,
     /// "Add or change an annuity purchase".
     Annuity,
+    /// "Add or change a pension income" (#572).
+    Pension,
 }
 
 /// The key prefix the task's fields keep what is typed under: the income's id, or the new item mark for a new one, so
@@ -129,9 +138,15 @@ fn annuity_prefix(task: &AnnuityTask) -> String {
     }
 }
 
-/// The task whose list removal `op` removes from.
-fn task_of_removal(op: &str) -> Task {
-    if op == REMOVE_STREAM { Task::Income } else { Task::Annuity }
+/// The task whose list removal `op` removes from, with the pension task open or not (`pension`): a pension paying a
+/// fixed yearly amount is an income stream, removed from the pension task.
+fn task_of_removal(op: &str, pension: bool) -> Task {
+    match op {
+        REMOVE_ENTITLEMENT => Task::Pension,
+        REMOVE_STREAM if pension => Task::Pension,
+        REMOVE_STREAM => Task::Income,
+        _ => Task::Annuity,
+    }
 }
 
 /// The title of the question that asks before removing from `task`'s list.
@@ -139,6 +154,7 @@ fn removal_title(task: Task) -> &'static str {
     match task {
         Task::Income => tr("Remove the income"),
         Task::Annuity => tr("Remove the annuity purchase"),
+        Task::Pension => tr("Remove the pension income"),
     }
 }
 
@@ -180,6 +196,8 @@ struct Drawn {
     tile: Option<Id>,
     /// The button of the "Add or change an annuity purchase" tile.
     annuity_tile: Option<Id>,
+    /// The button of the "Add or change a pension income" tile.
+    pension_tile: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
     /// The annuity task's link to Assets and debts was pressed, to add a pension there.
@@ -198,6 +216,7 @@ impl Drawn {
         match task {
             Task::Income => self.tile,
             Task::Annuity => self.annuity_tile,
+            Task::Pension => self.pension_tile,
         }
     }
 }
@@ -353,6 +372,8 @@ fn anchors_of(model: &IncomeModel) -> Anchors {
     anchors
 }
 
+/// The characters "Taxed as" offers: [`IncomeCharacter::ALL`], and `current` when it is not among them. A
+/// defined-benefit pension is not among them: it is a pension income, entered in its own task (#572).
 fn character_entries(current: &str) -> Vec<Entry<String>> {
     let mut entries: Vec<Entry<String>> =
         IncomeCharacter::ALL.into_iter().map(|c| Entry::new(c.code(), character_words(c))).collect();
@@ -475,13 +496,26 @@ impl IncomeScreen {
             shell.apply(Intent::RerunCashFlow);
         }
         let task_before = self.open_task();
-        let opens_task =
-            drawn.intents.iter().any(|i| matches!(i, IncomeIntent::OpenIncomeTask | IncomeIntent::OpenAnnuityTask));
-        let confirms_task =
-            drawn.intents.iter().any(|i| matches!(i, IncomeIntent::ConfirmIncome | IncomeIntent::ConfirmAnnuity));
+        let opens_task = drawn.intents.iter().any(|i| {
+            matches!(
+                i,
+                IncomeIntent::OpenIncomeTask
+                    | IncomeIntent::OpenAnnuityTask
+                    | IncomeIntent::Pension(PensionIntent::Open)
+            )
+        });
+        let confirms_task = drawn.intents.iter().any(|i| {
+            matches!(
+                i,
+                IncomeIntent::ConfirmIncome
+                    | IncomeIntent::ConfirmAnnuity
+                    | IncomeIntent::Pension(PensionIntent::Confirm)
+            )
+        });
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, IncomeIntent::CancelRemove | IncomeIntent::ConfirmRemove));
-        let removed_from = self.model.removal().map(|r| task_of_removal(r.op));
+        let pension_open = self.model.pension_task().is_some();
+        let removed_from = self.model.removal().map(|r| task_of_removal(r.op, pension_open));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -506,10 +540,11 @@ impl IncomeScreen {
 
     /// The task open, and the key prefix its fields keep what is typed under.
     fn open_task(&self) -> Option<(Task, String)> {
-        match (self.model.income_task(), self.model.annuity_task()) {
-            (Some(task), _) => Some((Task::Income, task_prefix(task))),
-            (None, Some(task)) => Some((Task::Annuity, annuity_prefix(task))),
-            (None, None) => None,
+        match (self.model.income_task(), self.model.annuity_task(), self.model.pension_task()) {
+            (Some(task), _, _) => Some((Task::Income, task_prefix(task))),
+            (None, Some(task), _) => Some((Task::Annuity, annuity_prefix(task))),
+            (None, None, Some(task)) => Some((Task::Pension, pension_task_view::prefix(task))),
+            (None, None, None) => None,
         }
     }
 
@@ -517,6 +552,7 @@ impl IncomeScreen {
     fn task_changed(&self) -> bool {
         self.model.income_task().is_some_and(IncomeTask::changed)
             || self.model.annuity_task().is_some_and(AnnuityTask::changed)
+            || self.model.pension_task().is_some_and(PensionTask::changed)
     }
 
     /// Whether the hub offers the views of its output (#539): while the plan has something that pays income. Without,
@@ -555,6 +591,11 @@ impl IncomeScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.pension_task().cloned() {
+            self.pension_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         if let Some(problem) = self.model.problem() {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
@@ -575,7 +616,7 @@ impl IncomeScreen {
     /// The question before a removal, while one is asked (C5).
     fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
-            let title = removal_title(task_of_removal(removal.op));
+            let title = removal_title(task_of_removal(removal.op, self.model.pension_task().is_some()));
             match removal_question(ui, &removal, title) {
                 Some(true) => out.intents.push(IncomeIntent::ConfirmRemove),
                 Some(false) => out.intents.push(IncomeIntent::CancelRemove),
@@ -585,14 +626,14 @@ impl IncomeScreen {
     }
 
     /// The hub's task tiles (docs/ui-style-guide.md §3), offered while the household has a scenario to hold what they
-    /// add; without one the timeline says why. "Add or change an income", then "Add or change an annuity purchase",
-    /// which says what it needs first while there is no pension to buy from and no purchase. `annuity_attention` is
-    /// what needs attention among the purchases, from the projection.
+    /// add; without one the timeline says why. "Add or change an income", then "Add or change a pension income" beside
+    /// it (#572), then "Add or change an annuity purchase", which says what it needs first while there is no pension to
+    /// buy from and no purchase. `annuity_attention` is what needs attention among the purchases, from the projection.
     fn tiles(&self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
         if self.model.scenario().is_none() {
             return;
         }
-        let count = self.model.streams().len();
+        let count = self.model.income_streams().len();
         let status = match (self.model.income_attention(), count) {
             (Some(why), _) => TileStatus::Attention(why),
             (None, 0) => TileStatus::Nothing,
@@ -607,6 +648,15 @@ impl IncomeScreen {
                 status,
             },
         )];
+        tiles.push((
+            Task::Pension,
+            TaskTile {
+                icon: PENSION_ICON,
+                title: tr("Add or change a pension income").to_owned(),
+                description: tr("Adds a pension that pays a yearly amount, or changes or removes one.").to_owned(),
+                status: self.model.pension_tile_status(),
+            },
+        ));
         // The annuity tile is always offered: with no pension and no purchase it says what it needs, and its task
         // says where to add a pension (#466 review).
         let purchases = self.model.annuities().len();
@@ -638,11 +688,13 @@ impl IncomeScreen {
             match task {
                 Task::Income => out.tile = button,
                 Task::Annuity => out.annuity_tile = button,
+                Task::Pension => out.pension_tile = button,
             }
             if shown.pressed == Some(at) {
                 out.intents.push(match task {
                     Task::Income => IncomeIntent::OpenIncomeTask,
                     Task::Annuity => IncomeIntent::OpenAnnuityTask,
+                    Task::Pension => IncomeIntent::Pension(PensionIntent::Open),
                 });
             }
         }
@@ -787,6 +839,20 @@ impl IncomeScreen {
         out.frame = Some(drawn);
     }
 
+    /// The "Add or change a pension income" task screen (#572), drawn by [`pension_task_view::page`].
+    fn pension_page(&mut self, ui: &mut Ui, task: &PensionTask, out: &mut Drawn) {
+        let names = self.model.names();
+        let people = self.model.people().to_vec();
+        let anchors = anchors_of(&self.model);
+        let IncomeScreen { model, buffers, held, frame, focus_choice, .. } = self;
+        let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: Some(&anchors) };
+        let page = pension_task_view::page(ui, model, &mut cx, frame, *focus_choice, task);
+        out.intents.extend(page.intents);
+        out.remove_button = page.remove;
+        out.first = page.frame.first;
+        out.frame = Some(page.frame);
+    }
+
     /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
     /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
     fn settle_task(&mut self, ctx: &craft::egui::Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
@@ -796,17 +862,23 @@ impl IncomeScreen {
         // field in the same pass.
         let income = self.model.income_task();
         let annuity = self.model.annuity_task();
+        let pension = self.model.pension_task();
         let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
             IncomeIntent::EditIncome(draft) => income.map(|t| t.differs(draft)),
             IncomeIntent::EditAnnuity(draft) => annuity.map(|t| t.differs(draft)),
+            IncomeIntent::Pension(PensionIntent::Edit(draft)) => pension.map(|t| t.differs(draft)),
             _ => None,
         });
         let typed = edited.unwrap_or_else(|| self.task_changed());
         // Another item chosen while something is typed for this one asks first (docs/ui-style-guide.md §4).
-        let chosen = drawn
-            .intents
-            .iter()
-            .position(|i| matches!(i, IncomeIntent::ChooseIncome(_) | IncomeIntent::ChooseAnnuity(_)));
+        let chosen = drawn.intents.iter().position(|i| {
+            matches!(
+                i,
+                IncomeIntent::ChooseIncome(_)
+                    | IncomeIntent::ChooseAnnuity(_)
+                    | IncomeIntent::Pension(PensionIntent::Choose(_))
+            )
+        });
         if typed && let Some(at) = chosen {
             self.switching = Some(drawn.intents.remove(at));
             self.frame.ask_switch(ctx);
@@ -818,10 +890,12 @@ impl IncomeScreen {
             Some(TaskEnd::Confirm) => drawn.intents.push(match task {
                 Task::Income => IncomeIntent::ConfirmIncome,
                 Task::Annuity => IncomeIntent::ConfirmAnnuity,
+                Task::Pension => IncomeIntent::Pension(PensionIntent::Confirm),
             }),
             Some(TaskEnd::Leave) => drawn.intents.push(match task {
                 Task::Income => IncomeIntent::CloseIncomeTask,
                 Task::Annuity => IncomeIntent::CloseAnnuityTask,
+                Task::Pension => IncomeIntent::Pension(PensionIntent::Close),
             }),
             Some(TaskEnd::Switch) => {
                 if let Some(choose) = self.switching.take() {
@@ -889,6 +963,21 @@ impl IncomeScreen {
                 AnnuityField::Rise => Some(field_key(&prefix, 5)),
                 AnnuityField::Share => Some(field_key(&prefix, 6)),
                 AnnuityField::Whole => None,
+            };
+            if let Some(key) = key {
+                self.buffers.alert(&key, why.clone());
+            }
+        }
+        // The pension task's name, and a fixed yearly amount's amount, each beside its field; who it is paid to is said
+        // beside its choice as the task is drawn, and each unanswered decision beside it.
+        if let Some(task) = self.model.pension_task().cloned()
+            && let Some((field, why)) = &task.problem
+        {
+            let prefix = pension_task_view::prefix(&task);
+            let key = match (field, &task.draft) {
+                (PensionField::Name, _) => Some(field_key(&prefix, 1)),
+                (PensionField::Amount, PensionDraft::Fixed(_)) => Some(field_key(&prefix, 2)),
+                _ => None,
             };
             if let Some(key) = key {
                 self.buffers.alert(&key, why.clone());
@@ -1130,7 +1219,7 @@ fn purchase_outcome(ui: &mut Ui, model: &IncomeModel, purchase: Option<&(Purchas
 
 /// The notices at the top of a task: what was read of the household, a refusal of the command, and `whole`, a problem
 /// with the task as a whole. A problem with a field is said beside it.
-fn task_notices(ui: &mut Ui, model: &IncomeModel, whole: Option<&str>) {
+pub(super) fn task_notices(ui: &mut Ui, model: &IncomeModel, whole: Option<&str>) {
     if let Some(reading) = model.reading() {
         reading_notices(ui, reading);
     }
@@ -1284,13 +1373,14 @@ fn annuity_fields(
 }
 
 /// The task's first question (docs/ui-style-guide.md §4): which of the current plan's incomes it changes, each by its
-/// name with its yearly amount, or a new one. One Tab stop, whose arrows move between the choices. The income chosen,
-/// when the choice changed.
+/// name with its yearly amount, or a new one. One Tab stop, whose arrows move between the choices. A pension paying a
+/// fixed yearly amount is not among them: it is changed in its own task (#572). The income chosen, when the choice
+/// changed.
 fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool) -> Option<Option<String>> {
     let label = trf("Which income in {scenario}", &[("scenario", &model.scenario_name())]);
     let currency = model.currency();
     let items: Vec<WhichItem<String>> = model
-        .streams()
+        .income_streams()
         .iter()
         .map(|stream| WhichItem {
             key: stream.id.clone(),
@@ -1301,10 +1391,8 @@ fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool
     which_item(ui, &label, &items, true, &task.which, focus, None)
 }
 
-/// An income's fields, as its task holds them (docs/ui-style-guide.md §4), under a group named `title`: its name, whose
-/// it is, its yearly amount, when it starts and ends, how it rises and how it is taxed; then, folded, what the amount
-/// stands for and the share that continues after the owner's death (#429 rows 39 and 40, #432). Each is keyed under
-/// `prefix`. The new draft when a field committed.
+/// An income's fields, as its task holds them (docs/ui-style-guide.md §4), under a group named `title`: those of
+/// [`stream_body`], for an income. The new draft when a field committed.
 fn stream_fields(
     ui: &mut Ui,
     cx: &mut Ctx<'_>,
@@ -1314,11 +1402,61 @@ fn stream_fields(
     currency: &str,
 ) -> Option<StreamDraft> {
     let next = form(ui, outline::SUBSECTION_LEVEL, title, |ui| {
+        Some(stream_body(ui, cx, prefix, draft, currency, StreamUse::Income))
+    });
+    next.filter(|next| next != draft)
+}
+
+/// What a stream's fields are for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamUse<'a> {
+    /// An income of "Add or change an income": whose it is, the household's among the choices, and how it is taxed.
+    Income,
+    /// A pension paying a fixed yearly amount, of "Add or change a pension income" (#572): who it is paid to, one of the
+    /// household's people, with `alert` said beside it. It is taxed as a defined-benefit pension, so that is not asked.
+    Pension {
+        /// A problem with who it is paid to.
+        alert: Option<&'a str>,
+    },
+}
+
+/// Who a pension paying a fixed yearly amount can be paid to: each person, and "No one chosen" while no one is.
+fn paid_to_entries(people: &[PersonRow], current: Option<&str>) -> Vec<Entry<Option<String>>> {
+    let mut entries: Vec<Entry<Option<String>>> =
+        people.iter().map(|p| Entry::new(Some(p.id.clone()), p.name.clone())).collect();
+    if !people.iter().any(|p| Some(p.id.as_str()) == current) {
+        let name = current.map_or_else(|| tr("No one chosen").to_owned(), str::to_owned);
+        entries.push(Entry::new(current.map(str::to_owned), name));
+    }
+    entries
+}
+
+/// A stream's fields, keyed under `prefix`: its name, whose it is (for a pension, who it is paid to), its yearly
+/// amount, when it starts and ends, how it rises and, for an income, how it is taxed; then, folded, what the amount
+/// stands for and the share that continues after the owner's death (#429 rows 39 and 40, #432). The draft with what
+/// was committed.
+pub(super) fn stream_body(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    prefix: &str,
+    draft: &StreamDraft,
+    currency: &str,
+    use_: StreamUse<'_>,
+) -> StreamDraft {
+    {
         let mut next = draft.clone();
         if let Some(name) = text_field(ui, tr("Name"), cx.buffers, &field_key(prefix, 1), &draft.name) {
             next.name = name;
         }
-        if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
+        let owner = match use_ {
+            StreamUse::Income => choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)),
+            StreamUse::Pension { alert } => {
+                let entries = paid_to_entries(cx.people, draft.owner.as_deref());
+                let alert = alert.map(str::to_owned);
+                choice_alerted(ui, tr("Paid to"), draft.owner.clone(), &entries, alert.as_ref()).0
+            }
+        };
+        if let Some(owner) = owner {
             // A share continues only after the death of the one person the income belongs to.
             if owner.is_none() {
                 next.survivor = None;
@@ -1341,8 +1479,9 @@ fn stream_fields(
         if let Some(growth) = growth_field(ui, cx, &field_key(prefix, 5), &draft.growth) {
             next.growth = growth;
         }
-        if let Some(character) =
-            choice(ui, tr("Taxed as"), draft.character.clone(), &character_entries(&draft.character))
+        if use_ == StreamUse::Income
+            && let Some(character) =
+                choice(ui, tr("Taxed as"), draft.character.clone(), &character_entries(&draft.character))
         {
             next.character = character;
         }
@@ -1365,10 +1504,13 @@ fn stream_fields(
             alerts: vec![share_key.clone()],
             body: &mut body,
         };
-        questions_fold(ui, &field_key(prefix, 7), tr("Advanced: about this income"), questions, cx.buffers);
-        Some(next)
-    });
-    next.filter(|next| next != draft)
+        let fold = match use_ {
+            StreamUse::Income => tr("Advanced: about this income"),
+            StreamUse::Pension { .. } => tr("Advanced: about this pension income"),
+        };
+        questions_fold(ui, &field_key(prefix, 7), fold, questions, cx.buffers);
+        next
+    }
 }
 
 /// What a stream's yearly amount is in, as its field's help says, by what the amount stands for.

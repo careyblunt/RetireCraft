@@ -3,8 +3,9 @@
 //! `set_policy` and `remove_entitlement`, which the CLI and MCP use too (AGENTS.md rule 14). Plain Rust: no egui. Their
 //! fields' view is [`super::pension_income_view`].
 //!
-//! The module knows nothing of the task it is part of (#571). That task holds the draft, and is the [`Host`] the
-//! commands report to: what they announce, why one was refused, and when the task closes.
+//! The module knows nothing of the task it is part of (#571). That task, Income's "Add or change a pension income"
+//! (#572, [`super::pension_task`]), holds the draft, and is the [`Host`] the commands report to: what they announce, why
+//! one was refused, and when the task closes.
 
 use super::common::{Outcome, PendingRemoval, Reading, commit, new_id, read_household, scenario_names};
 use super::data::{
@@ -21,7 +22,7 @@ use retirecraft_ops::scenarios::SET_POLICY;
 use serde_json::{Map, Value};
 
 /// A pension income as a task's draft holds it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PensionIncomeDraft {
     /// Its name.
     pub name: String,
