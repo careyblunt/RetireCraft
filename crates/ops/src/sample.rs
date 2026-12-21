@@ -9,6 +9,10 @@
 //! `fixtures/households/uk-england-couple.yaml` and `uk-scotland-single.yaml`: invented demo households, written for
 //! this repository (AGENTS.md rule 24; `ATTRIBUTION.md` has their rows). Every person, balance and forecast in them is
 //! made up. No tax figure is in them: the UK pack's built-in figures supply every rate, band and allowance.
+//!
+//! The two US samples (#552) are in the registry too, because the US pack is built into this crate; the window offers
+//! them only where it offers the US pack (#164). They are `fixtures/households/us-illinois-couple.yaml` and
+//! `us-texas-single.yaml`, invented and written for this repository in the same way, with `ATTRIBUTION.md` rows.
 
 use std::path::Path;
 
@@ -52,6 +56,12 @@ pub const SAMPLES: &[Sample] = &[
         pack: "uk",
         text: include_str!("../../../fixtures/households/uk-scotland-single.yaml"),
     },
+    Sample {
+        id: US_ILLINOIS_COUPLE,
+        pack: "us",
+        text: include_str!("../../../fixtures/households/us-illinois-couple.yaml"),
+    },
+    Sample { id: US_TEXAS_SINGLE, pack: "us", text: include_str!("../../../fixtures/households/us-texas-single.yaml") },
 ];
 
 /// The England sample's id: a couple near retirement, with a scenario that retires at 60 and one at 67.
@@ -59,6 +69,12 @@ pub const UK_ENGLAND_COUPLE: &str = "uk-england-couple";
 
 /// The Scotland sample's id: one Scottish taxpayer.
 pub const UK_SCOTLAND_SINGLE: &str = "uk-scotland-single";
+
+/// The Illinois sample's id: a married couple filing jointly, in a state with an income tax.
+pub const US_ILLINOIS_COUPLE: &str = "us-illinois-couple";
+
+/// The Texas sample's id: one person filing single, in a state with no income tax.
+pub const US_TEXAS_SINGLE: &str = "us-texas-single";
 
 /// The sample with id `id`.
 pub fn sample(id: &str) -> Option<&'static Sample> {
