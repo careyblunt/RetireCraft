@@ -443,22 +443,15 @@ fn margins(ui: &mut Ui, model: &InspectorModel) {
     }
     for margin in &model.margin_rows() {
         let rate = rate(margin.rate);
-        let text = match (margin.person.is_empty(), margin.next_threshold) {
-            (true, Some(more)) => trf(
-                "Joint return: {rate} on more taxable income of the kind a pension or retirement account pays, until {more} more.",
-                &[("rate", &rate), ("more", &amount(model, more))],
+        let who = if margin.household { tr("Household").to_owned() } else { margin.person.clone() };
+        let text = match margin.next_threshold {
+            Some(more) => trf(
+                "{person}: {rate} on the next amount of pension or retirement-account income, until {more} more.",
+                &[("person", &who), ("rate", &rate), ("more", &amount(model, more))],
             ),
-            (true, None) => trf(
-                "Joint return: {rate} on more taxable income of the kind a pension or retirement account pays, however much more there is.",
-                &[("rate", &rate)],
-            ),
-            (false, Some(more)) => trf(
-                "{person}: {rate} on more taxable income of the kind a pension or retirement account pays, until {more} more.",
-                &[("person", &margin.person), ("rate", &rate), ("more", &amount(model, more))],
-            ),
-            (false, None) => trf(
-                "{person}: {rate} on more taxable income of the kind a pension or retirement account pays, however much more there is.",
-                &[("person", &margin.person), ("rate", &rate)],
+            None => trf(
+                "{person}: {rate} on the next amount of pension or retirement-account income, however much more there is.",
+                &[("person", &who), ("rate", &rate)],
             ),
         };
         Text::new(text).show(ui);

@@ -15,7 +15,7 @@ use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{households, sample, scenarios};
 use retirecraft_ui::format::money;
-use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
+use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow, MarginRow};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -59,7 +59,13 @@ fn explain_year_reads_as_its_typed_result() -> Got<()> {
 
 /// The inspector's model of a year whose tax is `tax`, with a line charging each of `amounts`.
 fn inspected(tax: f64, amounts: &[f64]) -> InspectorModel {
-    let line = |amount: &f64| LineRow { label: String::new(), person: String::new(), base: 1000.0, amount: *amount };
+    let line = |amount: &f64| LineRow {
+        label: String::new(),
+        person: String::new(),
+        household: true,
+        base: 1000.0,
+        amount: *amount,
+    };
     InspectorModel {
         index: 0,
         label: String::new(),
@@ -367,7 +373,7 @@ fn the_inspector_names_its_tables_and_says_what_it_does_not_show() -> Got<()> {
     assert_eq!(duplicates(&window, &CONTROLS), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(past_the_edge(&window), Vec::<String>::new(), "everything fits 1280 wide");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(texts.iter().any(|t| t.contains("pension or retirement account pays")), "each person's margin: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("retirement-account income")), "each person's margin: {texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("Not shown yet")), "the bands say they are not shown");
     assert!(texts.iter().any(|t| t.starts_with("Income by character and by person is not shown")));
     Ok(())
@@ -425,10 +431,40 @@ fn a_joint_return_has_one_marginal_line_and_two_people_filing_apart_have_one_eac
     assert!(model.margins.len() > 1, "the couple has a margin each: {:?}", model.margins);
     assert_eq!(model.margin_rows().len(), 1, "one for the joint return");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    let said = texts.iter().filter(|t| t.contains("pension or retirement account pays")).count();
+    let said = texts.iter().filter(|t| t.contains("retirement-account income")).count();
     assert_eq!(said, 1, "{texts:?}");
     let (_dir, window, _shell) = landed(View::TaxYear)?;
-    let said = window.texts().iter().filter(|t| t.text.contains("pension or retirement account pays")).count();
+    let said = window.texts().iter().filter(|t| t.text.contains("retirement-account income")).count();
     assert!(said > 1, "each person of the England couple has a line");
     Ok(())
+}
+
+#[test]
+fn equal_margins_merge_into_one_row_only_on_a_return_the_household_shares() {
+    let margin = |person: &str| MarginRow {
+        person: person.to_owned(),
+        household: false,
+        rate: 0.2,
+        next_threshold: Some(5000.0),
+    };
+    let line = |person: &str, household: bool| LineRow {
+        label: String::new(),
+        person: person.to_owned(),
+        household,
+        base: 1000.0,
+        amount: 200.0,
+    };
+    let mut model = inspected(400.0, &[200.0, 200.0]);
+    model.margins = vec![margin("Ana"), margin("Bo")];
+    // Each person files alone, and one has an empty name: the same margins stay a row each.
+    model.lines = vec![line("Ana", false), line("", false)];
+    assert_eq!(model.margin_rows().len(), 2, "people filing apart keep a row each");
+    // One return the household shares: one row, the household's.
+    model.lines = vec![line("", true)];
+    let rows = model.margin_rows();
+    assert_eq!(rows.len(), 1, "a shared return has one row");
+    assert!(rows.iter().all(|r| r.household));
+    // A shared return whose people differ keeps both.
+    model.margins[1].rate = 0.4;
+    assert_eq!(model.margin_rows().len(), 2, "different margins are not merged");
 }
