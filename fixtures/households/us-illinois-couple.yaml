@@ -111,7 +111,7 @@ accounts:
   pack:
     coverage: family
     hdhp_coverage: true
-- id: joint-brokerage
+- id: brokerage
   owner: jordan
   name: Brokerage account
   kind: us.taxable
@@ -126,9 +126,9 @@ accounts:
     cost_basis: 60000.0
     source: Manual
   pack: {}
-- id: joint-savings
+- id: savings
   owner: casey
-  name: Joint savings
+  name: Savings
   kind: us.savings
   role: Cash
   fee: 0.0
@@ -186,7 +186,7 @@ properties:
   pack: {}
 events:
 - id: college
-  name: Help with a child's college costs
+  name: Help a grown child with college costs
   category: Education
   about: null
   start:
@@ -311,13 +311,13 @@ scenarios:
       one_time: []
       employer: null
       pack: {}
-    joint-brokerage:
+    brokerage:
       contributions: []
       one_time: []
       employer: null
       pack:
         dividend_yield: 0.015
-    joint-savings:
+    savings:
       contributions: []
       one_time: []
       employer: null
@@ -431,10 +431,10 @@ scenarios:
       rule: Stack
       stack:
       - source:
-          Account: joint-savings
+          Account: savings
         floor: 10000.0
       - source:
-          Account: joint-brokerage
+          Account: brokerage
         floor: 0.0
     - id: after-retiring
       name: After Jordan retires
@@ -444,10 +444,10 @@ scenarios:
       rule: Stack
       stack:
       - source:
-          Account: joint-savings
+          Account: savings
         floor: 10000.0
       - source:
-          Account: joint-brokerage
+          Account: brokerage
         floor: 0.0
       - source:
           Kind: us.trad_401k

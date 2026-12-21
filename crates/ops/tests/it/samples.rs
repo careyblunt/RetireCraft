@@ -52,7 +52,35 @@ fn each_uk_sample_is_a_labelled_uk_household_that_projects_without_a_refusal() {
     }
 }
 
-/// The US samples (#552): each is a labelled US household that runs without a shortfall and pays federal tax.
+/// Whether a warning says a contribution limit turned money away or moved it: the US pack's limit codes end in `_limit`,
+/// and every warning about money a rule would not take names the amount `refused` or says it was `credited` instead.
+fn is_a_limit(w: &retirecraft_ops::warning::OpWarning) -> bool {
+    let data = w.data.as_ref();
+    w.code.ends_with("_limit")
+        || data.is_some_and(|d| d.get("refused").is_some() || d.get("outcome").is_some_and(|o| o == "credited"))
+}
+
+/// The tax a year's explanation shows on lines that are not the federal return's.
+fn state_tax(explained: &Value) -> f64 {
+    let lines = explained["tax"]["lines"].as_array().unwrap();
+    lines
+        .iter()
+        .filter(|l| !l["label"].as_str().unwrap().starts_with("Federal"))
+        .map(|l| l["amount"].as_f64().unwrap())
+        .sum()
+}
+
+fn federal_tax(explained: &Value) -> f64 {
+    let lines = explained["tax"]["lines"].as_array().unwrap();
+    lines
+        .iter()
+        .filter(|l| l["label"].as_str().unwrap().starts_with("Federal"))
+        .map(|l| l["amount"].as_f64().unwrap())
+        .sum()
+}
+
+/// The US samples (#552): each is a labelled US household that runs without a shortfall or a contribution over a
+/// limit, and pays federal tax in 2027.
 #[test]
 fn each_us_sample_is_a_labelled_us_household_that_projects_without_a_shortfall() {
     for id in US {
@@ -66,9 +94,25 @@ fn each_us_sample_is_a_labelled_us_household_that_projects_without_a_shortfall()
             let out = project(&session, id, &scenario.id);
             assert!(out.periods.iter().all(|p| p.shortfall == 0.0), "{id} {} runs short", scenario.id);
             assert!(!out.warnings.iter().any(|w| w.code == "depleted"), "{id} {}", scenario.id);
-            assert!(out.periods.iter().any(|p| p.taxes > 0.0), "{id} {} pays tax", scenario.id);
+            let limits: Vec<&str> = out.warnings.iter().filter(|w| is_a_limit(w)).map(|w| w.code.as_str()).collect();
+            assert!(limits.is_empty(), "{id} {} asks for more than a limit allows: {limits:?}", scenario.id);
+            let explained = explain(&session, id, &scenario.id, 2027);
+            assert!(federal_tax(&explained) > 0.0, "{id} {} pays federal tax in 2027", scenario.id);
         }
     }
+}
+
+/// Illinois taxes the couple's pay in 2027 and Texas has no state income tax: the state part of the year differs.
+#[test]
+fn the_illinois_sample_pays_state_income_tax_and_the_texas_sample_does_not() {
+    let year = |id: &str| {
+        let household = sample::household_of(id).unwrap();
+        explain(&held(id), id, &household.scenarios[0].id, 2027)
+    };
+    let illinois = year(sample::US_ILLINOIS_COUPLE);
+    assert!(state_tax(&illinois) > 0.0, "{:?}", labels(&illinois));
+    let texas = year(sample::US_TEXAS_SINGLE);
+    assert!(state_tax(&texas) == 0.0, "{:?}", labels(&texas));
 }
 
 #[test]
