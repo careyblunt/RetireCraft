@@ -21,6 +21,7 @@ use super::fields::{
     removal_question, series_chart_headed, text_field_at,
 };
 use super::needs::AddForm;
+use super::pension_income_view;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, tile_grid, which_item};
 use crate::flat;
 use crate::format::money;
@@ -39,7 +40,8 @@ use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
-use serde_json::{Map, Value};
+use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The Accounts screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -897,9 +899,8 @@ fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: 
     next.filter(|next| next != draft)
 }
 
-/// A pension income's fields in the task (#461): its name; who it is paid to, chosen for a new one and fixed once it
-/// is added; its kind's facts, the advanced ones in a fold; and its kind's decisions, in every plan for a new one and in
-/// this plan for one chosen. Each committed edit is put into `next`.
+/// A pension income's fields in the task (#461), as [`pension_income_view::fields`] shows them, keyed under the task's
+/// prefix. Each committed edit is put into `next`.
 fn income_fields(
     ui: &mut Ui,
     model: &AccountsModel,
@@ -910,72 +911,26 @@ fn income_fields(
 ) {
     let draft = &task.draft;
     let prefix = task_prefix(task);
-    let existing = task.which.is_some();
-    let currency = model.currency().to_owned();
-    if let (Some(name), _) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name) {
-        next.name = name;
-    }
-    if existing {
-        Text::new(trf("Paid to {owner}", &[("owner", &model.person_name(&draft.owner))])).show(ui);
-        Text::new(tr("To change who is paid or the kind, remove the pension income and add it again."))
-            .shade(Shade::Muted)
-            .show(ui);
-    } else if let (Some(owner), _) =
-        choice_alerted(ui, tr("Paid to"), draft.owner.clone(), &owner_entries(model, &draft.owner), owner_alert)
-    {
-        next.owner = owner;
-    }
-    let kind = model.income_kind(&draft.kind);
-    if kind.is_none() {
-        let why = tr("The pack has no such pension-income kind, so its facts can't be shown.");
-        Notice::new(Tone::Warn, why.to_owned()).show(ui);
-    }
-    let fields = kind.map(|k| k.fields.clone()).unwrap_or_default();
-    let pack = Value::Object(draft.pack.clone());
-    let key = field_key(&format!("{prefix}/{}", draft.kind), 4);
-    let title = if existing { tr("Advanced: about this pension income") } else { tr("Advanced: new pension income") };
-    put_edits(&mut next.pack, pack_form_with(ui, &key, &fields, &pack, buffers, &currency, Folded::plain(title)));
-    // Its decisions: a required one starts unanswered, and the confirm waits for it and says so beside it.
-    let Some(decisions) = model.task_decisions(task) else { return };
-    let policy = Value::Object(draft.policy.clone());
-    let key = field_key(&format!("{prefix}/{}", draft.kind), 8);
-    for (name, why) in model.task_alerts() {
-        buffers.alert(&format!("{key}/{name}"), why);
-    }
+    let owners = owner_entries(model, &draft.owner);
+    let paid_to = model.person_name(&draft.owner);
+    let decisions = model.task_decisions(task);
+    let alerts = if decisions.is_some() { model.task_alerts() } else { BTreeMap::new() };
     let plan = model.plan().map(|p| (p.id.clone(), p.name.clone())).unwrap_or_default();
-    let (heading, help, fold, scope) = if existing {
-        (
-            trf("Decisions in {plan}", &[("plan", &plan.1)]),
-            tr("A change here applies to this plan only."),
-            tr("Advanced: decisions in this plan"),
-            plan.0.as_str(),
-        )
-    } else {
-        (
-            tr("Decisions in every plan").to_owned(),
-            tr("Each plan is given these for the pension income."),
-            tr("Advanced: decisions in every plan"),
-            "",
-        )
+    let about = pension_income_view::About {
+        prefix: &prefix,
+        existing: task.which.is_some(),
+        kind: model.income_kind(&draft.kind),
+        owners: &owners,
+        paid_to: &paid_to,
+        owner_alert,
+        decisions,
+        alerts,
+        plan: (&plan.0, &plan.1),
+        currency: model.currency(),
     };
-    // The decisions in this plan are the plan's, so their fold is kept by it: one closed in a plan is not carried to
-    // another.
-    let edits = form(ui, outline::SUBSECTION_LEVEL + 1, &heading, |ui| {
-        Text::new(help).shade(Shade::Muted).show(ui);
-        pack_form_with(ui, &key, decisions, &policy, buffers, &currency, Folded::plain(fold).in_scope(scope))
-    });
-    put_edits(&mut next.policy, edits);
-}
-
-/// Puts a pack form's committed edits into `values`: an emptied or hidden field is taken out.
-fn put_edits(values: &mut Map<String, Value>, edits: Vec<(String, Value)>) {
-    for (name, value) in edits {
-        if value.is_null() {
-            values.remove(&name);
-        } else {
-            values.insert(name, value);
-        }
-    }
+    let mut income = next.pension_income();
+    pension_income_view::fields(ui, buffers, &about, &draft.pension_income(), &mut income);
+    next.put_pension_income(income);
 }
 
 /// Puts what the settings form committed into the task's draft.
