@@ -1,0 +1,1 @@
+- US Verifier, part 2 (#84): independent cases for each modelled state's tax at retiree incomes, Appendix E's US cases 9–12 through a run, and port equivalence with eelozano's own expected values and the first year of its golden projection; all agree, and the differences from eelozano are listed in `docs/verifier/us-2026.md`.
