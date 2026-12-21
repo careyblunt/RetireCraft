@@ -171,17 +171,19 @@ fn a_dollar_moved_to_a_qualified_dividend_costs_three_cents_only_between_z_and_t
 // ---- Federal: the senior deduction and the NIIT -------------------------------------------------
 
 #[test]
-fn a_joint_return_with_one_spouse_over_65_has_one_senior_deduction_phased_by_6_percent() {
-    // 26 U.S.C. §151(d)(5)(C); Schedule 1-A (2026) lines 37–43. Joint, MAGI $200,000; a was born in
-    // 1958 (65 or over), b in 1966. One addition for age: $32,200 + $1,650 = $33,850. One senior
-    // deduction: $6,000 − 6% × ($200,000 − $150,000) = $3,000. TI = $200,000 − $33,850 − $3,000 =
-    // $163,150; tax $11,600 + 22% × $62,350 = $25,317. In the phase-out a dollar costs 22% × 1.06.
-    let couple = rules_for(&[person("a", (1958, 3, 1)), person("b", (1966, 9, 9))], joint());
-    let result = tax_2026(&couple, &["a", "b"], &income(&[("b", Character::PensionTaxable, 200_000.0)]));
-    assert!(close(result.total, 25_317.0), "{}", result.total);
-    assert!(line(&result, "Federal deduction for seniors").is_some_and(|(b, _)| close(b, 3_000.0)));
+fn a_joint_return_with_both_spouses_over_65_phases_each_senior_deduction_by_6_percent() {
+    // 26 U.S.C. §151(d)(5)(C); Schedule 1-A (2026) lines 37–43. Joint, MAGI $220,000; a was born in
+    // 1958 and b in 1959 (both 65 or over), each a qualified individual. Two additions for age:
+    // $32,200 + 2 × $1,650 = $35,500. Each $6,000 is reduced by 6% of MAGI over $150,000, $4,200,
+    // leaving $1,800 each: $3,600. TI = $220,000 − $35,500 − $3,600 = $180,900; tax $11,600 + 22% ×
+    // ($180,900 − $100,800) = $11,600 + $17,622 = $29,222. In the phase-out a dollar of MAGI
+    // takes 6 cents off each deduction, so it costs 22% × 1.12 = 24.64%.
+    let couple = rules_for(&[person("a", (1958, 3, 1)), person("b", (1959, 9, 9))], joint());
+    let result = tax_2026(&couple, &["a", "b"], &income(&[("b", Character::PensionTaxable, 220_000.0)]));
+    assert!(close(result.total, 29_222.0), "{}", result.total);
+    assert!(line(&result, "Federal deduction for seniors").is_some_and(|(b, _)| close(b, 3_600.0)));
     let margin = result.margins.get("a").map(|m| m.marginal_rate).unwrap_or(0.0);
-    assert!((margin - 0.22 * 1.06).abs() < 1e-6, "{margin}");
+    assert!((margin - 0.22 * 1.12).abs() < 1e-6, "{margin}");
 }
 
 #[test]
@@ -260,7 +262,9 @@ fn a_loss_carried_forward_reduces_the_next_year_s_net_gain_for_the_niit() {
 
 #[test]
 fn pub_915_example_3_taxes_6275_of_10000_on_a_joint_return() {
-    // IRS Publication 915 (2026), Example 3 and its filled-in Worksheet 1: joint; benefits $10,000;
+    // IRS Publication 915 (2026), Example 3 and its filled-in Worksheet 1: joint; benefits $10,000
+    // (the example's are the SSEB portion of railroad tier 1 benefits, Form RRB-1099 box 5, which
+    // §86 taxes as Social Security; entered here as Social Security);
     // a pension of $38,000 and $2,500 of interest on line 3 ($2,300 taxable plus $200 of savings
     // bond interest excluded on Form 8815, which the worksheet adds back). Line 6 $45,500 over
     // $32,000 is $13,500; the $12,000 tier leaves $1,500; 50% of $12,000 is $6,000, capped at line 2
@@ -656,10 +660,10 @@ fn the_widow_s_limit_applies_after_the_reduction_for_the_survivor_s_age() {
     assert!(close(widow_benefit(2_000.0, 0.70, 0.715), 1_430.0));
 }
 
-/// a, born 2 March 1960, claims at 62 in March 2022 and dies at 75 in March 2035; b, born 15 April
-/// 1975, survives. a's PIA is $3,000 a month.
+/// a, born 2 March 1960, claims at 62 in March 2022 and dies at 70 in March 2030; b, born 15 April
+/// 1975, survives and is 60 five years later. a's PIA is $3,000 a month.
 fn widow_household() -> Household {
-    let a = Who { life_expectancy: 75, ..person("a", (1960, 3, 2)) };
+    let a = Who { life_expectancy: 70, ..person("a", (1960, 3, 2)) };
     let mut h = household(&[a, person("b", (1975, 4, 15))], Some("tx"), Vec::new(), joint());
     h.entitlements.push(
         serde_json::from_value(json!({
@@ -682,11 +686,10 @@ fn a_survivor_at_60_of_an_early_claimer_is_reduced_for_age_and_not_held_to_the_l
     // you meet all other requirements", not a month throughout which (contrast 404.311(a)(2) for
     // the own benefit), and 404.335(c) needs "at least 60". At 60 the reduction is the full 28.5%:
     // $3,000 × 0.715 = $2,145, under the limit of $2,475 (82½%), so $2,145 a month (POMS RS
-    // 00615.320 A.3). a dies in March 2035, so a stream from `AtDeath` starts in April 2035 too
-    // (timeline.rs: the month after the death month).
+    // 00615.320 A.3). a dies in March 2030, five years earlier, so the benefit waits for b's age,
+    // not the death: it starts in April 2035, not April 2030.
     let found: Vec<CashFlowStream> = rules(&plan(&widow_household())).entitlement_streams().streams;
     let survivor = found.iter().find(|s| s.id == "ss_a.survivor").unwrap();
-    let april = [StreamBoundary::Date(ym(2035, 4)), StreamBoundary::AtDeath("a".to_owned())];
-    assert!(april.contains(&survivor.start), "{:?}", survivor.start);
+    assert_eq!(survivor.start, StreamBoundary::Date(ym(2035, 4)));
     assert!(close(survivor.annual_amount, 2_145.0 * 12.0), "{}", survivor.annual_amount);
 }
