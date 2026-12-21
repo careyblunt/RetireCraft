@@ -11,7 +11,7 @@
 //! made up. No tax figure is in them: the UK pack's built-in figures supply every rate, band and allowance.
 //!
 //! The two US samples (#552) are in the registry too, because the US pack is built into this crate; the window offers
-//! them only where it offers the US pack (#164). They are `fixtures/households/us-illinois-couple.yaml` and
+//! them with the US pack (#553). They are `fixtures/households/us-illinois-couple.yaml` and
 //! `us-texas-single.yaml`, invented and written for this repository in the same way, with `ATTRIBUTION.md` rows.
 
 use std::path::Path;

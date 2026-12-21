@@ -10,7 +10,6 @@ use craft::ui::testing::access::violations;
 use retirecraft::app::App;
 use retirecraft::launch::{Launch, View};
 use retirecraft::settings::open;
-use retirecraft_ui::packs::offered;
 use retirecraft_ui::shell::key_overrides;
 
 /// The window in `language`, drawn for a few frames.
@@ -179,9 +178,8 @@ fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
     for sample in retirecraft_ops::sample::SAMPLES {
         let Ok(household) = sample.household() else { panic!("{} reads", sample.id) };
         let mut window = window("en-US");
-        // Start lists only the samples of a pack the window offers (#164); `retirecraft-ui`'s tests check the others
-        // are left out.
-        if sample.id == retirecraft_ops::sample::ID || !offered(sample.pack) {
+        // The default build, the one released, offers the samples of every pack, the US ones included (#553).
+        if sample.id == retirecraft_ops::sample::ID {
             continue;
         }
         // The sample choice offers it by name, and Go opens the one chosen.
