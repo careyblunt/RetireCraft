@@ -26,3 +26,5 @@ mod support;
 mod tax;
 #[cfg(test)]
 mod validation;
+#[cfg(test)]
+mod verifier;
