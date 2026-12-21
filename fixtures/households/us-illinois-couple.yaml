@@ -1,0 +1,475 @@
+# An invented household for the US pack, in Illinois: no real person, and every figure made up for demo use (#552).
+# Written for this repository, not taken from a person's plan or any other product. Tax figures are not here: the
+# pack's built-in figures supply them. A married couple filing jointly, with a 401(k) of each kind, both kinds of IRA,
+# an HSA, a taxable account, Social Security for each, and a home with a mortgage.
+schema_version: 1
+id: us-illinois-couple
+name: 'Sample: Illinois couple'
+sample: true
+jurisdiction:
+  pack: us
+  region: il
+currency: USD
+as_of:
+  year: 2026
+  month: 1
+people:
+- id: jordan
+  name: Jordan (sample)
+  birth:
+    year: 1966
+    month: 4
+    day: 14
+  pack:
+    active_participant: true
+- id: casey
+  name: Casey (sample)
+  birth:
+    year: 1968
+    month: 11
+    day: 2
+  pack:
+    active_participant: true
+dependants: []
+accounts:
+- id: jordan-401k
+  owner: jordan
+  name: Jordan 401(k)
+  kind: us.trad_401k
+  role: PreTaxPension
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 410000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: casey-roth-401k
+  owner: casey
+  name: Casey Roth 401(k)
+  kind: us.roth_401k
+  role: TaxFreeWrapper
+  fee: 0.004
+  allocation: Aggressive
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 95000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    contribution_basis: 70000.0
+- id: casey-ira
+  owner: casey
+  name: Casey traditional IRA
+  kind: us.trad_ira
+  role: PreTaxPension
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 130000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: jordan-roth-ira
+  owner: jordan
+  name: Jordan Roth IRA
+  kind: us.roth_ira
+  role: TaxFreeWrapper
+  fee: 0.003
+  allocation: Aggressive
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 68000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    contribution_basis: 42000.0
+- id: jordan-hsa
+  owner: jordan
+  name: Family HSA
+  kind: us.hsa
+  role: HealthWrapper
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 24000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    coverage: family
+    hdhp_coverage: true
+- id: brokerage
+  owner: jordan
+  name: Brokerage account
+  kind: us.taxable
+  role: Taxable
+  fee: 0.002
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 85000.0
+    cost_basis: 60000.0
+    source: Manual
+  pack: {}
+- id: savings
+  owner: casey
+  name: Savings
+  kind: us.savings
+  role: Cash
+  fee: 0.0
+  allocation: VeryConservative
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 25000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+liabilities:
+- id: mortgage
+  name: Home mortgage
+  kind: Mortgage
+  owners:
+  - - jordan
+    - 0.5
+  - - casey
+    - 0.5
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 182000.0
+  rate:
+  - from:
+      year: 2026
+      month: 1
+    annual_rate: 0.0425
+  repayment:
+    Payment:
+      monthly: 1950.0
+  secured_on: home
+properties:
+- id: home
+  name: Family home
+  usage: MainHome
+  owners:
+  - - jordan
+    - 0.5
+  - - casey
+    - 0.5
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    value: 465000.0
+  cost_basis: null
+  growth:
+    Inflation:
+      floor: null
+      cap: null
+  pack: {}
+events:
+- id: college
+  name: Help a grown child with college costs
+  category: Education
+  about: null
+  start:
+    Date:
+      year: 2027
+      month: 8
+  end:
+    For:
+      months: 48
+  effects:
+  - Flow:
+      direction: Expense
+      annual_amount: 15000.0
+      growth:
+        Inflation:
+          floor: null
+          cap: null
+      class: Essential
+      character: Earnings
+      counterparty: null
+  note: ''
+- id: kitchen
+  name: Kitchen remodel
+  category: Home
+  about: null
+  start:
+    Date:
+      year: 2028
+      month: 5
+  end: null
+  effects:
+  - LumpSum:
+      direction: Expense
+      amount: 30000.0
+      real: true
+      character: Earnings
+      account: null
+      counterparty: null
+  note: ''
+entitlements:
+- id: jordan-ss
+  owner: jordan
+  name: Jordan Social Security
+  kind: us.social_security
+  pack:
+    benefit_at_full_retirement_age: 2850.0
+- id: casey-ss
+  owner: casey
+  name: Casey Social Security
+  kind: us.social_security
+  pack:
+    benefit_at_full_retirement_age: 2100.0
+sources: []
+scenarios:
+- id: retire-at-65
+  name: Retire at 65
+  people:
+    jordan:
+      retirement:
+        year: 2031
+        month: 4
+      life_expectancy_age: 92
+    casey:
+      retirement:
+        year: 2033
+        month: 11
+      life_expectancy_age: 94
+  accounts:
+    jordan-401k:
+      contributions:
+      - id: jordan-deferral
+        name: Jordan deferral
+        rule:
+          PercentOfEarnings:
+            percent: 0.1
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: jordan
+      one_time: []
+      employer:
+        fixed_percent: 0.0
+        tiers:
+        - employee_percent: 0.06
+          match_percent: 0.5
+      pack: {}
+    casey-roth-401k:
+      contributions:
+      - id: casey-deferral
+        name: Casey Roth deferral
+        rule:
+          PercentOfEarnings:
+            percent: 0.08
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: casey
+      one_time: []
+      employer: null
+      pack: {}
+    casey-ira:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    jordan-roth-ira:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    jordan-hsa:
+      contributions:
+      - id: hsa-saving
+        name: HSA contribution
+        rule:
+          FlatAmount:
+            amount: 6000.0
+            growth: None
+        start: PlanStart
+        end:
+          AtRetirement: jordan
+      one_time: []
+      employer: null
+      pack: {}
+    brokerage:
+      contributions: []
+      one_time: []
+      employer: null
+      pack:
+        dividend_yield: 0.015
+    savings:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    jordan-ss:
+      pack:
+        claim_month:
+          year: 2033
+          month: 4
+    casey-ss:
+      pack:
+        claim_month:
+          year: 2038
+          month: 11
+  streams:
+  - id: jordan-pay
+    name: Jordan pay
+    owner: jordan
+    direction: Income
+    annual_amount: 98000.0
+    start: PlanStart
+    end:
+      AtRetirement: jordan
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: casey-pay
+    name: Casey pay
+    owner: casey
+    direction: Income
+    annual_amount: 72000.0
+    start: PlanStart
+    end:
+      AtRetirement: casey
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 52000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: travel
+    name: Travel
+    owner: null
+    direction: Expense
+    annual_amount: 8000.0
+    start: PlanStart
+    end:
+      AtAge:
+      - Person: jordan
+      - 80
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Discretionary
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown:
+    Phased:
+    - id: savings-first
+      name: Savings first
+      start:
+        Boundary: PlanStart
+      rule: Stack
+      stack:
+      - source:
+          Account: savings
+        floor: 10000.0
+      - source:
+          Account: brokerage
+        floor: 0.0
+    - id: after-retiring
+      name: After Jordan retires
+      start:
+        Boundary:
+          AtRetirement: jordan
+      rule: Stack
+      stack:
+      - source:
+          Account: savings
+        floor: 10000.0
+      - source:
+          Account: brokerage
+        floor: 0.0
+      - source:
+          Kind: us.trad_401k
+        floor: 0.0
+      - source:
+          Kind: us.trad_ira
+        floor: 0.0
+      - source:
+          Kind: us.roth_401k
+        floor: 0.0
+      - source:
+          Kind: us.roth_ira
+        floor: 0.0
+      - source:
+          Account: jordan-hsa
+        floor: 0.0
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack:
+    filing_status: married_filing_jointly
+  display:
+    real: true

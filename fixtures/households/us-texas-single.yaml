@@ -1,0 +1,360 @@
+# An invented household for the US pack, in Texas: no real person, and every figure made up for demo use (#552).
+# Written for this repository, not taken from a person's plan or any other product. Tax figures are not here: the
+# pack's built-in figures supply them, and Texas has no state income tax. One person filing single, with a
+# traditional 401(k), a Roth IRA, an HSA, a taxable account, Social Security, and a home with a mortgage.
+schema_version: 1
+id: us-texas-single
+name: 'Sample: Texas single person'
+sample: true
+jurisdiction:
+  pack: us
+  region: tx
+currency: USD
+as_of:
+  year: 2026
+  month: 1
+people:
+- id: riley
+  name: Riley (sample)
+  birth:
+    year: 1963
+    month: 7
+    day: 19
+  pack:
+    active_participant: true
+dependants: []
+accounts:
+- id: riley-401k
+  owner: riley
+  name: Riley 401(k)
+  kind: us.trad_401k
+  role: PreTaxPension
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 520000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: riley-roth-ira
+  owner: riley
+  name: Riley Roth IRA
+  kind: us.roth_ira
+  role: TaxFreeWrapper
+  fee: 0.003
+  allocation: Aggressive
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 45000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    contribution_basis: 30000.0
+- id: riley-hsa
+  owner: riley
+  name: Riley HSA
+  kind: us.hsa
+  role: HealthWrapper
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 12000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    coverage: self_only
+    hdhp_coverage: true
+- id: riley-brokerage
+  owner: riley
+  name: Brokerage account
+  kind: us.taxable
+  role: Taxable
+  fee: 0.002
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 60000.0
+    cost_basis: 48000.0
+    source: Manual
+  pack: {}
+- id: riley-savings
+  owner: riley
+  name: Savings
+  kind: us.savings
+  role: Cash
+  fee: 0.0
+  allocation: VeryConservative
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 18000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+liabilities:
+- id: mortgage
+  name: Home mortgage
+  kind: Mortgage
+  owners:
+  - - riley
+    - 1.0
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 96000.0
+  rate:
+  - from:
+      year: 2026
+      month: 1
+    annual_rate: 0.035
+  repayment:
+    Term:
+      ends:
+        year: 2034
+        month: 6
+  secured_on: home
+properties:
+- id: home
+  name: Home
+  usage: MainHome
+  owners:
+  - - riley
+    - 1.0
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    value: 340000.0
+  cost_basis: null
+  growth:
+    Inflation:
+      floor: null
+      cap: null
+  pack: {}
+events:
+- id: car
+  name: Replace the car
+  category: Other
+  about: null
+  start:
+    Date:
+      year: 2029
+      month: 9
+  end: null
+  effects:
+  - LumpSum:
+      direction: Expense
+      amount: 32000.0
+      real: true
+      character: Earnings
+      account: null
+      counterparty: null
+  note: ''
+entitlements:
+- id: riley-ss
+  owner: riley
+  name: Riley Social Security
+  kind: us.social_security
+  pack:
+    benefit_at_full_retirement_age: 2450.0
+sources: []
+scenarios:
+- id: retire-at-66
+  name: Retire at 66
+  people:
+    riley:
+      retirement:
+        year: 2029
+        month: 7
+      life_expectancy_age: 90
+  accounts:
+    riley-401k:
+      contributions:
+      - id: riley-deferral
+        name: Riley deferral
+        rule:
+          PercentOfEarnings:
+            percent: 0.08
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: riley
+      one_time: []
+      employer:
+        fixed_percent: 0.03
+        tiers: []
+      pack: {}
+    riley-roth-ira:
+      contributions:
+      - id: roth-ira-saving
+        name: Roth IRA contribution
+        rule:
+          FlatAmount:
+            amount: 6000.0
+            growth: None
+        start: PlanStart
+        end:
+          AtRetirement: riley
+      one_time: []
+      employer: null
+      pack: {}
+    riley-hsa:
+      contributions:
+      - id: hsa-saving
+        name: HSA contribution
+        rule:
+          FlatAmount:
+            amount: 4000.0
+            growth: None
+        start: PlanStart
+        end:
+          AtAge:
+          - Person: riley
+          - 65
+      one_time: []
+      employer: null
+      pack: {}
+    riley-brokerage:
+      contributions: []
+      one_time: []
+      employer: null
+      pack:
+        dividend_yield: 0.015
+    riley-savings:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    riley-ss:
+      pack:
+        claim_month:
+          year: 2030
+          month: 7
+  streams:
+  - id: riley-pay
+    name: Riley pay
+    owner: riley
+    direction: Income
+    annual_amount: 88000.0
+    start: PlanStart
+    end:
+      AtRetirement: riley
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 40000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: hobbies
+    name: Hobbies and trips
+    owner: null
+    direction: Expense
+    annual_amount: 6000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Discretionary
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown:
+    Phased:
+    - id: savings-first
+      name: Savings first
+      start:
+        Boundary: PlanStart
+      rule: Stack
+      stack:
+      - source:
+          Account: riley-savings
+        floor: 8000.0
+      - source:
+          Account: riley-brokerage
+        floor: 0.0
+    - id: after-retiring
+      name: After retiring
+      start:
+        Boundary:
+          AtRetirement: riley
+      rule: Stack
+      stack:
+      - source:
+          Account: riley-savings
+        floor: 8000.0
+      - source:
+          Account: riley-brokerage
+        floor: 0.0
+      - source:
+          Kind: us.trad_401k
+        floor: 0.0
+      - source:
+          Kind: us.roth_ira
+        floor: 0.0
+      - source:
+          Account: riley-hsa
+        floor: 0.0
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack:
+    filing_status: single
+  display:
+    real: true

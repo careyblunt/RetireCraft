@@ -6,7 +6,6 @@ headless: yes. The CLI and MCP give every warning as its stable code and its dat
 
 The window shows these as their code and data, as it did before the catalogue (docs/07 §11.7 C8):
 
-- The US pack's contribution limit warnings, whose data needs wording checked against us.md: `us.deferral_limit`, `us.roth_catch_up_required`, `us.simple_deferral_limit`, `us.ira_limit`, `us.roth_ira_income_limit`, `us.ira_not_deductible`, `us.hsa_limit`, `us.sep_member_contribution_not_modelled`, `us.match_follows_member`, `us.compensation_limit`, `us.employer_to_pre_tax`, `us.annual_additions_limit`, `us.sep_limit` and `us.employer_contribution_not_limited`.
 - The operations' own warnings (`household_not_saved`, `figures_not_saved`, `unsaved_changes` and the rest) have no entry: each already carries an English message, which is its translation key, and the screens show that.
 
 What the sentences can't name yet:

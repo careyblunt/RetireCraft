@@ -344,7 +344,7 @@ fn an_hsa_counts_only_the_months_before_medicare_and_credits_the_excess_with_a_w
     assert!(close(out[0].to_pot, 5_000.0));
     assert!(close(out[0].refused, 0.0));
     let hsa_limit = out[0].warnings.iter().find(|w| w.code == "us.hsa_limit").map(|w| w.data.clone());
-    assert_eq!(hsa_limit, Some(json!({ "room": 2_700.0, "credited": 2_300.0 })));
+    assert_eq!(hsa_limit, Some(json!({ "room": 2_700.0, "outcome": "credited", "credited": 2_300.0 })));
     // The same as the maximum the member may pay.
     let max = r.contribution_maximum(&ctx(2026, &alive(&["ann"]), &state), &earned(&[]), &accts[0].view(), year(2026));
     assert!(max.is_some_and(|m| close(m, 2_700.0)), "{max:?}");
@@ -1020,7 +1020,7 @@ fn on_pack_maximum_an_amount_over_the_hsa_or_simple_limit_is_refused_not_credite
         contribute(&r, &alive(&["ann"]), &state, &earned(&[("ann", 50_000.0)]), &accts, &[request("h", 5_000.0, 0.0)]);
     assert!(close(out[0].to_pot, 2_700.0) && close(out[0].refused, 2_300.0), "{:?}", out[0].to_pot);
     let data = out[0].warnings.iter().find(|w| w.code == "us.hsa_limit").map(|w| w.data.clone());
-    assert_eq!(data, Some(json!({ "room": 2_700.0, "refused": 2_300.0 })));
+    assert_eq!(data, Some(json!({ "room": 2_700.0, "outcome": "refused", "refused": 2_300.0 })));
     // A SIMPLE IRA at 45: 17,000, so 3,000 of 20,000 is refused.
     let accts = [acct("s", "ann", SIMPLE_IRA, 0.0, json!({}))];
     let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());

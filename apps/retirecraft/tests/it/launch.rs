@@ -2,6 +2,7 @@
 
 use retirecraft::launch::{DataFolder, Launch, LaunchError, View, parse};
 use retirecraft::script::Form;
+use retirecraft_ui::packs::offered;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -115,9 +116,14 @@ fn every_refusal_is_said_in_words_with_nothing_left_unfilled() {
 
 #[test]
 fn every_sample_of_the_build_is_chosen_by_its_id_and_any_other_is_refused_with_the_list() {
+    // A sample of a pack the window does not offer (#164) is refused as any unknown id is.
     for sample in retirecraft_ops::sample::SAMPLES {
         let launch = parse(args(&[]), env(&[("RETIRECRAFT_SAMPLE", sample.id)]));
-        assert_eq!(launch.map(|l| l.sample), Ok(Some(sample.id.to_owned())));
+        if offered(sample.pack) {
+            assert_eq!(launch.map(|l| l.sample), Ok(Some(sample.id.to_owned())));
+        } else {
+            assert_eq!(launch.err(), Some(LaunchError::UnknownSample(sample.id.to_owned())));
+        }
     }
     assert_eq!(parse(args(&[]), env(&[])).map(|l| l.sample), Ok(None));
     let error = parse(args(&[]), env(&[("RETIRECRAFT_SAMPLE", "uk-wales")])).err();

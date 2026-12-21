@@ -391,13 +391,25 @@ impl UsRules {
                 let x = self.deferral(ctx, owner, asked, pay, &used, kind);
                 let within = x.ordinary + x.catch_up;
                 d.member = within;
-                if x.over_limit > EPS {
-                    let name = if kind == GOV_457B { "deferral_limit_457b" } else { "elective_deferral_limit" };
+                // The data names the limit as a literal, and says whether a catch-up is allowed at this age, so
+                // the warning's text can name both.
+                let has_catch_up = x.catch_up_limit > EPS;
+                if x.over_limit > EPS && kind == GOV_457B {
                     warn(
                         d,
                         "us.deferral_limit",
                         json!({
-                            "limit": name, "amount": x.limit, "catch_up": x.catch_up_limit, "refused": x.over_limit,
+                            "limit": "deferral_limit_457b", "amount": x.limit, "catch_up": x.catch_up_limit,
+                            "has_catch_up": has_catch_up, "refused": x.over_limit,
+                        }),
+                    );
+                } else if x.over_limit > EPS {
+                    warn(
+                        d,
+                        "us.deferral_limit",
+                        json!({
+                            "limit": "elective_deferral_limit", "amount": x.limit, "catch_up": x.catch_up_limit,
+                            "has_catch_up": has_catch_up, "refused": x.over_limit,
                         }),
                     );
                 }
@@ -436,17 +448,29 @@ impl UsRules {
                 let (ordinary, catch_up, limit, catch_up_limit) = self.simple(ctx, owner, asked, pay, &used, higher);
                 d.member = ordinary + catch_up;
                 let over = asked - d.member;
-                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.5).
-                let outcome = if self.on_maximum(acct.id) { "refused" } else { "credited" };
-                if outcome == "credited" {
+                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.5). The data says
+                // which as its `outcome`, so the warning's text can tell them apart.
+                let refused = self.on_maximum(acct.id);
+                if !refused {
                     d.member_credited = over;
                 }
-                if over > EPS {
+                let has_catch_up = catch_up_limit > EPS;
+                if over > EPS && refused {
                     warn(
                         d,
                         "us.simple_deferral_limit",
                         json!({
-                            "limit": limit, "catch_up": catch_up_limit, "compensation": pay, outcome: over,
+                            "limit": limit, "catch_up": catch_up_limit, "has_catch_up": has_catch_up,
+                            "compensation": pay, "outcome": "refused", "refused": over,
+                        }),
+                    );
+                } else if over > EPS {
+                    warn(
+                        d,
+                        "us.simple_deferral_limit",
+                        json!({
+                            "limit": limit, "catch_up": catch_up_limit, "has_catch_up": has_catch_up,
+                            "compensation": pay, "outcome": "credited", "credited": over,
                         }),
                     );
                 }
@@ -464,9 +488,10 @@ impl UsRules {
                 if asked - capped > EPS {
                     warn(d, "us.ira_limit", json!({ "limit": limit, "refused": asked - capped }));
                 }
-                if capped - within > EPS {
-                    let code = if kind == ROTH_IRA { "us.roth_ira_income_limit" } else { "us.ira_not_deductible" };
-                    warn(d, code, json!({ "refused": capped - within }));
+                if capped - within > EPS && kind == ROTH_IRA {
+                    warn(d, "us.roth_ira_income_limit", json!({ "refused": capped - within }));
+                } else if capped - within > EPS {
+                    warn(d, "us.ira_not_deductible", json!({ "refused": capped - within }));
                 }
                 d.ledger.ira += within;
                 if kind == ROTH_IRA {
@@ -482,14 +507,18 @@ impl UsRules {
                 let fit = self.hsa_fill(acct.id, asked, room, &mut d.ledger);
                 d.member = fit;
                 let over = asked - fit;
-                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.6).
-                let outcome = if self.on_maximum(acct.id) { "refused" } else { "credited" };
-                if outcome == "credited" {
+                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.6), as the
+                // data's `outcome` says.
+                let refused = self.on_maximum(acct.id);
+                if !refused {
                     d.member_credited = over;
                 }
                 d.ledger.pre_tax += fit;
-                if over > EPS {
-                    warn(d, "us.hsa_limit", json!({ "room": room.0 + room.1, outcome: over }));
+                let room = room.0 + room.1;
+                if over > EPS && refused {
+                    warn(d, "us.hsa_limit", json!({ "room": room, "outcome": "refused", "refused": over }));
+                } else if over > EPS {
+                    warn(d, "us.hsa_limit", json!({ "room": room, "outcome": "credited", "credited": over }));
                 }
             }
             SEP_IRA => {
@@ -594,7 +623,11 @@ impl UsRules {
                 d.employer = fit;
                 d.employer_credited = employer - fit;
                 if d.employer_credited > EPS {
-                    warn(d, "us.hsa_limit", json!({ "room": room.0 + room.1, "credited": d.employer_credited }));
+                    warn(
+                        d,
+                        "us.hsa_limit",
+                        json!({ "room": room.0 + room.1, "outcome": "credited", "credited": d.employer_credited }),
+                    );
                 }
             }
             _ => {
