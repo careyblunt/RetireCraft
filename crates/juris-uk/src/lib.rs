@@ -147,8 +147,8 @@ fn has_taxable_property(plan: &Plan) -> bool {
 /// past; any other end counts as still running, which errs towards warning. An expense is never pay, whatever
 /// character it is stored with.
 fn has_pay(plan: &Plan) -> bool {
-    use retirecraft_core::model::stream::{StreamBoundary, StreamDirection};
     use retirecraft_core::model::event::Effect;
+    use retirecraft_core::model::stream::{StreamBoundary, StreamDirection};
     let streams = plan.streams.iter().any(|s| {
         let ended = match &s.end {
             StreamBoundary::Date(d) => *d <= plan.start,
