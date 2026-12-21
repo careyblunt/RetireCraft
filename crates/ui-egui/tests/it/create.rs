@@ -90,6 +90,9 @@ fn advanced_person_labels() -> Got<Vec<String>> {
 
 #[test]
 fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_and_reopens_the_same() -> Got<()> {
+    // Create chooses the pack of the region's country, and the window now offers the US pack too (#553): a UK region
+    // makes the keyboard walk a UK one on any machine.
+    let _region = RegionGuard::set("en-GB");
     let (dir, model) = empty_folder()?;
     let (mut window, shell) = window_of(model);
     press(&mut window, "Create a household");
