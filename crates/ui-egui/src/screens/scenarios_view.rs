@@ -761,11 +761,11 @@ fn publisher(title: &str) -> &str {
 fn source_lines(item: &PlanAssumption) -> (String, String) {
     let published = item.default.as_ref().map(|c| {
         let short = trf(
-            "Published figure: {value} ({publisher})",
+            "Figure from {publisher}: {value}",
             &[("value", &share_text(c.value)), ("publisher", &tr_text(publisher(&c.source.title)))],
         );
         let full = trf(
-            "The published figure is {value}, from {source}.",
+            "The figure is {value}, from {source}.",
             &[
                 ("value", &share_text(c.value)),
                 ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),

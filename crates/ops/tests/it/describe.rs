@@ -116,13 +116,47 @@ fn the_life_expectancy_default_matches_the_rules_table_and_stops_at_its_ages() {
 }
 
 #[test]
-fn the_us_and_test_packs_give_no_defaults() {
-    for pack in ["us", "flat"] {
-        let d = describe(pack, &[UK_YEAR - 65]);
-        assert_eq!(d["defaults"], json!({"returns": {}, "volatility": {}}), "{pack}");
-        assert!(d["life_expectancy"][0]["default"].is_null(), "{pack}");
-        assert!(d["currency"].as_str().is_some_and(|c| c.len() == 3), "{pack}");
+fn describe_pack_us_lists_the_cited_defaults_and_nothing_else() {
+    let d = describe("us", &[]);
+    let defaults = &d["defaults"];
+    let us = |id: &str, value: f64| json!({"value": value, "source": {"id": id, "figures_year": UK_YEAR}});
+    // us.md §20.5, as the lead ruled (#593): inflation 2.4% and the most cautious tier 4.7% [S145], survivor 0.71 [S149].
+    assert_eq!(untitled(&defaults["inflation"]), us("S145", 0.024));
+    assert_eq!(untitled(&defaults["returns"]["very_conservative"]), us("S145", 0.047));
+    assert_eq!(untitled(&defaults["survivor_expense_factor"]), us("S149", 0.71));
+    // Every other tier's return, all volatility and the correlation have no default (§20.3).
+    assert_eq!(defaults["returns"].as_object().map(|m| m.len()), Some(1));
+    assert_eq!(defaults["volatility"], json!({}));
+    assert!(defaults.get("correlation").is_none());
+    // A cited return grows the deterministic line at the rate as entered, as in the UK.
+    assert_eq!(defaults["deterministic_rate"], "Arithmetic");
+}
+
+#[test]
+fn the_us_life_expectancy_default_matches_the_rules_table_and_says_it_is_a_period_figure() {
+    // us.md §21.3, Table 1: 81 at 36, 83 at 55, 84 at 60 and 64, 85 at 65, 86 at 70 and 88 at 75, for 2026.
+    let table = [(36, 81), (55, 83), (60, 84), (64, 84), (65, 85), (70, 86), (75, 88)];
+    let outside = [17, 101];
+    let births: Vec<i32> = table.iter().map(|(age, _)| UK_YEAR - age).chain(outside.map(|age| UK_YEAR - age)).collect();
+    let d = describe("us", &births);
+    let rows = d["life_expectancy"].as_array().unwrap();
+    assert_eq!(rows.len(), births.len());
+    for ((age, expected), row) in table.iter().zip(rows) {
+        assert_eq!(row["default"]["age"], *expected, "aged {age}");
+        assert_eq!(row["default"]["source"]["id"], "S147");
+        assert!(row["default"]["source"]["title"].as_str().is_some_and(|t| t.contains("period")), "{row}");
     }
+    for (age, row) in outside.iter().zip(&rows[table.len()..]) {
+        assert!(row["default"].is_null(), "aged {age}: {row}");
+    }
+}
+
+#[test]
+fn the_test_pack_gives_no_defaults() {
+    let d = describe("flat", &[UK_YEAR - 65]);
+    assert_eq!(d["defaults"], json!({"returns": {}, "volatility": {}}));
+    assert!(d["life_expectancy"][0]["default"].is_null());
+    assert!(d["currency"].as_str().is_some_and(|c| c.len() == 3));
 }
 
 #[test]

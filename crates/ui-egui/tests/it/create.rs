@@ -536,16 +536,14 @@ fn the_plan_step_shows_the_people_and_says_what_explains_an_assumption_only_in_i
 
 #[test]
 fn where_no_published_figure_gives_a_life_expectancy_the_step_does_not_blame_the_age() -> Got<()> {
-    // #452 review: the US pack publishes no life expectancy figures, so a person with a date of birth has no default
-    // for any age, and the note and the fold say the figure is missing, not that the age has none.
+    // #452 review: where no published figure covers a person (here the flat test pack, which has no table at all), the note and the fold say the figure is missing, not that the age has none.
     let (_dir, model) = empty_folder()?;
     let (mut window, shell) = window_of(model);
     press(&mut window, "Create a household");
     apply_all(
         &shell,
         vec![
-            CreateIntent::SetPack("us".to_owned()),
-            CreateIntent::SetRegion(Some("fl".to_owned())),
+            CreateIntent::SetPack("flat".to_owned()),
             CreateIntent::SetPersonName(0, "Alex".to_owned()),
             CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
             CreateIntent::Show(Step::Plan),
@@ -605,7 +603,9 @@ fn a_line_outside_the_fold_says_exactly_when_an_assumption_not_entered_keeps_the
     let line = text_starting(&window, blocker).ok_or("the blocker line")?;
     assert!(line.contains(whole), "{line}");
 
-    // A US couple: the pack publishes no survivor share (#431), so even with every figure entered nothing runs.
+    // A US couple: the pack publishes inflation, the most cautious tier's return and the survivor share (#593), so it
+    // projects too. Its other tiers' returns are not entered, and that only keeps a plan with an account in one from
+    // running, which is said where the run is refused.
     let (_dir, model) = empty_folder()?;
     let (mut window, shell) = window_of(model);
     press(&mut window, "Create a household");
@@ -625,12 +625,45 @@ fn a_line_outside_the_fold_says_exactly_when_an_assumption_not_entered_keeps_the
     )?;
     window.idle(30);
     assert!(!has_control(&window, "Inflation"), "the fold is closed");
+    assert_eq!(text_starting(&window, blocker), None, "a new US plan projects: no line");
+    // Inflation emptied: no projection can run, and the line says so.
+    apply_all(&shell, vec![CreateIntent::SetFigure(Assumption::Inflation, None)])?;
+    window.idle(30);
+    let line = text_starting(&window, blocker).ok_or("the blocker line")?;
+    assert!(line.contains(whole) && line.contains("see Assumptions"), "{line}");
+
+    // A couple on the flat test pack, which publishes no survivor share (#431): even with every figure entered nothing
+    // runs, and Create says the country has no published figure for it.
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    apply_all(
+        &shell,
+        vec![
+            CreateIntent::SetPack("flat".to_owned()),
+            CreateIntent::SetName("Test household".to_owned()),
+            CreateIntent::SetPersonName(0, "Alex".to_owned()),
+            CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
+            CreateIntent::AddPerson,
+            CreateIntent::SetPersonName(1, "Sam".to_owned()),
+            CreateIntent::SetBirth(1, Birth { year: 1972, month: 6, day: 15 }),
+            CreateIntent::Show(Step::Plan),
+        ],
+    )?;
+    window.idle(30);
+    assert!(!has_control(&window, "Inflation"), "the fold is closed");
     let line = text_starting(&window, blocker).ok_or("the blocker line outside the closed fold")?;
-    assert!(line.contains(whole) && line.contains("see Assumptions"), "a US couple's plan can't run: {line}");
+    assert!(line.contains(whole) && line.contains("see Assumptions"), "a couple's plan can't run: {line}");
     apply_all(&shell, every_figure())?;
     window.idle(30);
     let line = text_starting(&window, blocker).ok_or("the blocker line with every figure entered")?;
     assert!(line.contains(whole), "the survivor share still keeps it from running: {line}");
+    let said = "The share of spending that continues after the first death is not entered";
+    if text_starting(&window, said).is_none() {
+        press(&mut window, "Assumptions");
+        window.idle(30);
+    }
+    assert!(text_starting(&window, said).is_some(), "the fold says the country has no published figure for the share");
     Ok(())
 }
 

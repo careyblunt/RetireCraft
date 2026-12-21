@@ -563,7 +563,7 @@ fn explained(ui: &mut Ui, form: &CreateForm) {
         let person = who(form, i);
         let text = match form.life_default(i) {
             Some(Some(life)) => trf(
-                "Life expectancy for {person}: the default, {age}, is worked out by the app from {source} for this year of birth. The source gives no single figure for everyone, so the working is the app's own. Type another age to use your own.",
+                "Life expectancy for {person}: the default, {age}, is worked out by the app from {source} for this year of birth. The working (the age plus the further years the source gives, rounded) is the app's own. Type another age to use your own.",
                 &[
                     ("person", &person),
                     ("age", &life.age.to_string()),
@@ -585,7 +585,7 @@ fn explained(ui: &mut Ui, form: &CreateForm) {
     if d.people.len() == 2 {
         let text = match form.default_of(Assumption::SurvivorExpenseFactor) {
             Some(c) => trf(
-                "Spending after the first death starts at {share} of the household's spending, the published figure from {source}. You can change it later on the Plans screen.",
+                "Spending after the first death starts at {share} of the household's spending, from {source}. You can change it later on the Plans screen.",
                 &[
                     ("share", &crate::screens::scenarios::share_text(c.value)),
                     ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
