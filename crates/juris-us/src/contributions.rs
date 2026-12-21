@@ -391,13 +391,25 @@ impl UsRules {
                 let x = self.deferral(ctx, owner, asked, pay, &used, kind);
                 let within = x.ordinary + x.catch_up;
                 d.member = within;
-                if x.over_limit > EPS {
-                    let name = if kind == GOV_457B { "deferral_limit_457b" } else { "elective_deferral_limit" };
+                // The data names the limit as a literal, and says whether a catch-up is allowed at this age, so
+                // the warning's text can name both.
+                let has_catch_up = x.catch_up_limit > EPS;
+                if x.over_limit > EPS && kind == GOV_457B {
                     warn(
                         d,
                         "us.deferral_limit",
                         json!({
-                            "limit": name, "amount": x.limit, "catch_up": x.catch_up_limit, "refused": x.over_limit,
+                            "limit": "deferral_limit_457b", "amount": x.limit, "catch_up": x.catch_up_limit,
+                            "has_catch_up": has_catch_up, "refused": x.over_limit,
+                        }),
+                    );
+                } else if x.over_limit > EPS {
+                    warn(
+                        d,
+                        "us.deferral_limit",
+                        json!({
+                            "limit": "elective_deferral_limit", "amount": x.limit, "catch_up": x.catch_up_limit,
+                            "has_catch_up": has_catch_up, "refused": x.over_limit,
                         }),
                     );
                 }
@@ -442,13 +454,14 @@ impl UsRules {
                 if !refused {
                     d.member_credited = over;
                 }
+                let has_catch_up = catch_up_limit > EPS;
                 if over > EPS && refused {
                     warn(
                         d,
                         "us.simple_deferral_limit",
                         json!({
-                            "limit": limit, "catch_up": catch_up_limit, "compensation": pay, "outcome": "refused",
-                            "refused": over,
+                            "limit": limit, "catch_up": catch_up_limit, "has_catch_up": has_catch_up,
+                            "compensation": pay, "outcome": "refused", "refused": over,
                         }),
                     );
                 } else if over > EPS {
@@ -456,8 +469,8 @@ impl UsRules {
                         d,
                         "us.simple_deferral_limit",
                         json!({
-                            "limit": limit, "catch_up": catch_up_limit, "compensation": pay, "outcome": "credited",
-                            "credited": over,
+                            "limit": limit, "catch_up": catch_up_limit, "has_catch_up": has_catch_up,
+                            "compensation": pay, "outcome": "credited", "credited": over,
                         }),
                     );
                 }

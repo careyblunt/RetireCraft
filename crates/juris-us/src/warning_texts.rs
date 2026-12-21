@@ -165,17 +165,31 @@ pub const WARNING_TEXTS: &[WarningText] = &[
     // scaled to the part it covers.
     WarningText::when(
         "us.deferral_limit",
-        &[("limit", "elective_deferral_limit")],
+        &[("limit", "elective_deferral_limit"), ("has_catch_up", "true")],
         "{refused} of this deferral was refused: it would take the year's 401(k), 403(b) and SIMPLE IRA deferrals over \
          the elective deferral limit, {amount}, and the catch-up allowed at this age, {catch_up}.",
         &[("refused", Money), ("amount", Money), ("catch_up", Money)],
     ),
     WarningText::when(
         "us.deferral_limit",
-        &[("limit", "deferral_limit_457b")],
+        &[("limit", "elective_deferral_limit"), ("has_catch_up", "false")],
+        "{refused} of this deferral was refused: it would take the year's 401(k), 403(b) and SIMPLE IRA deferrals over \
+         the elective deferral limit, {amount}.",
+        &[("refused", Money), ("amount", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "deferral_limit_457b"), ("has_catch_up", "true")],
         "{refused} of this deferral was refused: it would take the year's governmental 457(b) deferrals over their \
          limit, {amount}, and the catch-up allowed at this age, {catch_up}.",
         &[("refused", Money), ("amount", Money), ("catch_up", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "deferral_limit_457b"), ("has_catch_up", "false")],
+        "{refused} of this deferral was refused: it would take the year's governmental 457(b) deferrals over their \
+         limit, {amount}.",
+        &[("refused", Money), ("amount", Money)],
     ),
     WarningText::when(
         "us.deferral_limit",
@@ -192,17 +206,31 @@ pub const WARNING_TEXTS: &[WarningText] = &[
     ),
     WarningText::when(
         "us.simple_deferral_limit",
-        &[("outcome", "refused")],
+        &[("outcome", "refused"), ("has_catch_up", "true")],
         "{refused} for this SIMPLE IRA was refused: it is over what the year's limits leave, with a deferral limit of \
          {limit}, a catch-up of {catch_up} and pay of {compensation}.",
         &[("refused", Money), ("limit", Money), ("catch_up", Money), ("compensation", Money)],
     ),
     WarningText::when(
         "us.simple_deferral_limit",
-        &[("outcome", "credited")],
+        &[("outcome", "refused"), ("has_catch_up", "false")],
+        "{refused} for this SIMPLE IRA was refused: it is over what the year's limits leave, with a deferral limit of \
+         {limit} and pay of {compensation}.",
+        &[("refused", Money), ("limit", Money), ("compensation", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "credited"), ("has_catch_up", "true")],
         "{credited} paid into this SIMPLE IRA is over what the year's limits leave, with a deferral limit of {limit}, a \
          catch-up of {catch_up} and pay of {compensation}; it was credited as asked and not taken off income.",
         &[("credited", Money), ("limit", Money), ("catch_up", Money), ("compensation", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "credited"), ("has_catch_up", "false")],
+        "{credited} paid into this SIMPLE IRA is over what the year's limits leave, with a deferral limit of {limit} \
+         and pay of {compensation}; it was credited as asked and not taken off income.",
+        &[("credited", Money), ("limit", Money), ("compensation", Money)],
     ),
     WarningText::new(
         "us.ira_limit",
@@ -236,26 +264,25 @@ pub const WARNING_TEXTS: &[WarningText] = &[
     ),
     WarningText::new(
         "us.sep_member_contribution_not_modelled",
-        "{credited} paid into this SEP IRA by its owner was credited as asked, with no limit and no deduction: only \
-         the employer's contributions to a SEP are modelled.",
+        "{credited} paid into this SEP IRA by its owner was credited as asked, and the run applies no limit and no \
+         deduction to it: only the employer's contributions to a SEP are modelled.",
         &[("credited", Money)],
     ),
     WarningText::new(
         "us.match_follows_member",
-        "{refused} of the employer's contribution was refused: the match is worked out on what the member was allowed \
-         to pay in, not on what was asked.",
+        "{refused} of the employer's contribution was refused: the match is worked out on what was paid in for the \
+         member, not on what was asked.",
         &[("refused", Money)],
     ),
     WarningText::new(
         "us.compensation_limit",
-        "{refused} of the employer's contribution was refused: a plan counts no more than {limit} of pay, so the \
-         employer's share is scaled down.",
+        "{refused} of the employer's contribution was refused: a plan counts no more than {limit} of pay.",
         &[("refused", Money), ("limit", Money)],
     ),
     WarningText::new(
         "us.employer_to_pre_tax",
-        "{refused} of employer money for this Roth 401(k) was refused: employer contributions go to the pre-tax side, \
-         and the run does not move them to a pre-tax account.",
+        "{refused} of employer money for this Roth 401(k) or 403(b) was refused: in this model employer contributions \
+         go to the pre-tax side, and the run does not move them to a pre-tax account.",
         &[("refused", Money)],
     ),
     WarningText::new(

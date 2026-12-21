@@ -328,16 +328,57 @@ fn placeholders(english: &str) -> BTreeSet<String> {
     english.split('{').skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_owned())).collect()
 }
 
-/// Whether `text` could be for the warning raised at `site`: each field its `when` names is in the data, and has the
-/// value asked for wherever the source gives the value as a literal.
+/// Whether `text` could be for the warning raised at `site`, judged only by the fields of its `when` whose value the
+/// source gives as a literal: each must have the value asked for. A field with no literal value (an expression, or
+/// absent from the data) is not judged here; [`fits_with`] decides it for the completeness test, and the argument
+/// test checks that every `when` field is in the data.
 fn could_fit(text: &WarningText, site: &Site) -> bool {
     text.when.iter().all(|(field, value)| site.values.get(*field).is_none_or(|literal| literal == value))
+}
+
+/// Whether `text` is for the warning raised at `site` when the fields of its data that have no literal value have the
+/// values `assumed` gives: a field the data does not have never fits.
+fn fits_with(text: &WarningText, site: &Site, assumed: &BTreeMap<&str, &str>) -> bool {
+    text.when.iter().all(|(field, value)| match site.values.get(*field) {
+        Some(literal) => literal == value,
+        None => site.keys.contains(*field) && assumed.get(field).is_some_and(|v| v == value),
+    })
+}
+
+/// Why the warning raised at `site` may have no text among `texts`, if it may. A `when` field whose value the scan
+/// can't see is taken as a boolean, and every value it can take needs a text: a field some text asks to have another
+/// value is a gap the scan can't rule out, so it is one.
+fn uncovered(site: &Site, texts: &[WarningText]) -> Option<String> {
+    let candidates: Vec<&WarningText> = texts.iter().filter(|t| t.code == site.code && could_fit(t, site)).collect();
+    let mut open: BTreeSet<&str> = BTreeSet::new();
+    for text in &candidates {
+        for (field, value) in text.when {
+            if site.keys.contains(*field) && !site.values.contains_key(*field) {
+                if !matches!(*value, "true" | "false") {
+                    return Some(format!("its `{field}` has no literal value, and a text asks for `{value}`"));
+                }
+                open.insert(field);
+            }
+        }
+    }
+    let open: Vec<&str> = open.into_iter().collect();
+    for n in 0..1u32 << open.len() {
+        let assumed: BTreeMap<&str, &str> = open
+            .iter()
+            .enumerate()
+            .map(|(i, field)| (*field, if n & (1 << i) == 0 { "false" } else { "true" }))
+            .collect();
+        if !candidates.iter().any(|t| fits_with(t, site, &assumed)) {
+            return Some(format!("no text when {assumed:?}"));
+        }
+    }
+    None
 }
 
 /// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one, and
 /// lower it only with a code the pack no longer raises (#129 removed `uk.annuity_mpaa_assumed`); a scan that finds
 /// fewer has lost some.
-const UK_CODES_FOUND: usize = 32;
+const UK_CODES_FOUND: usize = 37;
 
 /// Each source crate whose warnings have texts, with the texts it owns.
 fn owners() -> Vec<(&'static str, &'static [WarningText])> {
@@ -365,11 +406,10 @@ fn every_us_warning_code_has_a_text_for_each_of_its_warnings() {
     let codes: BTreeSet<&str> = sites.iter().map(|site| site.code.as_str()).collect();
     assert!(codes.len() >= US_CODES_FOUND, "the scan finds every US warning it found before: {codes:?}");
     let us = packs::pack("us").map(|p| p.warning_texts()).unwrap_or_default();
-    // A code whose warnings differ in a literal value of their data needs a text for each.
+    // A code whose warnings differ in a value of their data that a text's `when` asks for needs a text for each value.
     let missing: BTreeSet<String> = sites
         .iter()
-        .filter(|site| !us.iter().any(|t| t.code == site.code && could_fit(t, site)))
-        .map(|site| format!("{} at {} {:?}", site.code, site.file, site.values))
+        .filter_map(|site| uncovered(site, us).map(|why| format!("{} at {}: {why}", site.code, site.file)))
         .collect();
     assert!(missing.is_empty(), "US warnings with no text: {missing:#?}");
 }
