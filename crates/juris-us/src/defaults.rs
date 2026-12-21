@@ -7,8 +7,10 @@
 //!   or a new source id, otherwise one stored `Cited` source would stand for two values.
 //!
 //! Each figure comes from the cited publication, never from whoever wrote the code (R21). They are
-//! starting values the user can change, not advice (R17). The sources are US federal works and need
-//! no `ATTRIBUTION.md` row.
+//! starting values the user can change, not advice (R17). The federal sources need no `ATTRIBUTION.md` row. The
+//! tiers' returns above the most cautious, the volatilities and the correlation are the app's own working from the
+//! Jordà-Schularick-Taylor Macrohistory Database, CC BY-NC-SA 4.0 (us.md §22; `ATTRIBUTION.md`); they are #614's, a
+//! first shipment, so the year's `revision` is not raised (R4).
 
 use retirecraft_core::model::assumptions::PerTier;
 use retirecraft_core::{CitedDefault, DefaultAssumptions, DefaultSource, LifeExpectancyDefault};
@@ -53,22 +55,88 @@ const S147: DefaultSource = DefaultSource {
     figures_year: LIFE_TABLE_YEAR,
 };
 
-/// The default assumptions of us.md §20: inflation 2.4% and the most cautious tier's return 4.7%, a
-/// Treasury rate. Every other tier's return, all volatility and the correlation have no default
-/// (§20.3). The survivor spending share is 0.71 (§20.4).
+/// Each tier above the most cautious: the Trustees' rate plus the tier's share in equities of the geometric equity premium
+/// of US history, 4.483 points (us.md §22.3) [S151], the app's own working.
+const S151_RETURN_30: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working: the Trustees' 4.7% rate on Treasury securities (Social Security Trustees Report 2026, section V.B.7) plus 30% of the compound yearly premium of US equity returns over government bond returns, 1872-2020, 4.48 points (Jordà-Schularick-Taylor Macrohistory Database, release 6); before charges. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_RETURN_60: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working: the Trustees' 4.7% rate on Treasury securities (Social Security Trustees Report 2026, section V.B.7) plus 60% of the compound yearly premium of US equity returns over government bond returns, 1872-2020, 4.48 points (Jordà-Schularick-Taylor Macrohistory Database, release 6); before charges. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_RETURN_80: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working: the Trustees' 4.7% rate on Treasury securities (Social Security Trustees Report 2026, section V.B.7) plus 80% of the compound yearly premium of US equity returns over government bond returns, 1872-2020, 4.48 points (Jordà-Schularick-Taylor Macrohistory Database, release 6); before charges. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_RETURN_100: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working: the Trustees' 4.7% rate on Treasury securities (Social Security Trustees Report 2026, section V.B.7) plus all of the compound yearly premium of US equity returns over government bond returns, 1872-2020, 4.48 points (Jordà-Schularick-Taylor Macrohistory Database, release 6); before charges. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+
+/// Volatility's and the correlation's source: US yearly returns, 1872-2020, from the JST database (us.md §22.4, §22.5) [S151].
+const S151_VOLATILITY_0: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the standard deviation of yearly nominal US government bond returns, no equities. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_VOLATILITY_30: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the standard deviation of yearly nominal returns, 30% equities and 70% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_VOLATILITY_60: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the standard deviation of yearly nominal returns, 60% equities and 40% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_VOLATILITY_80: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the standard deviation of yearly nominal returns, 80% equities and 20% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_VOLATILITY_100: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the standard deviation of yearly nominal US equity returns, all in equities. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+const S151_CORRELATION: DefaultSource = DefaultSource {
+    id: "S151",
+    title: "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (US, 1872-2020): the mean of the correlations between the five tiers' yearly returns, one value for every pair. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+
+/// The default assumptions of us.md §20 and §22: inflation 2.4%, a return and a volatility for every tier, and one
+/// correlation. The returns are 4.7, 6.0, 7.4, 8.3 and 9.2% and the volatilities 7.8, 7.9, 11.3, 14.4 and 17.8%, from the
+/// most cautious tier to the most adventurous (§22.6); the correlation is 0.66. The survivor spending share is 0.71
+/// (§20.4).
 pub fn default_assumptions(figures_year: i32) -> DefaultAssumptions {
     if figures_year != ASSUMPTIONS_YEAR {
         return DefaultAssumptions::default();
     }
+    let at = |value: f64, source: DefaultSource| Some(CitedDefault { value, source });
     DefaultAssumptions {
-        inflation: Some(CitedDefault { value: 0.024, source: S145_INFLATION }),
+        inflation: at(0.024, S145_INFLATION),
         returns: PerTier {
-            very_conservative: Some(CitedDefault { value: 0.047, source: S145_TREASURY }),
-            ..PerTier::default()
+            very_conservative: at(0.047, S145_TREASURY),
+            conservative: at(0.06, S151_RETURN_30),
+            moderate: at(0.074, S151_RETURN_60),
+            aggressive: at(0.083, S151_RETURN_80),
+            very_aggressive: at(0.092, S151_RETURN_100),
         },
-        volatility: PerTier::default(),
-        correlation: None,
-        survivor_expense_factor: Some(CitedDefault { value: 0.71, source: S149 }),
+        volatility: PerTier {
+            very_conservative: at(0.078, S151_VOLATILITY_0),
+            conservative: at(0.079, S151_VOLATILITY_30),
+            moderate: at(0.113, S151_VOLATILITY_60),
+            aggressive: at(0.144, S151_VOLATILITY_80),
+            very_aggressive: at(0.178, S151_VOLATILITY_100),
+        },
+        correlation: at(0.66, S151_CORRELATION),
+        survivor_expense_factor: at(0.71, S149),
     }
 }
 

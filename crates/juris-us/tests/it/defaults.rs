@@ -8,23 +8,19 @@ use retirecraft_juris_us::defaults::{age_at_death, default_assumptions, life_exp
 const YEAR: i32 = 2026;
 
 #[test]
-fn the_defaults_are_the_rules_figures_and_only_those() {
+fn the_defaults_are_the_rules_figures() {
     let d = default_assumptions(YEAR);
     // us.md §20.5, as the lead ruled: inflation 2.4% [S145], the most cautious tier 4.7% [S145], survivor 0.71 [S149].
     assert_eq!(d.inflation.map(|c| (c.value, c.source.id)), Some((0.024, "S145")));
     assert_eq!(d.returns.very_conservative.map(|c| (c.value, c.source.id)), Some((0.047, "S145")));
     assert_eq!(d.survivor_expense_factor.map(|c| (c.value, c.source.id)), Some((0.71, "S149")));
-    // Every other tier's return, all volatility and the correlation have no default (§20.3).
-    assert!(d.returns.very_aggressive.is_none() && d.returns.aggressive.is_none());
-    assert!(d.returns.moderate.is_none() && d.returns.conservative.is_none());
-    assert!(
-        d.volatility.very_aggressive.is_none()
-            && d.volatility.aggressive.is_none()
-            && d.volatility.moderate.is_none()
-            && d.volatility.conservative.is_none()
-            && d.volatility.very_conservative.is_none()
-    );
-    assert!(d.correlation.is_none());
+    // us.md §22.6, as the lead ruled (#614): every tier's return [S145, S151], volatility [S151] and one correlation.
+    let tiers = |p: &retirecraft_core::model::assumptions::PerTier<Option<retirecraft_core::CitedDefault>>| {
+        [p.very_conservative, p.conservative, p.moderate, p.aggressive, p.very_aggressive].map(|c| c.map(|c| c.value))
+    };
+    assert_eq!(tiers(&d.returns), [0.047, 0.06, 0.074, 0.083, 0.092].map(Some));
+    assert_eq!(tiers(&d.volatility), [0.078, 0.079, 0.113, 0.144, 0.178].map(Some));
+    assert_eq!(d.correlation.map(|c| (c.value, c.source.id)), Some((0.66, "S151")));
 }
 
 #[test]
@@ -40,6 +36,14 @@ fn each_default_says_what_it_is_and_where_it_is_the_apps_own_working() {
     let [_, treasury, survivor, life] = titles.map(Option::unwrap_or_default);
     assert!(treasury.contains("Treasury"), "{treasury}");
     assert!(survivor.contains("own division"), "{survivor}");
+    // Each figure the app works out says so, and the JST data it rests on is attributed (us.md §22.2).
+    for c in [d.returns.moderate, d.volatility.moderate, d.correlation] {
+        let title = c.map(|c| c.source.title).unwrap_or_default();
+        assert!(
+            title.contains("app's own working") && title.contains("Jordà") && title.contains("CC BY-NC-SA 4.0"),
+            "{title}"
+        );
+    }
     assert!(life.contains("period"), "{life}");
 }
 
