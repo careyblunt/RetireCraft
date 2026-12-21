@@ -208,7 +208,21 @@ pub struct Computed {
 /// ordinary income: a net capital loss counts only to $3,000 (§13.1 [S49 §1211(b)]). The model has
 /// no tax-exempt interest to add (§12.7, §10).
 fn modified_agi(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
-    income.ordinary + extra + income.dividends + income.gains.max(-fig.loss_limit)
+    income.ordinary + extra + income.dividends + allowed_gain(fig, income)
+}
+
+/// The capital gain or loss that counts in income: a net loss only to the §1211(b) limit (us.md
+/// §13.1 [S49 §1211(b)]). AGI and net investment income both take it from here (§3.7 [S143
+/// §1.1411-4(d)(2)]).
+fn allowed_gain(fig: &ReturnFigures, income: &ReturnIncome) -> f64 {
+    income.gains.max(-fig.loss_limit)
+}
+
+/// Net investment income (us.md §3.7, §3.8 step 9): interest, rent, every dividend and the net
+/// gain, with a net loss counted as far as it is allowed against other income [S143
+/// §1.1411-4(d)(2)]; never below zero. Plan distributions are not in it.
+fn net_investment_income(fig: &ReturnFigures, income: &ReturnIncome) -> f64 {
+    (income.interest_and_rent + income.dividends + allowed_gain(fig, income)).max(0.0)
 }
 
 /// The taxable part of the benefits (us.md §3.8 step 3, §12.7).
@@ -268,9 +282,8 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
     let stacked = worksheet <= schedule;
     let regular = worksheet.min(schedule);
 
-    // Step 9 (§3.7 [S11 §1411(a)(1)]). Net investment income: interest, rent, every dividend and
-    // the net gain, which is never below zero; plan distributions are not in it (§3.7).
-    let investment = (income.interest_and_rent + income.dividends + income.gains.max(0.0)).max(0.0);
+    // Step 9 (§3.7 [S11 §1411(a)(1)]).
+    let investment = net_investment_income(fig, income);
     let niit_base = investment.min((agi - fig.niit_threshold).max(0.0));
     let niit = fig.niit_rate * niit_base;
 
@@ -362,7 +375,7 @@ fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
     let mut points: Vec<f64> =
         taxable_at.into_iter().filter_map(|t| extra_for(|d| raw_taxable(fig, income, d), t)).collect();
 
-    let investment = (income.interest_and_rent + income.dividends + income.gains.max(0.0)).max(0.0);
+    let investment = net_investment_income(fig, income);
     let mut agi_at = vec![fig.niit_threshold, fig.niit_threshold + investment];
     if income.aged > 0 && fig.senior > 0.0 && fig.senior_rate > 0.0 {
         agi_at.extend([fig.senior_start, fig.senior_start + fig.senior / fig.senior_rate]);

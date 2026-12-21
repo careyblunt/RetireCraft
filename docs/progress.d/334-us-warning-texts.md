@@ -1,0 +1,1 @@
+- Every warning the US pack raises now has an English text worded from us.md, including the fourteen contribution limit codes that had none, and ops checks that each US warning has a text whose arguments are in its data, as it does for the UK (#334).
