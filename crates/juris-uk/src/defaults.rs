@@ -7,11 +7,14 @@
 //! - a year's default value is never changed in place. A new value comes with a new figures year
 //!   or a new source id; otherwise one stored `Cited` source would stand for two values, and a copy
 //!   of a scenario citing the old one would be refused. A built-in year's `revision` is raised for
-//!   a correction of figures already shipped, not for a first shipment of defaults.
+//!   a correction of figures already shipped, not for a first shipment of defaults (so not for #614's).
 //!
 //! Each figure comes from the cited publication,
 //! never from whoever wrote the code (R21). They are starting values the user can change, not
 //! advice (R17).
+//!
+//! The volatilities and the correlation are the app's own working from the Jordà-Schularick-Taylor Macrohistory Database,
+//! CC BY-NC-SA 4.0 (uk.md §24.2; `ATTRIBUTION.md`).
 //!
 //! The life expectancy table is Office for National Statistics data. Contains public sector
 //! information licensed under the Open Government Licence v3.0 (uk.md §22.6, R24).
@@ -57,19 +60,67 @@ const S154: DefaultSource = DefaultSource {
     figures_year: LIFE_TABLE_YEAR,
 };
 
-/// The default assumptions of uk.md §21.3: inflation 2.0% and the moderate tier's return 5%. Every
-/// other tier's return, all volatility and the correlation have no default (§21.5, §21.6). The
-/// survivor spending share is 0.67 (§21.7).
+/// A tier's return other than the moderate one, worked out from the FCA review's asset-class midpoints in the tier's mix
+/// (uk.md §24.3) [S146].
+const fn s146(title: &'static str) -> DefaultSource {
+    DefaultSource { id: "S146", title, figures_year: ASSUMPTIONS_YEAR }
+}
+
+const S146_VERY_CONSERVATIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), no equities");
+const S146_CONSERVATIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), 30% in equities");
+const S146_AGGRESSIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), 80% in equities");
+const S146_VERY_AGGRESSIVE: DefaultSource =
+    s146("FCA review of rates of return, 2017, Table 1: the nominal midpoint for equities");
+
+/// Volatility's and the correlation's source: UK yearly returns, 1871-2020, from the JST database (uk.md §24.4, §24.5)
+/// [S171].
+const fn s171(title: &'static str) -> DefaultSource {
+    DefaultSource { id: "S171", title, figures_year: ASSUMPTIONS_YEAR }
+}
+
+const S171_VOLATILITY_0: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, no equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_30: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 30% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_60: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 60% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_80: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 80% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_100: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, all in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_CORRELATION: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+
+/// The default assumptions of uk.md §21.3 and §24: inflation 2.0%, a return, a volatility for every tier and one
+/// correlation. The returns are 2.8, 3.9, 5.0, 5.8 and 6.5% and the volatilities 10.4, 11.3, 14.0, 16.5 and 19.3%, from
+/// the most cautious tier to the most adventurous (§24.6); the correlation is 0.82. The survivor spending share is 0.67
+/// (§21.7).
 pub fn default_assumptions(figures_year: i32) -> DefaultAssumptions {
     if figures_year != ASSUMPTIONS_YEAR {
         return DefaultAssumptions::default();
     }
+    let at = |value: f64, source: DefaultSource| Some(CitedDefault { value, source });
     DefaultAssumptions {
-        inflation: Some(CitedDefault { value: 0.02, source: S150 }),
-        returns: PerTier { moderate: Some(CitedDefault { value: 0.05, source: S143 }), ..PerTier::default() },
-        volatility: PerTier::default(),
-        correlation: None,
-        survivor_expense_factor: Some(CitedDefault { value: 0.67, source: S170 }),
+        inflation: at(0.02, S150),
+        returns: PerTier {
+            very_conservative: at(0.028, S146_VERY_CONSERVATIVE),
+            conservative: at(0.039, S146_CONSERVATIVE),
+            moderate: at(0.05, S143),
+            aggressive: at(0.058, S146_AGGRESSIVE),
+            very_aggressive: at(0.065, S146_VERY_AGGRESSIVE),
+        },
+        volatility: PerTier {
+            very_conservative: at(0.104, S171_VOLATILITY_0),
+            conservative: at(0.113, S171_VOLATILITY_30),
+            moderate: at(0.14, S171_VOLATILITY_60),
+            aggressive: at(0.165, S171_VOLATILITY_80),
+            very_aggressive: at(0.193, S171_VOLATILITY_100),
+        },
+        correlation: at(0.82, S171_CORRELATION),
+        survivor_expense_factor: at(0.67, S170),
     }
 }
 

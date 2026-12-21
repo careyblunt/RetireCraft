@@ -459,11 +459,16 @@ fn the_plan_step_folds_its_assumptions_with_a_line_that_names_the_cited_figures_
     let line = text_starting(&window, "The plan assumes").ok_or("the line in the fold")?;
     assert!(line.contains(&format!("[{inflation}]")) && line.contains(&format!("[{moderate}]")), "{line}");
     assert!(line.contains("inflation") && line.contains("the moderate return"), "it names the figures: {line}");
+    // uk.md §24 (#614): the pack cites every tier's return and spread and the correlation, so nothing is left out.
+    let (spread, correlation) =
+        (source("/defaults/volatility/moderate/source/id")?, source("/defaults/correlation/source/id")?);
     assert!(
-        line.contains("Figures not entered") && line.contains("the correlation"),
-        "and what is not entered: {line}"
+        line.contains(&format!("[{spread}]"))
+            && line.contains("the correlation at 0.82")
+            && line.contains(&format!("[{correlation}]")),
+        "it names the spreads and the correlation too: {line}"
     );
-    assert_eq!(line.matches("not entered").count(), 1, "said once: {line}");
+    assert!(!line.contains("Figures not entered"), "and nothing is left not entered: {line}");
     assert!(!line.contains("Your own figures"), "none is the user's own yet: {line}");
     press(&mut window, fold);
     window.idle(30);
