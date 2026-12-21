@@ -90,6 +90,9 @@ fn advanced_person_labels() -> Got<Vec<String>> {
 
 #[test]
 fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_and_reopens_the_same() -> Got<()> {
+    // Create chooses the pack of the region's country, and the window now offers the US pack too (#553): a UK region
+    // makes the keyboard walk a UK one on any machine.
+    let _region = RegionGuard::set("en-GB");
     let (dir, model) = empty_folder()?;
     let (mut window, shell) = window_of(model);
     press(&mut window, "Create a household");
@@ -971,4 +974,15 @@ fn the_plan_starts_by_default_in_the_month_of_the_window_s_today() -> Got<()> {
     let starts = shell.borrow().create.form().map(|form| form.draft().as_of).ok_or("the form is open")?;
     assert_eq!((i64::from(starts.year), starts.month), (today.year, u32::from(today.month)), "the plan starts then");
     Ok(())
+}
+
+/// #553: Create offers the US pack beside the UK's, and a narrowed list hides it (Create filters through `offered`).
+#[test]
+fn create_offers_the_us_pack_and_a_narrowed_list_hides_it() {
+    let session = Session::without_store();
+    let offers = |form: &CreateForm, id: &str| form.packs().iter().any(|p| p == id);
+    let form = CreateForm::open(&session);
+    assert!(offers(&form, "uk") && offers(&form, "us"), "{:?}", form.packs());
+    let narrowed = retirecraft_ui::packs::offering(&["uk"], || CreateForm::open(&session));
+    assert!(offers(&narrowed, "uk") && !offers(&narrowed, "us"), "{:?}", narrowed.packs());
 }

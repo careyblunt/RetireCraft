@@ -358,9 +358,6 @@ fn no_figure_name_or_other_cell_is_cut_short_and_each_cell_is_named_in_full() ->
     Ok(())
 }
 
-// The tester build does not open a US household (#164), so this runs in a build with `all-packs`:
-// `cargo test -p retirecraft-ui --features all-packs --test it figures`.
-#[cfg(feature = "all-packs")]
 #[test]
 fn a_us_households_figures_draw_all_six_columns_and_no_cell_is_raw_data() -> Got<()> {
     let (_dir, mut model) = crate::accounts::sample_shell(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
