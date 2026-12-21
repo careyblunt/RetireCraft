@@ -652,6 +652,16 @@ pub struct LineRow {
     pub amount: f64,
 }
 
+impl LineRow {
+    /// Whether the line only shows a figure the tax is worked from, such as the adjusted gross income or an allowance,
+    /// with no tax of its own. The pack gives no marker for it, so this is the smallest rule that holds for both packs:
+    /// the line charges nothing on a base that is set. A band the pack charges at 0% reads the same, and shows its
+    /// base without a tax figure too.
+    pub fn is_information(&self) -> bool {
+        self.amount == 0.0 && self.base != 0.0
+    }
+}
+
 /// A person's marginal rate and next threshold.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarginRow {
@@ -745,6 +755,23 @@ impl InspectorModel {
                 })
                 .collect(),
         })
+    }
+
+    /// The marginal rows as the inspector says them: one row for a joint return, whose lines are the household's and
+    /// whose people share one margin, and each person's own row otherwise. The row of a joint return has no person
+    /// (`person` is empty). People of a joint return whose margins differ keep a row each.
+    pub fn margin_rows(&self) -> Vec<MarginRow> {
+        let joint = self.lines.iter().any(|l| l.person.is_empty());
+        match self.margins.split_first() {
+            Some((first, rest))
+                if joint
+                    && !rest.is_empty()
+                    && rest.iter().all(|m| m.rate == first.rate && m.next_threshold == first.next_threshold) =>
+            {
+                vec![MarginRow { person: String::new(), ..first.clone() }]
+            }
+            _ => self.margins.clone(),
+        }
     }
 
     /// The lines' tax, added up; a reduction counts against it.
