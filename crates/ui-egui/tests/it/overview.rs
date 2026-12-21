@@ -473,9 +473,10 @@ fn the_gauge_and_the_fan_draw_in_the_accent_and_hold_3_to_1_on_the_surface_behin
 // The pack's choices for a US household (#594).
 
 type Got<T> = Result<T, Box<dyn std::error::Error>>;
+type Shown = Rc<RefCell<ProjectionScreen>>;
 
 /// The Overview of the Illinois sample, its first run landed, drawn in a window.
-fn us_window() -> Result<(Fixture, Rc<RefCell<ProjectionScreen>>), Box<dyn std::error::Error>> {
+fn us_window() -> Got<(Fixture, Shown)> {
     set_lang(craft::i18n::Lang::EN);
     let session = Session::without_store();
     session.hold(sample::household_of(sample::US_ILLINOIS_COUPLE)?)?;
