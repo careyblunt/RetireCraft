@@ -1,7 +1,9 @@
 //! The Income screen: its view model run headless over the England UK sample (docs/07 §11.7 C11), the typed results it
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell};
+use crate::accounts::{
+    Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window_over,
+};
 use crate::hub::hub_parts;
 use crate::income_by_year::{settled, timeline};
 use crate::overview::{expanded, open_fold};
@@ -2067,5 +2069,35 @@ fn keeping_a_purchase_from_its_task_s_removal_question_gives_the_focus_back_to_r
         focused_name(&window)
     );
     assert_eq!(screen(&mut shell.borrow_mut().model).annuities().len(), 1, "nothing was removed");
+    Ok(())
+}
+
+/// A "new warnings" toast up over a task takes no key meant for the task (#574): with nothing typed, one Escape closes
+/// the task and gives the focus back to its tile, as it does with no toast.
+#[test]
+fn escape_closes_the_task_while_a_warnings_toast_is_shown() -> Got<()> {
+    let (_dir, model) = uk_shell()?;
+    // Not `settled`: the hub's run lands while the window is drawn, so its toast is shown.
+    let (mut window, _shell) = window_over(model, View::Income);
+    let toasted = |window: &Fixture| shown_text(window).iter().any(|t| t.contains("new warning"));
+    for _ in 0..600 {
+        if toasted(&window) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.idle(1);
+    }
+    assert!(toasted(&window), "the run's warnings are toasted: {:?}", shown_text(&window));
+    open_task(&mut window);
+    assert!(task_open(&window) && toasted(&window), "the task is open under the toast");
+    assert_eq!(focused_name(&window), HEADING);
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window), "one Escape closes the task");
+    assert!(toasted(&window), "the toast stays: the Escape was the task's");
+    assert!(
+        focused_name(&window).starts_with("Add or change an income"),
+        "the focus goes back to the tile: {}",
+        focused_name(&window)
+    );
     Ok(())
 }

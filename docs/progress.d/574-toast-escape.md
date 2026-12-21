@@ -1,0 +1,1 @@
+- A warnings toast no longer takes a task screen's Escape: one Escape closes the task and the focus goes back to its tile (#574).

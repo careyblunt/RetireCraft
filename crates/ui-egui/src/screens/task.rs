@@ -32,7 +32,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::keys::{Intent as KeyIntent, escape_mods, with_window_intents};
-use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::runtime::overlay::{self, OpenFilter, Rank};
 
 /// What a tile's status line says (§3). The planning journey reads a stage's state from these same states (#460).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,7 +360,7 @@ impl TaskFrame {
         let window = with_window_intents(ctx, rtl, |intents| intents.take(KeyIntent::Cancel));
         let held = self.held;
         // A list or menu open as the last pass ended takes its Escape to close.
-        let popup = held.popup || overlay::any_open(ctx, OpenFilter::Keys);
+        let popup = held.popup || popup_open(ctx);
         window || ((held.heading || held.control) && !popup && seen)
     }
 
@@ -379,11 +379,7 @@ impl TaskFrame {
         let inside = focused
             .and_then(|id| ctx.read_response(id))
             .is_some_and(|r| drawn.area.is_some_and(|area| area.contains_rect(r.rect)));
-        self.held = Held {
-            heading,
-            control: inside && !heading,
-            popup: ctx.any_popup_open() || overlay::any_open(ctx, OpenFilter::Keys),
-        };
+        self.held = Held { heading, control: inside && !heading, popup: ctx.any_popup_open() || popup_open(ctx) };
         let asked = drawn.asked.or(escaped.then_some(Asked::Leave(Leaving::Escape)));
         match asked? {
             Asked::Confirm => Some(TaskEnd::Confirm),
@@ -544,4 +540,12 @@ pub fn which_item<K: Value>(
     });
     let picked = shown.inner.and_then(|group| group.output.events.committed().cloned())?;
     (picked != *chosen).then_some(picked)
+}
+
+/// Whether a list, menu or question that takes keys is open over the screen, and would take its Escape. A toast is no
+/// such layer, though craft-ui counts one with a button among the layers that take keys: while a "new warnings" toast
+/// is up, Escape is still the task's to close (#574).
+fn popup_open(ctx: &Context) -> bool {
+    overlay::any_open(ctx, OpenFilter::Keys)
+        && !overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| entry.rank == Rank::Toast)
 }
