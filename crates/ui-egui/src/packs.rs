@@ -22,7 +22,8 @@ pub fn offered(id: &str) -> bool {
 }
 
 /// Runs `body` on this thread with the window offering only `packs`, so the refusal of a pack that is not offered can
-/// be tested. The list is put back when `body` returns, or unwinds.
+/// be tested. The list is put back when `body` returns, or unwinds. For tests only: no build calls it.
+#[doc(hidden)]
 pub fn offering<R>(packs: &[&str], body: impl FnOnce() -> R) -> R {
     struct Restore(Option<Vec<String>>);
     impl Drop for Restore {

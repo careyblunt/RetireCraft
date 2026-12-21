@@ -939,3 +939,14 @@ fn the_plan_starts_by_default_in_the_month_of_the_window_s_today() -> Got<()> {
     assert_eq!((i64::from(starts.year), starts.month), (today.year, u32::from(today.month)), "the plan starts then");
     Ok(())
 }
+
+/// #553: Create offers the US pack beside the UK's, and a narrowed list hides it (Create filters through `offered`).
+#[test]
+fn create_offers_the_us_pack_and_a_narrowed_list_hides_it() {
+    let session = Session::without_store();
+    let offers = |form: &CreateForm, id: &str| form.packs().iter().any(|p| p == id);
+    let form = CreateForm::open(&session);
+    assert!(offers(&form, "uk") && offers(&form, "us"), "{:?}", form.packs());
+    let narrowed = retirecraft_ui::packs::offering(&["uk"], || CreateForm::open(&session));
+    assert!(offers(&narrowed, "uk") && !offers(&narrowed, "us"), "{:?}", narrowed.packs());
+}

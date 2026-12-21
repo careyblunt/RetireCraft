@@ -638,8 +638,8 @@ fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() -> 
 
 #[test]
 fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
-    // The flat test pack has a property fact, and the window offers it; the US pack's households are not opened in a
-    // tester build. Read through the operations as the screen reads them.
+    // The flat test pack has a property fact, and the window offers it. Read through the operations as the screen
+    // reads them.
     let (_dir, mut shell) = crate::accounts::sample_shell(retirecraft_ops::sample::ID)?;
     let household = retirecraft_ops::sample::ID;
     let kinds: Kinds = read(call(shell.session(), edit::LIST_KINDS, json!({ "household": household }))?)?;
@@ -670,8 +670,8 @@ fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
 }
 
 /// Review fix (#514): the US pack's property facts are advanced, so each purchase draws an "Advanced" fold of its own,
-/// named after its effect. The window does not open a US household in a tester build, so the task is taken over the
-/// England sample and its fields are drawn with the US pack's property facts, read through the operations.
+/// named after its effect. The task is taken over the England sample and its fields are drawn with the US pack's
+/// property facts, read through the operations. (It was written while the window opened no US household, #164.)
 #[test]
 fn each_purchase_s_advanced_pack_facts_have_a_fold_named_after_its_effect() -> Got<()> {
     let us_dir = tempfile::tempdir()?;
