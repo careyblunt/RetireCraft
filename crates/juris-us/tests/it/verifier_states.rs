@@ -1,6 +1,6 @@
 //! The US Verifier's state cases (#84 part 2; docs/07 §16.2, R21): one household at a typical
-//! retiree income in each modelled state with an income tax, Washington's capital gains tax, and
-//! two states with none.
+//! retiree income in each modelled state with an income tax, and Washington's capital gains tax.
+//! The states with none are already checked at zero in `state.rs`.
 //!
 //! Every expected value was worked out by the Verifier from the state's own publication, read on
 //! 2026-12-21, by arithmetic on its figures; the arithmetic is also in the Verifier's script in
@@ -251,19 +251,4 @@ fn washington_taxes_a_long_term_gain_over_its_290_000_deduction_at_7_percent() {
     let parts = income(&[("a", Character::RealisedGain, 400_000.0)]);
     let tax = state_tax(&r, "wa", &["a"], &parts);
     assert!(close(tax, 7_700.0), "{tax}");
-}
-
-#[test]
-fn florida_and_nevada_add_nothing_to_a_retiree_s_tax() {
-    // Florida DOR and Nevada DOT: no personal income tax.
-    let r = couple_66();
-    let parts = income(&[
-        ("a", Character::PensionTaxable, 90_000.0),
-        ("b", Character::Dividends, 20_000.0),
-        ("b", Character::StatePension, 30_000.0),
-    ]);
-    for region in ["fl", "nv"] {
-        let tax = state_tax(&r, region, &["a", "b"], &parts);
-        assert!(tax.abs() < 1e-9, "{region}: {tax}");
-    }
 }

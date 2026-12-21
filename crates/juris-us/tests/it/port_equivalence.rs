@@ -126,18 +126,20 @@ fn over_65_retirecraft_also_takes_the_senior_deduction_eelozano_predates() {
         ("a", Character::StatePension, 50_000.0),
     ]);
     let t = tax(&couple, "tx", &["a", "b"], &first);
-    assert!(close(t, 1_485.0) && close(2_726.0 - t, 1_241.0), "{t}");
+    assert!(close(t, 1_485.0), "{t}");
     let second = income(&[("a", Character::PensionTaxable, 40_000.0), ("b", Character::StatePension, 68_000.0)]);
     let t = tax(&couple, "tx", &["a", "b"], &second);
     assert!(close(t, 2_400.0), "{t}");
 }
 
 #[test]
-fn the_golden_demo_household_s_first_year_tax_is_the_same() {
+fn the_tax_on_the_golden_projection_s_2026_magi_is_the_same() {
     // `vendor/eelozano/fixtures/demo/golden-projections.csv`, base-plan, 2026: taxes $39,232.00,
     // MAGI $215,500, no withdrawals; `demo-household.yaml`: a joint couple born 1979 and 1981, no
     // benefits yet, Colorado at a flat 4.4% with no deduction. With no benefits or gains, the MAGI
-    // is the ordinary income after the year's pre-tax deferrals. Federal: $215,500 − $32,200 =
+    // is the ordinary income after the year's pre-tax deferrals. This checks the tax on that row's
+    // MAGI only, entered here as wages: the household's salaries, deferrals, match and HSA are not
+    // modelled and the projection is not compared (that is #586). Federal: $215,500 − $32,200 =
     // $183,300; $11,600 + 22% × $82,500 = $29,750. State: 4.4% × $215,500 = $9,482. Total
     // $39,232. RetireCraft takes Colorado, outside its verified set, at the user's rate on AGI
     // less taxable benefits (us.md §17.9), the same base here.
