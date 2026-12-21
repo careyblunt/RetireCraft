@@ -188,14 +188,13 @@ pub fn warning_context(shell: &mut ShellModel, reading: Option<&Reading>) -> Con
     context
 }
 
-/// A new warning of an edit as it is announced: "Warning:" and its sentence. Its code is in the details line the
-/// screen shows, and is not read out.
+/// A new warning of an edit as it is announced: "Warning:" and its sentence. Its details line is not read out.
 pub fn warning_said(warning: &WarningItem, context: &Context) -> String {
     trf("Warning: {warning}", &[("warning", &warning_text(warning, context).sentence)])
 }
 
 /// A warning in words ([`said`]): its sentence from the catalogue, its names and amounts from `context`, or else its
-/// English message; its code in the details. Where in the household it points is the panel's to say, not a screen's.
+/// English message. Its code is never shown. Where in the household it points is the panel's to say, not a screen's.
 pub fn warning_text(warning: &WarningItem, context: &Context) -> Said {
     let data = warning.data.clone().unwrap_or(Value::Null);
     let raised = Raised { code: &warning.code, data: &data, account: warning.account.as_deref(), context };

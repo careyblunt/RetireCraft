@@ -158,12 +158,7 @@ fn a_conversion_the_projection_sets_aside_is_said_to_be_set_aside() {
     model.apply(&mut shell, WithdrawalsIntent::SetConversions(vec![backwards]));
     assert_eq!(model.problem(), None);
     let drawn = drawn(&mut shell).expect("the run lands");
-    let codes = drawn.set_aside.get(&1).cloned().unwrap_or_default();
-    assert!(
-        codes.iter().any(|c| c.starts_with("conversion_")),
-        "conversion 1 is set aside, by code: {:?}",
-        drawn.set_aside
-    );
+    assert!(drawn.set_aside.contains(&1), "conversion 1 is set aside: {:?}", drawn.set_aside);
 }
 
 #[test]

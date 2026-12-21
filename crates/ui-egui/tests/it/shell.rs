@@ -232,9 +232,10 @@ fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
     model.apply(Intent::Save);
     let toasts = model.take_toasts();
     assert!(
-        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("figures_not_saved")),
+        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("changes to figures were not all saved")),
         "the refused year is named: {toasts:?}"
     );
+    assert!(toasts.iter().all(|t| !t.text.contains("(figures_not_saved)")), "and not as its code: {toasts:?}");
     assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
     let status = call(model.session(), history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>);
     let unsaved = status.map(|s| s.dirty.figures.iter().any(|f| f.pack == pack && f.tax_year == year));

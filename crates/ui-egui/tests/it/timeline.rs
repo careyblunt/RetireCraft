@@ -579,6 +579,14 @@ fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in
         .into_iter()
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
         .collect();
+    for warning in &timeline.warnings {
+        assert!(
+            labels.iter().any(|l| l.contains(&warning.message)),
+            "{} is said in its text {:?}: {labels:?}",
+            warning.code,
+            warning.message
+        );
+    }
     for code in codes {
         let in_words = code.replace('_', " ");
         assert!(labels.iter().all(|l| !l.contains(&in_words)), "{code} is not said as its code in words: {labels:?}");
@@ -629,7 +637,7 @@ fn no_warning_the_us_sample_raises_is_drawn_as_its_code_on_the_overview_or_the_t
             .into_iter()
             .filter_map(|k| tree.name_of(k).map(str::to_owned))
             .collect();
-        seen.push(labels.iter().any(|l| l.contains("Roth")));
+        seen.push(labels.iter().any(|l| l.contains("Roth five-year periods")));
         assert!(labels.iter().all(|l| !l.contains("code us.") && !l.contains(roth)), "{view:?}: {labels:?}");
     }
     assert!(seen.contains(&true), "a warning about the Roth conversion's five-year periods is drawn: {seen:?}");

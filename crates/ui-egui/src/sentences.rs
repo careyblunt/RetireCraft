@@ -1,10 +1,10 @@
 //! Warnings in words (docs/07 §11.7 C8, gap 34): each warning code's sentence, a translation key with named arguments
 //! filled from the warning's `data`. A code with no sentence, or a warning whose data lacks an argument its sentence
-//! needs, is said in its English message where it has one, or else in a sentence that says it has none; its code and
-//! its data then go in its details.
+//! needs, is said in its English message where it has one, or else in a sentence that says it has none; its data
+//! then goes in its details. Its code is never shown: it is data for automation.
 //!
 //! Every place that shows a warning says it through [`said`] and shows it with [`show`] or [`notice`] (#306): the
-//! sentence is the main text, and what it concerns (never its code, which is data for automation, not words for a person) is a details line under it, never the text.
+//! sentence is the main text, and what it concerns is a details line under it, never the text.
 //!
 //! The sentences are not the interface's (#110): the core and each pack own the English texts of their codes, and
 //! the interface reads them through ops, with `list_warning_texts` ([`read_texts`]), into a [`Context`]. So a new
@@ -156,7 +156,7 @@ impl Said {
 
 /// The warning in words: its sentence from its text, or else `message`, its English message (a translation key), or
 /// else a sentence that says why there is neither, with its data in the details. `concerns` are what it concerns, in
-/// words, which go in the details before the code.
+/// words, which go in the details.
 ///
 /// A message that is only the code, or the code in words, is no message: it is never shown as if it were a sentence
 /// (AGENTS.md rule 15). Ops never gives one (#110), and a warning built elsewhere is held to the same.

@@ -641,7 +641,7 @@ impl WithdrawalsScreen {
                         ],
                     ))
                     .show(ui);
-                    if drawn.is_some_and(|d| d.set_aside.contains_key(&(i + 1))) {
+                    if drawn.is_some_and(|d| d.set_aside.contains(&(i + 1))) {
                         let sentence = trf(
                             "The projection set conversion {n} aside in some or all years: what it would have moved is not in the amounts below.",
                             &[("n", &n)],
@@ -677,7 +677,7 @@ impl WithdrawalsScreen {
                     }
                 });
             }
-            if drawn.is_some_and(|d| d.set_aside.contains_key(&0)) {
+            if drawn.is_some_and(|d| d.set_aside.contains(&0)) {
                 let sentence =
                     tr("The projection set a conversion aside: what it would have moved is not in the amounts below.");
                 crate::sentences::notice(&set_aside_said(sentence.to_owned())).show(ui);
