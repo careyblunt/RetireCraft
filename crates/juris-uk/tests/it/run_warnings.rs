@@ -227,3 +227,43 @@ fn a_run_with_pay_says_tax_on_pay_is_not_taken_off_and_a_run_without_pay_does_no
     p.streams.push(ended);
     assert!(!codes(&p).unwrap().contains(&code));
 }
+
+#[test]
+fn pay_entered_as_an_event_counts_and_an_expense_does_not() {
+    // #608: an event's earnings flow or lump sum of income is pay; an expense stored as earnings is not.
+    let code = "uk.pay_tax_not_modelled";
+    let event = |effect: Effect| Event {
+        id: "e".to_owned(),
+        name: "e".to_owned(),
+        category: EventCategory::Other,
+        about: Some(Who::Person("a".to_owned())),
+        start: StreamBoundary::PlanStart,
+        end: None,
+        effects: vec![effect],
+        note: String::new(),
+    };
+    let flow = |direction| Effect::Flow {
+        direction,
+        annual_amount: 20_000.0,
+        growth: GrowthRule::None,
+        class: SpendingClass::Essential,
+        character: Character::Earnings,
+        counterparty: None,
+    };
+    let mut p = one("eng");
+    p.events.push(event(flow(StreamDirection::Expense)));
+    assert!(!codes(&p).unwrap().contains(&code), "an expense is not pay");
+    p.events.clear();
+    p.events.push(event(flow(StreamDirection::Income)));
+    assert!(codes(&p).unwrap().contains(&code), "an event's flow of pay is pay");
+    p.events.clear();
+    p.events.push(event(Effect::LumpSum {
+        direction: StreamDirection::Income,
+        amount: 5_000.0,
+        real: true,
+        character: Character::Earnings,
+        account: None,
+        counterparty: None,
+    }));
+    assert!(codes(&p).unwrap().contains(&code), "an event's lump sum of pay is pay");
+}

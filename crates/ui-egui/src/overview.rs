@@ -11,7 +11,7 @@
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
 use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
-use crate::i18n::{tr, trf, trn};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
 use crate::panel::Panel;
 use crate::screens::data::{
@@ -416,23 +416,15 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
     dates
 }
 
-/// The assumptions the result rests on: what the amounts are in, the simulated paths, and the scenario's inflation and
-/// returns.
 /// What the run leaves out when anyone has pay: the pack's warning that tax on pay is not taken off, said in the
 /// pack's own words, or `None` when the run raised none (#608; modelling it is #609). Results' assumptions and Cash and
 /// tax say it, so a reader of either sees it without the warnings panel and past the Overview's top warnings.
 pub fn pay_tax_line(warnings: &[OpWarning]) -> Option<String> {
-    warnings.iter().find_map(|w| match w.code.as_str() {
-        "uk.pay_tax_not_modelled" => {
-            Some(tr("National Insurance on pay is not taken off in this projection.").to_owned())
-        }
-        "us.pay_tax_not_modelled" => {
-            Some(tr("Social Security and Medicare tax on pay is not taken off in this projection.").to_owned())
-        }
-        _ => None,
-    })
+    warnings.iter().find(|w| w.code.ends_with(".pay_tax_not_modelled")).map(|w| tr_text(&w.message))
 }
 
+/// The assumptions the result rests on: what the amounts are in, the simulated paths, and the scenario's inflation and
+/// returns.
 fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> {
     let mut lines = vec![(tr("Amounts").to_owned(), basis(output.real).to_owned())];
     if let Some(line) = pay_tax_line(&output.warnings) {

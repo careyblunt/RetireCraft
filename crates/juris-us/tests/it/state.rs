@@ -1037,3 +1037,37 @@ fn a_run_with_pay_says_tax_on_pay_is_not_taken_off_and_a_run_without_pay_does_no
     p.streams.push(stream("old pay", json!({ "Date": { "year": 2000, "month": 1 } })));
     assert!(!codes(&p).contains(&PAY_TAX_NOT_MODELLED));
 }
+
+#[test]
+fn pay_entered_as_an_event_counts_and_an_expense_does_not() {
+    // #608: an event's earnings flow or lump sum of income is pay; an expense stored as earnings is not.
+    let codes = |plan: &retirecraft_core::model::plan::Plan| {
+        rules(plan).entitlement_streams().warnings.into_iter().map(|w| w.code).collect::<Vec<_>>()
+    };
+    let h = household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single());
+    let event = |effect: serde_json::Value| -> retirecraft_core::model::event::Event {
+        serde_json::from_value(json!({
+            "id": "e", "name": "e", "category": "Other", "about": { "Person": "ann" }, "start": "PlanStart",
+            "end": null, "effects": [effect], "note": "",
+        }))
+        .unwrap()
+    };
+    let flow = |direction: &str| {
+        event(json!({ "Flow": {
+            "direction": direction, "annual_amount": 20000.0, "growth": "None", "class": "Essential",
+            "character": "Earnings", "counterparty": null,
+        } }))
+    };
+    let lump = event(json!({ "LumpSum": {
+        "direction": "Income", "amount": 5000.0, "real": true, "character": "Earnings", "account": null, "counterparty": null,
+    } }));
+    let mut p = plan(&h);
+    p.events.push(flow("Expense"));
+    assert!(!codes(&p).contains(&PAY_TAX_NOT_MODELLED), "an expense is not pay");
+    p.events.clear();
+    p.events.push(flow("Income"));
+    assert!(codes(&p).contains(&PAY_TAX_NOT_MODELLED), "an event's flow of pay is pay");
+    p.events.clear();
+    p.events.push(lump);
+    assert!(codes(&p).contains(&PAY_TAX_NOT_MODELLED), "an event's lump sum of pay is pay");
+}
