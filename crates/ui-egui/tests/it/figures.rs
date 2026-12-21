@@ -357,3 +357,34 @@ fn no_figure_name_or_other_cell_is_cut_short_and_each_cell_is_named_in_full() ->
     assert_eq!(placed(&window), before, "the names stay where they were, in full");
     Ok(())
 }
+
+// The tester build does not open a US household (#164), so this runs in a build with `all-packs`:
+// `cargo test -p retirecraft-ui --features all-packs --test it figures`.
+#[cfg(feature = "all-packs")]
+#[test]
+fn a_us_households_figures_draw_all_six_columns_and_no_cell_is_raw_data() -> Got<()> {
+    let (_dir, mut model) = crate::accounts::sample_shell(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    let rows = screen(&mut model).rows();
+    model.apply(Intent::Show(View::Figures));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let texts = window.texts();
+    for header in ["Figure", "Value", "Tax year", "Source", "Edited", "Can be changed"] {
+        let placed = texts.iter().find(|t| t.text == header).ok_or(format!("the header {header} is drawn"))?;
+        assert!(window.ctx().content_rect().contains_rect(placed.rect), "{header} is in view: {:?}", placed.rect);
+    }
+    assert!(
+        rows.iter().all(|r| !r.value.starts_with(['[', '{'])),
+        "no value is written as data: {:?}",
+        rows.iter().filter(|r| r.value.starts_with(['[', '{'])).collect::<Vec<_>>()
+    );
+    let raw: Vec<&str> = texts.iter().map(|t| t.text.as_str()).filter(|t| t.starts_with(['[', '{'])).collect();
+    assert!(raw.is_empty(), "no drawn cell is raw data: {raw:?}");
+    assert!(
+        rows.iter().any(|r| r.unit == Some(Unit::RateSchedule) && r.value.contains("over")),
+        "a bracket table is written in words"
+    );
+    Ok(())
+}

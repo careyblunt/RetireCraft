@@ -371,7 +371,8 @@ fn locked_text(info: Option<&FigureInfoOut>, numeric: bool, labels: &dyn Fn(&str
 }
 
 /// `value` written by `unit` in `currency`: money through `retirecraft-money`, a rate as a percentage at full precision,
-/// an age in years (and months); a value the screen can't read as its unit as the pack's own text.
+/// an age in years (and months), a bracket table as one band after another; a value the screen can't read as its unit
+/// is said to be in the automation output, never shown as its raw data.
 pub fn value_text(value: &Value, unit: Option<Unit>, currency: &str) -> String {
     if let Some(n) = value.as_f64() {
         return number_text(n, unit, currency);
@@ -381,7 +382,32 @@ pub fn value_text(value: &Value, unit: Option<Unit>, currency: &str) -> String {
     {
         return age_text(age.years, age.months);
     }
-    value.to_string()
+    match value {
+        Value::Bool(true) => tr("Yes").to_owned(),
+        Value::Bool(false) => tr("No").to_owned(),
+        Value::String(text) => text.clone(),
+        Value::Array(_) => match serde_json::from_value::<Vec<BandOut>>(value.clone()) {
+            Ok(bands) if !bands.is_empty() => bands
+                .iter()
+                .map(|b| {
+                    trf(
+                        "{rate} over {amount}",
+                        &[("rate", &rate_full(b.rate)), ("amount", &number_text(b.over, Some(Unit::Money), currency))],
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => tr("Shown in the automation output").to_owned(),
+        },
+        _ => tr("Shown in the automation output").to_owned(),
+    }
+}
+
+/// One band of a bracket table, as a pack writes it: the rate that applies to what is over the amount.
+#[derive(Deserialize)]
+struct BandOut {
+    over: f64,
+    rate: f64,
 }
 
 /// An age in years and months, as a pack may write one.
