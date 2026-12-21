@@ -1,0 +1,1 @@
+- The US NIIT now lets a net capital loss reduce net investment income by the $3,000 that §1211(b) allows, as 26 CFR 1.1411-4(d)(2) and its Example 1 say; us.md §3.7 and §3.8 cite it (#578).
