@@ -1,12 +1,14 @@
 //! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the scenario's income streams and annuity
-//! purchases, and a timeline of when each starts and stops, the household's entitlements' income among them. The
-//! entitlements themselves are entered as pension incomes in Accounts' "Add or change an account" task (#461,
-//! [`super::accounts`]). Plain Rust: no egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through
-//! the shell's one command path (C4, C5).
+//! purchases, and a timeline of when each starts and stops, the household's entitlements' income among them. Plain
+//! Rust: no egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out
+//! through the shell's one command path (C4, C5).
 //!
 //! The screen is a hub (docs/ui-style-guide.md, #455, #459), with nothing chosen on it: an income is added or changed
-//! in its task, which holds an [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`]
-//! draft (#456). Neither changes anything until it is confirmed, through the same commands the CLI and MCP use.
+//! in its task, which holds an [`IncomeTask`] draft, an annuity purchase in its own, which holds an [`AnnuityTask`]
+//! draft (#456), and a pension income, the household's entitlements and the plan's pensions paying a fixed yearly
+//! amount, in "Add or change a pension income" ([`super::pension_task`], #572). None changes anything until it is
+//! confirmed, through the same commands the CLI and MCP use. Whatever pays a yearly amount is entered here, and
+//! whatever has a balance on Assets and debts (the lead's ruling on #570).
 //!
 //! People are changed on Households and their dates in a plan on Plans (#457); the screen names no country's benefit
 //! or allowance.
@@ -16,12 +18,14 @@ use super::common::{
     read_household, scenario_names, stamp, warning_text,
 };
 use super::data::{
-    AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, EventEdge, EventEndData,
-    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfScenario, PersonRow,
-    PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SpendingClass, StreamDirection,
-    StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
+    AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, EntitlementSpec, Escalation, EventEdge,
+    EventEndData, EventsResult, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult,
+    OfHousehold, OfScenario, PersonRow, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem,
+    SetAnnuities, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
 };
 use super::income_run::{PurchaseRow, PurchasesRun};
+use super::pension_income;
+use super::pension_task::{PensionIntent, PensionItem, PensionTask, is_fixed_pension};
 use super::task::TaskPlace;
 use crate::format::{label_text, money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -30,19 +34,22 @@ use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
+use retirecraft_ops::edit::{LIST_KINDS, REMOVE_ENTITLEMENT};
 use retirecraft_ops::events::LIST_EVENTS;
 use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
 use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_ANNUITY_PURCHASES, UPDATE_STREAM};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-/// An item a removal is asked for: an income or an annuity purchase.
+/// An item a removal is asked for: an income, an annuity purchase or a pension income of the pack's kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
-    /// An income stream of the current scenario, by id.
+    /// An income stream of the current scenario, by id: a pension paying a fixed yearly amount among them.
     Stream(String),
     /// An annuity purchase of the current scenario, by its place in the scenario's list.
     Annuity(usize),
+    /// A pension income of the pack's kind: one of the household's entitlements, by id (#572).
+    Entitlement(String),
 }
 
 /// An income stream, as its form or its task holds it.
@@ -289,6 +296,8 @@ pub enum IncomeIntent {
     ConfirmAnnuity,
     /// Close the annuity task, dropping its draft.
     CloseAnnuityTask,
+    /// Something asked of the "Add or change a pension income" task (#572).
+    Pension(PensionIntent),
     /// Ask to remove an item: its preview first.
     AskRemove(Item),
     /// Remove it, as the preview said.
@@ -338,8 +347,8 @@ pub enum SurvivorShare {
 pub struct IncomeModel {
     stamp: Option<Stamp>,
     /// Where the shell was when it was last read: what a task opened now belongs to.
-    place: TaskPlace,
-    reading: Option<Reading>,
+    pub(super) place: TaskPlace,
+    pub(super) reading: Option<Reading>,
     milestones: Vec<MilestoneData>,
     /// The events on in the current scenario, by id and name: those a date can follow.
     events: Vec<(String, String)>,
@@ -353,10 +362,18 @@ pub struct IncomeModel {
     task: Option<IncomeTask>,
     /// The "Add or change an annuity purchase" task, while it is open. At most one task is open.
     annuity: Option<AnnuityTask>,
-    removal: Option<PendingRemoval>,
-    problem: Option<String>,
+    /// The "Add or change a pension income" task, while it is open (#572).
+    pub(super) pension: Option<PensionTask>,
+    /// How many times the pension task's draft has started afresh.
+    pub(super) pension_serial: u64,
+    /// The pack's pension-income kinds: its entitlement kinds.
+    pub(super) pension_kinds: Vec<EntitlementSpec>,
+    /// Why the pack's kinds could not be read, while it stands.
+    pub(super) kinds_problem: Option<String>,
+    pub(super) removal: Option<PendingRemoval>,
+    pub(super) problem: Option<String>,
     warnings: Vec<Said>,
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
@@ -411,15 +428,17 @@ impl IncomeModel {
         }
         // A task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
         // closes, and what was typed for it is not saved into the other (#465 review, #468).
-        let open = match (&self.task, &self.annuity) {
-            (Some(task), _) => Some((&task.place, task.changed())),
-            (None, Some(task)) => Some((&task.place, task.changed())),
-            (None, None) => None,
+        let open = match (&self.task, &self.annuity, &self.pension) {
+            (Some(task), _, _) => Some((&task.place, task.changed())),
+            (None, Some(task), _) => Some((&task.place, task.changed())),
+            (None, None, Some(task)) => Some((task.place(), task.changed())),
+            (None, None, None) => None,
         };
         if let Some(said) = open.and_then(|(place, typed)| place.closes(&here, typed)) {
             self.said.push(said.to_owned());
             self.task = None;
             self.annuity = None;
+            self.pension = None;
         }
         self.stamp = now;
         self.place = here;
@@ -483,8 +502,26 @@ impl IncomeModel {
                     .filter(|row| !self.event_dates.contains_key(&row.event.id))
                     .map(|row| (row.event.id, row.event.name))
                     .collect();
+                // The pack's pension-income kinds, for the pension task: without them it offers only a pension paying
+                // a fixed yearly amount, and says why, so a failure here is not the screen's error.
+                let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
+                    .and_then(read::<Kinds>);
+                match kinds {
+                    Ok(kinds) => {
+                        self.pension_kinds = kinds.entitlement_kinds;
+                        self.kinds_problem = None;
+                    }
+                    Err(error) => {
+                        self.pension_kinds = Vec::new();
+                        self.kinds_problem = Some(trf(
+                            "The pack's pension-income kinds could not be read: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        ));
+                    }
+                }
                 self.reading = Some(reading);
                 self.error = None;
+                self.close_pension_if_changed_elsewhere();
                 // A purchase has no id: the task knows it by its place in the list, so once that place holds another
                 // purchase, or none, the task closes, and nothing is saved or removed in its place (#466 review).
                 if let Some(task) = &self.annuity
@@ -612,7 +649,8 @@ impl IncomeModel {
         names
     }
 
-    /// The household's entitlements, whose income the timeline shows; they are entered on Assets and debts.
+    /// The household's entitlements, whose income the timeline shows: its pension incomes of the pack's kinds, entered
+    /// in the pension task (#572).
     pub fn entitlements(&self) -> &[EntitlementItem] {
         self.reading.as_ref().map_or(&[], |r| r.household.entitlements.as_slice())
     }
@@ -633,6 +671,12 @@ impl IncomeModel {
         self.scenario()
             .map(|s| s.streams.iter().filter(|x| x.direction == StreamDirection::Income).collect())
             .unwrap_or_default()
+    }
+
+    /// The current scenario's incomes that "Add or change an income" holds: every income stream but the pensions paying
+    /// a fixed yearly amount, which "Add or change a pension income" holds (#572).
+    pub fn income_streams(&self) -> Vec<&StreamItem> {
+        self.streams().into_iter().filter(|s| !is_fixed_pension(s)).collect()
     }
 
     /// The current scenario's annuity purchases.
@@ -694,7 +738,8 @@ impl IncomeModel {
     /// What needs attention among the current scenario's incomes, in a few words: an income that ends before it starts
     /// pays nothing (rule 15). `None` when nothing does.
     pub fn income_attention(&self) -> Option<String> {
-        let backwards: Vec<&StreamItem> = self.streams().into_iter().filter(|s| self.ends_before_start(s)).collect();
+        let backwards: Vec<&StreamItem> =
+            self.income_streams().into_iter().filter(|s| self.ends_before_start(s)).collect();
         match backwards.as_slice() {
             [] => None,
             [one] => Some(trf("{name} ends before it starts", &[("name", &one.name)])),
@@ -1000,16 +1045,18 @@ impl IncomeModel {
     pub fn apply(&mut self, shell: &mut ShellModel, intent: IncomeIntent) {
         self.refresh(shell);
         match intent {
+            // The pension task with something typed is kept over a link to the income task, and says why (#572).
+            IncomeIntent::OpenIncomeTask if self.pension.as_ref().is_some_and(PensionTask::changed) => {
+                self.keep_pension();
+            }
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
             // typed is not dropped (#465 review).
-            IncomeIntent::OpenIncomeTask
-                if self.task.as_ref().is_some_and(IncomeTask::changed)
-                    || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
+            IncomeIntent::OpenIncomeTask if self.typed() => {}
             IncomeIntent::OpenIncomeTask => {
                 let draft = self.new_stream();
                 let place = self.place.clone();
+                self.close_other_tasks();
                 self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None, place });
-                self.annuity = None;
                 self.problem = None;
             }
             IncomeIntent::ChooseIncome(which) => self.choose_income(which),
@@ -1023,13 +1070,12 @@ impl IncomeModel {
                 self.task = None;
                 self.problem = None;
             }
-            // As with the income task, one with something typed is kept, and so is an income task.
-            IncomeIntent::OpenAnnuityTask
-                if self.task.as_ref().is_some_and(IncomeTask::changed)
-                    || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
+            // As with the income task, one with something typed is kept, and so is any other task.
+            IncomeIntent::OpenAnnuityTask if self.typed() => {}
             IncomeIntent::OpenAnnuityTask => {
                 let draft = self.new_annuity();
                 let place = self.place.clone();
+                self.close_other_tasks();
                 self.annuity = Some(AnnuityTask {
                     which: None,
                     draft: draft.clone(),
@@ -1038,9 +1084,9 @@ impl IncomeModel {
                     problem: None,
                     place,
                 });
-                self.task = None;
                 self.problem = None;
             }
+            IncomeIntent::Pension(intent) => self.apply_pension(shell, intent),
             IncomeIntent::ChooseAnnuity(which) => self.choose_annuity(which),
             IncomeIntent::EditAnnuity(draft) => {
                 if let Some(task) = self.annuity.as_mut() {
@@ -1062,6 +1108,20 @@ impl IncomeModel {
         }
     }
 
+    /// Whether a task open holds something typed: another task asked for then opens nothing over it.
+    pub(super) fn typed(&self) -> bool {
+        self.task.as_ref().is_some_and(IncomeTask::changed)
+            || self.annuity.as_ref().is_some_and(AnnuityTask::changed)
+            || self.pension.as_ref().is_some_and(PensionTask::changed)
+    }
+
+    /// Closes every task, with nothing typed in any: one task is open at a time, and another is opening.
+    pub(super) fn close_other_tasks(&mut self) {
+        self.task = None;
+        self.annuity = None;
+        self.pension = None;
+    }
+
     /// Where a new income starts: no name or amount, from the start of the plan to its end, rising with prices, as pay
     /// from work, owned by the household's one person or, with two, by the household.
     fn new_stream(&self) -> StreamDraft {
@@ -1078,20 +1138,9 @@ impl IncomeModel {
         }
     }
 
-    /// The draft of the current scenario's income `id`: its values as they are.
+    /// The draft of the current scenario's income `id`, one the income task holds: its values as they are.
     fn stream_draft(&self, id: &str) -> Option<StreamDraft> {
-        let stream = self.streams().into_iter().find(|s| s.id == id)?;
-        Some(StreamDraft {
-            name: stream.name.clone(),
-            owner: stream.owner.clone(),
-            amount: Some(stream.annual_amount),
-            start: stream.start.clone(),
-            end: stream.end.clone(),
-            growth: stream.growth.clone(),
-            character: stream.character.clone(),
-            kind: stream.kind,
-            survivor: stream.survivor_percentage,
-        })
+        self.income_streams().into_iter().find(|s| s.id == id).map(stream_draft_of)
     }
 
     /// Chooses in the task the income to change, or a new one: the fields show its values, and what was typed for the
@@ -1140,7 +1189,7 @@ impl IncomeModel {
             }
             return;
         };
-        let Some(stored) = self.streams().into_iter().find(|s| s.id == id).cloned() else {
+        let Some(stored) = self.income_streams().into_iter().find(|s| s.id == id).cloned() else {
             self.refuse_task(
                 TaskField::Whole,
                 trf(
@@ -1190,18 +1239,18 @@ impl IncomeModel {
     }
 
     /// The open household's id.
-    fn household(&self) -> String {
+    pub(super) fn household(&self) -> String {
         self.reading.as_ref().map(|r| r.household.id.clone()).unwrap_or_default()
     }
 
     /// The current scenario's id.
-    fn scenario_id(&self) -> String {
+    pub(super) fn scenario_id(&self) -> String {
         self.stamp.as_ref().and_then(|(_, _, s)| s.clone()).unwrap_or_default()
     }
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
@@ -1342,7 +1391,7 @@ impl IncomeModel {
 
     /// After a change to the stream `id` was made, says on the screen if the stream now ends before it starts: the
     /// change was taken, but the income pays nothing (rule 15).
-    fn say_if_backwards(&mut self, shell: &mut ShellModel, id: &str) {
+    pub(super) fn say_if_backwards(&mut self, shell: &mut ShellModel, id: &str) {
         self.refresh(shell);
         let backwards = self
             .streams()
@@ -1512,10 +1561,31 @@ impl IncomeModel {
         };
         let (op, id, name, preview) = match item {
             Item::Stream(id) => {
-                let name =
-                    self.streams().into_iter().find(|s| &s.id == id).map_or_else(|| id.clone(), |s| s.name.clone());
+                // A pension paying a fixed yearly amount is named as its task names it.
+                let fixed = PensionItem::Fixed(id.clone());
+                let name = match self.streams().into_iter().find(|s| &s.id == id) {
+                    Some(stream) if is_fixed_pension(stream) => self.pension_name(&fixed),
+                    Some(stream) => stream.name.clone(),
+                    None => id.clone(),
+                };
                 let request = RemoveStream { household: &household, scenario: &scenario, id, confirm: false };
                 (REMOVE_STREAM, id.clone(), name, previewed(REMOVE_STREAM, args(&request)))
+            }
+            Item::Entitlement(id) => {
+                let name = self.pension_name(&PensionItem::Pack(id.clone()));
+                match pension_income::preview_removal(reading, id, &name) {
+                    Ok(mut removal) => {
+                        self.asked += 1;
+                        removal.serial = self.asked;
+                        self.removal = Some(removal);
+                        self.problem = None;
+                    }
+                    Err(error) => self.refuse(trf(
+                        "{name} can't be removed: {message} ({code})",
+                        &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
+                    )),
+                }
+                return;
             }
             Item::Annuity(index) => {
                 // Nothing refers to an annuity purchase, so removing it changes nothing else.
@@ -1548,6 +1618,10 @@ impl IncomeModel {
         let (household, scenario) = (self.household(), self.scenario_id());
         let done = trf("Removed {name}.", &[("name", &removal.name)]);
         let removed = match removal.op {
+            REMOVE_ENTITLEMENT => {
+                let outcome = pension_income::remove(shell, self.reading.as_ref(), &household, &removal);
+                self.took(outcome)
+            }
             REMOVE_STREAM => {
                 let request =
                     RemoveStream { household: &household, scenario: &scenario, id: &removal.id, confirm: true };
@@ -1575,6 +1649,12 @@ impl IncomeModel {
             }
         };
         if removed {
+            // A pension income removed from its task closes the task: there is nothing left to change (#572).
+            match removal.op {
+                REMOVE_ENTITLEMENT => self.pension_removed(&PensionItem::Pack(removal.id.clone())),
+                REMOVE_STREAM => self.pension_removed(&PensionItem::Fixed(removal.id.clone())),
+                _ => {}
+            }
             // An income or a purchase removed from its task closes the task: there is nothing left to change.
             if removal.op == REMOVE_STREAM && self.task.as_ref().and_then(|t| t.which.as_deref()) == Some(&removal.id) {
                 self.task = None;
@@ -1584,6 +1664,21 @@ impl IncomeModel {
                 self.annuity = None;
             }
         }
+    }
+}
+
+/// The draft of income stream `stream`: its values as they are.
+pub(super) fn stream_draft_of(stream: &StreamItem) -> StreamDraft {
+    StreamDraft {
+        name: stream.name.clone(),
+        owner: stream.owner.clone(),
+        amount: Some(stream.annual_amount),
+        start: stream.start.clone(),
+        end: stream.end.clone(),
+        growth: stream.growth.clone(),
+        character: stream.character.clone(),
+        kind: stream.kind,
+        survivor: stream.survivor_percentage,
     }
 }
 

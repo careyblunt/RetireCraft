@@ -7,6 +7,7 @@ use crate::accounts::{
 use crate::hub::hub_parts;
 use crate::income_by_year::{settled, timeline};
 use crate::overview::{expanded, open_fold};
+use crate::pension_incomes::{HEADING as PENSION_HEADING, TILE as PENSION_TILE};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
@@ -1913,14 +1914,16 @@ fn a_closed_fold_opens_when_a_field_in_it_newly_has_a_problem() {
 }
 
 #[test]
-fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
+fn the_hub_holds_the_timeline_then_its_three_tiles_and_nothing_else() -> Got<()> {
     let (_dir, mut window, _shell) = settled()?;
     // The hub opens on the income by year (#567): these lines are the timeline's.
     timeline(&mut window);
     let (timeline, tiles) = hub_parts(&window)?;
     let titles: Vec<&str> = tiles.iter().map(|(name, _)| name.as_str()).collect();
-    assert_eq!(titles.len(), 2, "two tiles: {titles:?}");
-    assert!(titles.contains(&TILE) && titles.contains(&ANNUITY_TILE), "the income and annuity tiles: {titles:?}");
+    assert_eq!(titles.len(), 3, "three tiles: {titles:?}");
+    for tile in [TILE, PENSION_TILE, ANNUITY_TILE] {
+        assert!(titles.contains(&tile), "{tile}: {titles:?}");
+    }
     assert!(tiles.iter().all(|(_, tile)| tile.top() >= timeline.bottom()), "the tiles are under the timeline");
     // What the screen holds, read from the tree's parentage, not from what is in view: a part scrolled out of sight,
     // or with no name, is still the hub's. Groups with no name of their own (the scroll area, the tile grid) are
@@ -1944,26 +1947,26 @@ fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
     }
     let label = Some(Role::Node(AccessRole::Label));
     let group = Some(Role::Node(AccessRole::Group));
-    // The screen's own heading, then its notices, which are text alone, then the timeline and the two tiles.
+    // The screen's own heading, then its notices, which are text alone, then the timeline and the three tiles.
     let mut rest =
         parts.iter().skip_while(|(role, name)| *role == Some(Role::Node(AccessRole::Heading)) && name == "Income");
     let after_notices: Vec<&(Option<Role>, String)> = rest.by_ref().skip_while(|(role, _)| *role == label).collect();
     let shown: Vec<String> = after_notices.iter().map(|(role, name)| format!("{role:?} {name}")).collect();
-    assert_eq!(after_notices.len(), 3, "the timeline and two tiles, and nothing else: {shown:?}");
+    assert_eq!(after_notices.len(), 4, "the timeline and three tiles, and nothing else: {shown:?}");
     let timeline_first = after_notices
         .first()
         .is_some_and(|(role, name)| *role == group && name.starts_with("When each starts and stops"));
     assert!(timeline_first, "the timeline comes first: {shown:?}");
     let tiles_then: Vec<&str> = after_notices.iter().skip(1).map(|(_, name)| name.as_str()).collect();
     assert!(after_notices.iter().skip(1).all(|(role, _)| *role == group), "then groups: {shown:?}");
-    assert_eq!(tiles_then, [TILE, ANNUITY_TILE], "the two tiles in reading order: {shown:?}");
+    assert_eq!(tiles_then, [TILE, PENSION_TILE, ANNUITY_TILE], "the three tiles in reading order: {shown:?}");
     Ok(())
 }
 
 #[test]
 fn each_tile_opens_its_own_task_in_the_hub_s_place() -> Got<()> {
     let (_dir, mut window, _shell) = settled()?;
-    for (tile, heading) in [(TILE, HEADING), (ANNUITY_TILE, ANNUITY_HEADING)] {
+    for (tile, heading) in [(TILE, HEADING), (PENSION_TILE, PENSION_HEADING), (ANNUITY_TILE, ANNUITY_HEADING)] {
         let reached = tab_to(&mut window, tile);
         assert!(focused_name(&window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
         window.key(Key::Enter, Modifiers::NONE).idle(4);
@@ -2002,21 +2005,23 @@ fn the_keyboard_goes_from_the_timeline_to_each_tile_in_reading_order() -> Got<()
     }
     let on_timeline: Vec<usize> =
         landed.iter().enumerate().filter(|(_, (_, rect))| timeline.contains_rect(*rect)).map(|(at, _)| at).collect();
-    let tile_at = |title: &str| {
-        let tile = tiles.iter().find(|(name, _)| name == title).map(|(_, rect)| *rect);
-        landed.iter().position(|(_, rect)| tile.is_some_and(|tile| tile.contains_rect(*rect)))
-    };
+    // A tile's button is named by its title. With three tiles at this width the third is on a row of its own, which the
+    // focus scrolls into view, so its button is found by its name, not by where the hub was first drawn.
+    assert_eq!(tiles.len(), 3, "three tiles: {tiles:?}");
+    let tile_at = |title: &str| landed.iter().position(|(name, _)| name.starts_with(title));
     let names: Vec<&str> = landed.iter().map(|(n, _)| n.as_str()).collect();
     let (Some(first), Some(last)) = (on_timeline.first(), on_timeline.last()) else {
         return Err(format!("Tab reaches the timeline: {names:?}").into());
     };
     let income = tile_at(TILE).ok_or_else(|| format!("Tab reaches the income tile: {names:?}"))?;
+    let pension = tile_at(PENSION_TILE).ok_or_else(|| format!("Tab reaches the pension income tile: {names:?}"))?;
     let annuity = tile_at(ANNUITY_TILE).ok_or_else(|| format!("Tab reaches the annuity tile: {names:?}"))?;
     assert!(on_timeline.len() > 1, "the timeline's own controls are reached: {names:?}");
-    assert!(last < &income && income < annuity, "the timeline, then the tiles in reading order: {names:?}");
+    let in_order = last < &income && income < pension && pension < annuity;
+    assert!(in_order, "the timeline, then the tiles in reading order: {names:?}");
     // Nothing else is reached between them.
     let between: Vec<&str> = (*first..=annuity)
-        .filter(|at| !on_timeline.contains(at) && *at != income && *at != annuity)
+        .filter(|at| !on_timeline.contains(at) && ![income, pension, annuity].contains(at))
         .filter_map(|at| names.get(at).copied())
         .collect();
     assert_eq!(between, Vec::<&str>::new(), "{names:?}");

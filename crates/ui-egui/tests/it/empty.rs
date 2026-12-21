@@ -225,7 +225,6 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
                 "Add income",
             ],
         ),
-        // A pension income is added in the account task, whose tile says there is nothing yet (#461).
         // The hub's chart says there is nothing to chart, the account tile that there is nothing yet, and the
         // contributions tile what it needs first; an account is added in its task (#480).
         View::Accounts => (
@@ -243,11 +242,11 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             ],
             &["Add or change a property", "Add or change a debt", "Record a value or balance"],
         ),
-        // An income and an annuity purchase are added in their tasks: the income tile says there is none, and the
-        // annuity tile what it needs first (#455, #456).
+        // An income, a pension income and an annuity purchase are added in their tasks: the income and pension income
+        // tiles say there is none, and the annuity tile what it needs first (#455, #572, #456).
         View::Income => (
             &["Nothing yet", "Needs a pension pot first"],
-            &["Add or change an income", "Add or change an annuity purchase"],
+            &["Add or change an income", "Add or change a pension income", "Add or change an annuity purchase"],
         ),
         // An event is added in its task: the tile says there is none (#504).
         View::Events => (&["No events yet.", "Nothing yet"], &["Add or change an event"]),

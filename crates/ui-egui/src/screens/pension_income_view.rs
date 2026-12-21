@@ -27,7 +27,7 @@ pub struct About<'a> {
     /// The name of the person it is paid to.
     pub paid_to: &'a str,
     /// A problem with who it is paid to, said beside it.
-    pub owner_alert: Option<&'a String>,
+    pub owner_alert: Option<&'a str>,
     /// Its kind's decisions, in every plan for a new one and in this plan for one chosen, when there are any to ask.
     pub decisions: Option<&'a FieldSet>,
     /// Why each decision is not yet answered, by the field's name, once a confirm was refused for it.
@@ -59,9 +59,13 @@ pub fn fields(
         Text::new(tr("To change who is paid or the kind, remove the pension income and add it again."))
             .shade(Shade::Muted)
             .show(ui);
-    } else if let (Some(owner), _) =
-        choice_alerted(ui, tr("Paid to"), draft.owner.clone(), about.owners, about.owner_alert)
-    {
+    } else if let (Some(owner), _) = choice_alerted(
+        ui,
+        tr("Paid to"),
+        draft.owner.clone(),
+        about.owners,
+        about.owner_alert.map(str::to_owned).as_ref(),
+    ) {
         next.owner = owner;
     }
     let kind = about.kind;

@@ -6,6 +6,7 @@ use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, windo
 use crate::empty::empty_household;
 use crate::hub::{hub_parts_of, tiles_at_least_the_grid_s_width};
 use crate::income::{ANNUITY_TILE, TILE, add_purchase};
+use crate::pension_incomes::TILE as PENSION_TILE;
 use crate::spending::{charted, polled_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -209,10 +210,10 @@ fn hiding_a_source_leaves_it_out_of_the_picture_the_table_and_the_summary() -> G
     Ok(())
 }
 
-/// The screen's region and the tiles, at 1920×1080: each tile in view inside the region.
+/// The screen's region and the three tiles (#572), at 1920×1080: each tile in view inside the region.
 fn tiles_in_view(window: &mut Fixture, output: &str) -> Got<()> {
     window.window(vec2(1920.0, 1080.0)).idle(4);
-    let (_, tiles) = hub_parts_of(window, output, &[TILE, ANNUITY_TILE])?;
+    let (_, tiles) = hub_parts_of(window, output, &[TILE, PENSION_TILE, ANNUITY_TILE])?;
     let tree = window.tree();
     let region = tree
         .with_role(Role::Node(AccessRole::Group))
@@ -222,7 +223,7 @@ fn tiles_in_view(window: &mut Fixture, output: &str) -> Got<()> {
         .ok_or("the screen's region")?;
     // In view means inside the screen's own region, above the status bar, not merely inside the window.
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
-    assert_eq!(tiles.len(), 2, "{output}: both tiles: {tiles:?}");
+    assert_eq!(tiles.len(), 3, "{output}: the three tiles: {tiles:?}");
     for (title, tile) in &tiles {
         assert!(tile.bottom() <= region.bottom(), "{output}: {title} is in view: {tile:?} {region:?}");
     }

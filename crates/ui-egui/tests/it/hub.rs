@@ -2,6 +2,7 @@
 
 use crate::accounts::Got;
 use crate::income::{ANNUITY_TILE, TILE};
+use crate::pension_incomes::TILE as PENSION_TILE;
 use craft::egui::Rect;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::ui::contract::Role;
@@ -10,7 +11,7 @@ use retirecraft_ui::shell::View;
 
 /// The hub's parts as the tree has them: the timeline's panel, then each tile's panel by its title.
 pub fn hub_parts(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
-    hub_parts_of(window, "When each starts and stops", &[TILE, ANNUITY_TILE])
+    hub_parts_of(window, "When each starts and stops", &[TILE, PENSION_TILE, ANNUITY_TILE])
 }
 
 /// A hub's parts as the tree has them: the output's panel, the group whose name starts with `output`, then each tile's
@@ -71,7 +72,7 @@ pub fn tiles_at_least_the_grid_s_width(window: &Fixture, tiles: &[(String, Rect)
 /// The tiles of each hub, by its view, as the UK sample shows them.
 fn hubs() -> Vec<(View, Vec<&'static str>)> {
     vec![
-        (View::Income, vec![TILE, ANNUITY_TILE]),
+        (View::Income, vec![TILE, PENSION_TILE, ANNUITY_TILE]),
         (View::Accounts, vec!["Add or change an account", "Record a balance", "Add or change contributions"]),
         (View::HomeAndDebts, vec!["Add or change a property", "Add or change a debt", "Record a value or balance"]),
         (View::Expenses, vec![crate::spending::TILE]),
