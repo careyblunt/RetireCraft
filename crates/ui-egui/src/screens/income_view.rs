@@ -24,7 +24,7 @@ use super::income::{
     PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
-use super::pension_task::{PensionDraft, PensionField, PensionIntent, PensionTask};
+use super::pension_task::{PensionDraft, PensionField, PensionIntent, PensionKind, PensionTask};
 use super::pension_task_view;
 use super::spending_view::{RunWords, chart_run_status, said_warnings, source};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, WhichItem, tile_grid, which_item};
@@ -326,6 +326,24 @@ fn heir_entries(model: &IncomeModel, owner: Option<&str>, current: Option<&str>)
         entries.push(Entry::new(Some(id.to_owned()), model.person_name(id)));
     }
     entries
+}
+
+/// What the pension income tile does: it names, in the pack's words (P2), the kinds of pension income the pack has,
+/// such as its state benefit, so that none reads as something else; with none, a plain line.
+fn pension_tile_description(model: &IncomeModel) -> String {
+    let names: Vec<String> = model
+        .pension_kind_choices()
+        .into_iter()
+        .filter(|k| matches!(k.key, PensionKind::Pack(_)))
+        .map(|k| k.name)
+        .collect();
+    if names.is_empty() {
+        return tr("Adds a pension that pays a yearly amount, or changes or removes one.").to_owned();
+    }
+    trf(
+        "Adds a pension income that pays a yearly amount, such as {kinds}, or changes or removes one.",
+        &[("kinds", &names.join(", "))],
+    )
 }
 
 /// Whether an annuity takes any tax-free share first, which is advanced (#429 row 42, #432): in a fold titled `title`
@@ -658,7 +676,7 @@ impl IncomeScreen {
             TaskTile {
                 icon: PENSION_ICON,
                 title: tr("Add or change a pension income").to_owned(),
-                description: tr("Adds a pension that pays a yearly amount, or changes or removes one.").to_owned(),
+                description: pension_tile_description(&self.model),
                 status: self.model.pension_tile_status(),
             },
         ));
@@ -1321,7 +1339,7 @@ fn annuity_fields(
         if let Some(from) = choice(ui, tr("Bought from"), next.from.clone(), &pensions) {
             next.from = from;
         }
-        if let Some(when) = boundary_field(ui, cx, tr("Bought"), &field_key(prefix, 1), &draft.when) {
+        if let Some(when) = boundary_field(ui, cx, tr("When bought"), &field_key(prefix, 1), &draft.when) {
             next.when = when;
         }
         if let Some(share) = choice(ui, tr("Uses"), draft.share, &share_entries()) {

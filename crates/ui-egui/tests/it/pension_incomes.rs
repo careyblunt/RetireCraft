@@ -1058,9 +1058,9 @@ fn the_account_task_s_link_opens_the_pension_task_on_a_new_one_with_its_heading_
 fn the_pension_task_s_link_opens_the_account_task_on_a_new_one_with_its_heading_focused_and_said() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Income)?;
     open_task(&mut window);
-    let line = "A pension pot, with a balance you draw from, is added on Assets and debts.";
+    let line = "A retirement account, with a balance you draw from, is added on Assets and debts.";
     assert!(shown(&window).iter().any(|t| t == line), "the task says where: {:?}", shown(&window));
-    let link = "Add a pension pot on Assets and debts";
+    let link = "Add a retirement account on Assets and debts";
     let reached = tab_to(&mut window, link);
     assert!(focused_name(&window).starts_with(link), "Tab reaches the link: {reached:?}");
     let said = said_after(&mut window, 6, |window| {
@@ -1071,6 +1071,33 @@ fn the_pension_task_s_link_opens_the_account_task_on_a_new_one_with_its_heading_
     assert!(window.by_label("Add the account").is_some(), "on a new account: {:?}", shown(&window));
     assert_eq!(focused_name(&window), ACCOUNT_HEADING, "the task's heading takes the focus");
     assert!(said.iter().any(|s| s.starts_with(ACCOUNT_HEADING)), "and is said: {said:?}");
+    Ok(())
+}
+
+/// The tile says what it adds in the pack's own words, so that a state benefit is not left unnamed (#601), and the
+/// task's signpost for a balance uses a word that fits every country, not the UK's "pension pot".
+#[test]
+fn the_pension_tile_names_the_pack_s_kinds_and_the_signpost_uses_no_country_word() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = model_of(&mut shell.borrow_mut().model);
+    let kinds: Vec<String> = model
+        .pension_kind_choices()
+        .into_iter()
+        .filter(|k| matches!(k.key, PensionKind::Pack(_)))
+        .map(|k| k.name)
+        .collect();
+    assert!(!kinds.is_empty(), "the pack has pension-income kinds");
+    let hub = shown(&window);
+    for kind in &kinds {
+        assert!(
+            hub.iter().any(|t| t.contains("pays a yearly amount, such as") && t.contains(kind.as_str())),
+            "the tile names {kind}: {hub:?}"
+        );
+    }
+    open_task(&mut window);
+    let task = shown(&window);
+    assert!(task.iter().all(|t| !t.contains("pension pot")), "no UK-only term on the task: {task:?}");
+    assert!(task.iter().any(|t| t.contains("retirement account")), "the signpost still says where a balance goes");
     Ok(())
 }
 

@@ -163,10 +163,10 @@ fn fields(
 fn kind_field(ui: &mut Ui, model: &IncomeModel, task: &PensionTask, to_pots: &mut bool) -> Option<PensionKind> {
     let picked = kind_choice(ui, model, task);
     // Whatever has a balance is entered on Assets and debts (the lead's ruling, #570): said where a user looks for it.
-    Text::new(tr("A pension pot, with a balance you draw from, is added on Assets and debts."))
+    Text::new(tr("A retirement account, with a balance you draw from, is added on Assets and debts."))
         .shade(Shade::Muted)
         .show(ui);
-    let link = flat::icon_button(tr("Add a pension pot on Assets and debts"), flat::ADD)
+    let link = flat::icon_button(tr("Add a retirement account on Assets and debts"), flat::ADD)
         .description(tr("Opens Assets and debts with a new account's form."))
         .show(ui);
     *to_pots |= link.clicks > 0;
