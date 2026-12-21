@@ -66,18 +66,14 @@ const fn s146(title: &'static str) -> DefaultSource {
     DefaultSource { id: "S146", title, figures_year: ASSUMPTIONS_YEAR }
 }
 
-const S146_VERY_CONSERVATIVE: DefaultSource = s146(
-    "the app's own working from FCA Economics Department and PwC, Rates of return for FCA prescribed projections (2017), Table 1: the nominal midpoints of UK government bonds, corporate bonds, property and cash, held with no equities; before charges",
-);
-const S146_CONSERVATIVE: DefaultSource = s146(
-    "the app's own working from FCA Economics Department and PwC, Rates of return for FCA prescribed projections (2017), Table 1: the nominal midpoints of its asset classes, with 30% in equities; before charges",
-);
-const S146_AGGRESSIVE: DefaultSource = s146(
-    "the app's own working from FCA Economics Department and PwC, Rates of return for FCA prescribed projections (2017), Table 1: the nominal midpoints of its asset classes, with 80% in equities; before charges",
-);
-const S146_VERY_AGGRESSIVE: DefaultSource = s146(
-    "FCA Economics Department and PwC, Rates of return for FCA prescribed projections (2017), Table 1: the nominal midpoint for UK and overseas equities, all in equities; before charges",
-);
+const S146_VERY_CONSERVATIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), no equities");
+const S146_CONSERVATIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), 30% in equities");
+const S146_AGGRESSIVE: DefaultSource =
+    s146("the app's own working on the FCA review's 2017 asset-class figures (Table 1), 80% in equities");
+const S146_VERY_AGGRESSIVE: DefaultSource =
+    s146("FCA review of rates of return, 2017, Table 1: the nominal midpoint for equities");
 
 /// Volatility's and the correlation's source: UK yearly returns, 1871-2020, from the JST database (uk.md §24.4, §24.5)
 /// [S171].
@@ -85,24 +81,18 @@ const fn s171(title: &'static str) -> DefaultSource {
     DefaultSource { id: "S171", title, figures_year: ASSUMPTIONS_YEAR }
 }
 
-const S171_VOLATILITY_0: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the standard deviation of yearly nominal government bond returns, no equities. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
-const S171_VOLATILITY_30: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the standard deviation of yearly nominal returns, 30% equities and 70% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
-const S171_VOLATILITY_60: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the standard deviation of yearly nominal returns, 60% equities and 40% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
-const S171_VOLATILITY_80: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the standard deviation of yearly nominal returns, 80% equities and 20% government bonds, rebalanced yearly. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
-const S171_VOLATILITY_100: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the standard deviation of yearly nominal UK equity returns, all in equities. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
-const S171_CORRELATION: DefaultSource = s171(
-    "the app's own working from the Jordà-Schularick-Taylor Macrohistory Database, release 6 (UK, 1871-2020): the mean of the correlations between the five tiers' yearly returns, one value for every pair. Data: Jordà, Knoll, Kuvshinov, Schularick and Taylor, The Rate of Return on Everything, 1870-2015, Quarterly Journal of Economics 134(3); CC BY-NC-SA 4.0",
-);
+const S171_VOLATILITY_0: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, no equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_30: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 30% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_60: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 60% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_80: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, 80% in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_VOLATILITY_100: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, all in equities, JST Macrohistory Database (CC BY-NC-SA 4.0)");
+const S171_CORRELATION: DefaultSource =
+    s171("the app's own working on UK returns 1871–2020, JST Macrohistory Database (CC BY-NC-SA 4.0)");
 
 /// The default assumptions of uk.md §21.3 and §24: inflation 2.0%, a return, a volatility for every tier and one
 /// correlation. The returns are 2.8, 3.9, 5.0, 5.8 and 6.5% and the volatilities 10.4, 11.3, 14.0, 16.5 and 19.3%, from

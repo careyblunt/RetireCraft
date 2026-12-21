@@ -958,15 +958,15 @@ From `crates/core/src/model/assumptions.rs` and docs/07 §7.5 and §7.7:
 - **Tax.** The FCA's lower rates for "all other products" allow for tax inside the product [S146 §6]. The UK pack taxes a general investment account itself (§14), so the tax-exempt rate is the one that fits; the lower set would count the tax twice.
 - **Horizon and date.** The FCA's 5% rests on a 10 to 15 year view formed in 2017 [S146 §1]. TM1's rates may change each April, and v5.3 proposes higher rates for groups 1 and 2 [S149]. A plan runs for decades. The pack's defaults change only when this section and the pack's data are updated, with a citation, like any other figure (R4).
 
-### 21.5 No citable default: volatility and correlation
+### 21.5 No citable default: volatility and correlation (replaced by §24 for the UK pack's defaults, #614)
 - **Volatility.** No figure for the volatility of a tier or an asset class was found in the FCA Handbook, the FCA's 2017 review, FRC AS TM1 or its technical analysis, the Bank of England's remit, or the OBR's forecast. COBS 13 Annex 2 allows a stochastic projection but sets no parameters for one [S143 COBS 13 Annex 2]. TM1's bands [S148 C.2.11] bound each group (group 4 has no upper bound), on a monthly, 5-year, net-of-charges basis [S148 C.2.8, C.2.9]; they give no single figure, and taking a midpoint would be a choice made by whoever writes it (R21). **No default.**
 - **Correlation.** None of the sources read gives a correlation between asset classes or risk tiers; TM1 and the FCA rules are deterministic. **No default.** docs/07 §7.5 notes that 1.0 reproduces eelozano and overstates risk for a mixed household; it is a property of the engine, not a cited figure.
 - ONS and DWP were not searched in depth for either figure; the search covered the FCA, the FRC, the Bank of England and the OBR.
 
 ### 21.6 Decisions (lead, 2026-12-06, unless marked)
-1. **Returns.** The FCA's 5% intermediate rate (COBS 13 Annex 2 2.3R) [S143] is the default for the **moderate** tier only. Every other tier has no default. TM1 stays in this section as context, not as the source of any default.
+1. **Returns. Replaced by §24 (#614): every tier has a default; the moderate tier's 5% stands.** The FCA's 5% intermediate rate (COBS 13 Annex 2 2.3R) [S143] is the default for the **moderate** tier only. Every other tier has no default. TM1 stays in this section as context, not as the source of any default.
 2. **Inflation.** 2.0%, the Bank of England target [S150].
-3. **Volatility and correlation.** No default. A plan without them runs the single (deterministic) projection, and Monte Carlo waits until they are entered; the form says so (AGENTS rule 15).
+3. **Volatility and correlation. Replaced by §24 (#614): every tier has a volatility default, and there is one correlation default.** No default. A plan without them runs the single (deterministic) projection, and Monte Carlo waits until they are entered; the form says so (AGENTS rule 15).
 4. **The deterministic line.** A plan created with a cited return default uses `deterministic_rate = Arithmetic`, so the line grows at the rate as entered. That fits the sources' rates, which are compound or median rates (§21.4).
 5. **Fees (the Orchestrator's decision).** The cited rates are before charges. So where a cited default is shown, the form does not tell the user to enter returns net of charges: it says that the rate is before charges and asks for each account's fee. The fee default stays 0, and no cited fallback is adopted; TM1 C.2.21's 1% [S148] is context only. Since #432 (#429 row 45, accepted by the lead 2026-12-13), the fee is asked in the account form's Advanced fold, which opens on its own once a fee other than 0 is entered.
 6. **Keeping it current (the Orchestrator's decision).** The 5% follows COBS 13 Annex 2 through the yearly figures procedure (R4).
@@ -1423,9 +1423,9 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 
 ## 24. Default returns for every allocation tier (#614)
 
-Issue #614. The lead ruled on 2026-12-21, in the review of #613, that every tier in every pack gets a default return with a stated basis, and that the user can change it. A new household should then project, and run Monte Carlo, as soon as it has an account, with no assumption to type in first. This section proposes those defaults for the UK pack. Once the lead decides Q39–Q44 below, it replaces §21.6 decisions 1 and 3 for the fields it covers. The US pack's counterpart is us.md §22.
+Issue #614. The lead ruled on 2026-12-21, in the review of #613, that every tier in every pack gets a default return with a stated basis, and that the user can change it. A new household should then project, and run Monte Carlo, as soon as it has an account, with no assumption to type in first. This section gives those defaults for the UK pack, as the lead decided on 2026-12-21 (Q39–Q44 below). It replaces §21.5 and §21.6 decisions 1 and 3 (#614) for the fields it covers. The US pack's counterpart is us.md §22.
 
-Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
+Researched 2026-12-21 by the Rule Researcher. **Decided by the lead, 2026-12-21** (§24.7).
 
 **What this section is, and is not.**
 - Every figure below is an **assumption, not advice and not a forecast** (R17). The form shows it as an assumption, with its basis, and the user can change it. RetireCraft doesn't say that any tier, mix or figure is right for a household.
@@ -1434,7 +1434,7 @@ Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
 
 ### 24.1 What a tier is, and the mix this section assumes
 - **The code defines no mix.** `Tier` (`crates/core/src/model/assumptions.rs`) names five tiers: `very_conservative`, `conservative`, `moderate`, `aggressive` and `very_aggressive`. Each has a return, a volatility, and a correlation with the others. Nothing says what a tier holds. The only mix in the code is the back-test's `stock_share`: the caller gives each tier's share in stocks, the rest is in bonds, and the mix is rebalanced every year (`historical::blend`; the `backtest` op in `crates/ops/src/analysis.rs`).
-- **Proposed mix (for the lead, Q39).** Each tier's share in equities, with the rest in the non-equity assets of §24.3:
+- **Mix (decided 2026-12-21, Q39).** Each tier's share in equities, with the rest in the non-equity assets of §24.3:
 
   | Tier | Share in equities |
   |---|---|
@@ -1532,53 +1532,59 @@ Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
   | A (80%) | 0.569 | 0.879 | 0.988 | 1 | 0.994 |
   | VA (100%) | 0.474 | 0.821 | 0.965 | 0.994 | 1 |
 
-- **Proposed default: 0.82**, the mean of the ten correlations above the diagonal (0.8212), rounded to two places.
+- **Default: 0.82**, the mean of the ten correlations above the diagonal (0.8212), rounded to two places.
 - **What one value can't hold.** History gives 0.94 to 0.99 for neighbouring tiers and 0.47 for the two ends. At 0.82, a household with money only in the two end tiers gets less benefit from the mix than history shows, and a household in two neighbouring tiers gets more. The correlation matters only when a household has accounts in more than one tier.
 - **It can be used as it stands.** A uniform correlation of 0.82 is a valid correlation matrix for five tiers, and the history matrix above is too (positive semi-definite; `returns::cholesky` accepts both).
 
-### 24.6 Proposed defaults
+### 24.6 Defaults
 Every row is an assumption, not advice (R17). The form shows each figure as an assumption, with its basis, and the user can change it.
 
-| Field | Proposed default | Basis | What it represents | Status |
+| Field | Default | Basis | What it represents | Status |
 |---|---|---|---|---|
-| `returns.very_conservative` | **2.8%** | the app's own working (§24.3) from the FCA review's asset-class figures [S146 Table 1] | nominal, before charges; a median over 10 to 15 years, as of 2017; no equities | for the lead (Q39, Q40) |
-| `returns.conservative` | **3.9%** | the same (§24.3) | the same; 30% in equities | for the lead (Q39, Q40) |
-| `returns.moderate` | **5.0%** | the FCA's intermediate rate [S143 2.3R], decided in §21.6. §24.3 reproduces it (5.01%) | the same; 60% in equities | decided (§21.6); the figure doesn't change |
-| `returns.aggressive` | **5.8%** | the same (§24.3) | the same; 80% in equities | for the lead (Q39, Q40) |
-| `returns.very_aggressive` | **6.5%** | the FCA review's nominal equity midpoint [S146 Table 1] | the same; all equities | for the lead (Q39, Q40) |
-| `volatility.very_conservative` | **10.4%** | the app's own working (§24.4) from UK history, 1871–2020 [S171] | standard deviation of nominal yearly returns: UK government bonds | for the lead (Q41) |
-| `volatility.conservative` | **11.3%** | the same (§24.4) | the same, for 30% UK equities and 70% bonds, rebalanced yearly | for the lead (Q41) |
-| `volatility.moderate` | **14.0%** | the same (§24.4) | the same, for 60% / 40% | for the lead (Q41) |
-| `volatility.aggressive` | **16.5%** | the same (§24.4) | the same, for 80% / 20% | for the lead (Q41) |
-| `volatility.very_aggressive` | **19.3%** | the same (§24.4) | the same: UK equities | for the lead (Q41) |
-| `correlation` | **0.82** | the app's own working (§24.5) from UK history, 1871–2020 [S171] | the mean correlation between the five tiers' yearly returns | for the lead (Q42) |
+| `returns.very_conservative` | **2.8%** | the app's own working (§24.3) from the FCA review's asset-class figures [S146 Table 1] | nominal, before charges; a median over 10 to 15 years, as of 2017; no equities | decided 2026-12-21 (#614) |
+| `returns.conservative` | **3.9%** | the same (§24.3) | the same; 30% in equities | decided 2026-12-21 (#614) |
+| `returns.moderate` | **5.0%** | the FCA's intermediate rate [S143 2.3R], decided in §21.6. §24.3 reproduces it (5.01%) | the same; 60% in equities | decided (§21.6); the figure doesn't change; decided 2026-12-21 (#614) for the tier mix |
+| `returns.aggressive` | **5.8%** | the same (§24.3) | the same; 80% in equities | decided 2026-12-21 (#614) |
+| `returns.very_aggressive` | **6.5%** | the FCA review's nominal equity midpoint [S146 Table 1] | the same; all equities | decided 2026-12-21 (#614) |
+| `volatility.very_conservative` | **10.4%** | the app's own working (§24.4) from UK history, 1871–2020 [S171] | standard deviation of nominal yearly returns: UK government bonds | decided 2026-12-21 (#614) |
+| `volatility.conservative` | **11.3%** | the same (§24.4) | the same, for 30% UK equities and 70% bonds, rebalanced yearly | decided 2026-12-21 (#614) |
+| `volatility.moderate` | **14.0%** | the same (§24.4) | the same, for 60% / 40% | decided 2026-12-21 (#614) |
+| `volatility.aggressive` | **16.5%** | the same (§24.4) | the same, for 80% / 20% | decided 2026-12-21 (#614) |
+| `volatility.very_aggressive` | **19.3%** | the same (§24.4) | the same: UK equities | decided 2026-12-21 (#614) |
+| `correlation` | **0.82** | the app's own working (§24.5) from UK history, 1871–2020 [S171] | the mean correlation between the five tiers' yearly returns | decided 2026-12-21 (#614) |
 
 **The alternative mix (20/40/60/80/100), for Q39.** Only the two lowest tiers change. `very_conservative` (20% in equities): 1.30 + 2.22 = 3.52%, so **3.5%**, with a volatility of **10.7%**. `conservative` (40%): 2.60 + 1.665 = 4.265%, so **4.3%**, with **12.0%**. The correlation becomes **0.91** (0.9121), since the tiers are closer together.
 
 **What Monte Carlo then shows.** `returns` is read as the arithmetic mean μ, and `LogNormal` keeps that mean (docs/07 §7.5). So the median path grows at less than the figure entered, by about half the variance. With the defaults above, the median rates are 2.3%, 3.3%, 4.1%, 4.5% and 4.8% (from `very_conservative` to `very_aggressive`). The figures in §24.3 are medians in the FCA's view [S146 §1], so this is cautious. The lead accepted the same effect for the 5% in 2026-12-06 (§21.4). Q43 asks whether it still stands now that the spread is larger. The deterministic line is not affected: a plan with cited return defaults uses `Arithmetic` (§21.6 decision 4).
 
-### 24.7 Open questions for the lead (§9 style; they continue §9's numbering)
+### 24.7 Questions for the lead, and the rulings (§9 style; they continue §9's numbering)
 - **Q39. The mix behind each tier (§24.1).** No source and no code says what a tier holds, and every figure here needs a mix.
   - **Recommendation:** equities at 0%, 30%, 60%, 80% and 100%. `moderate` stays on the FCA's base portfolio, so its 5% doesn't move, and `very_conservative` holds no equities, as the US Treasury-rate tier does (us.md §22.1).
   - **Alternative:** even steps of 20/40/60/80/100 (§24.6). The two packs should use the same mix.
   - The mix appears only in this file. It is never shown as what a household should hold (R17).
+  - **Decided (lead, 2026-12-21):** equities at 0%, 30%, 60%, 80% and 100%, from very conservative to very aggressive, in both packs.
 - **Q40. The source of the returns (§24.3).**
   - **Recommendation:** the FCA review's asset-class figures [S146 Table 1], combined in each tier's mix. They are from the same review as the decided 5%, they reproduce it, and they come from a review the regulator commissioned and published, by its Economics Department with PwC.
   - **Caveat:** they date from 2017, when 10-year gilts yielded 1.30% [S146 p. 38]. They put government bonds at 2.0%, against the US Trustees' 4.7% (us.md §22.3), which makes the UK tiers lower than the US ones (us.md §22.7). The FCA has not changed the 2.3R rates since 2014 [S145]. The yearly figures procedure checks for a newer FCA review (R4).
   - **Considered and not proposed:** (a) the FCA's lower and higher rates (2% and 8%) for the end tiers: they are a spread around one product, not risk tiers (§21.4). (b) The FRC's TM1 rates by volatility group [S148 C.2.11]. Placed by their historical volatility (§24.4), `moderate` (14.0%) would fall in group 3 at 6%, which disagrees with the decided 5%, and TM1's volatility is on a different basis [S148 C.2.8, C.2.9].
+  - **Decided (lead, 2026-12-21):** the FCA review's asset-class figures [S146 Table 1] in each tier's mix: 2.8, 3.9, 5.0 (unchanged), 5.8 and 6.5%. A newer UK source is looked for at the yearly figures review (R4).
 - **Q41. The source of the volatilities (§24.4).** No official UK source gives a volatility (§21.5).
   - **Recommendation:** the spread of UK history, 1871–2020, from the academic JST dataset [S171], in each tier's mix. The same dataset gives the US pack's figures, so the two packs are worked out in the same way.
   - **Alternative:** a shorter window, such as 1950–2020, which gives higher figures (§24.4).
   - **Caveat:** UK equities only, and government bonds stand in for the whole non-equity part (§24.4).
+  - **Decided (lead, 2026-12-21):** the JST dataset over the whole record (1871–2020) [S171], with JST's attribution: 10.4, 11.3, 14.0, 16.5 and 19.3%.
 - **Q42. The correlation (§24.5).**
   - **Recommendation:** 0.82, as one value for every pair, which is what the pack's default can hold today.
   - **Alternative:** the history matrix in §24.5 as the default. That would need a contract-change issue for `DefaultAssumptions::correlation` (R22). The file can already hold a matrix, so a user can enter one.
   - Not proposed: 0.474, the correlation of equities with bonds. It is right only for the two end tiers and understates every other pair.
+  - **Decided (lead, 2026-12-21):** a single correlation of 0.82, because a matrix would need a contract change (R22).
 - **Q43. Mean or median (§24.6).** The FCA figures are medians [S146 §1], and the model reads `returns` as a mean, so with these volatilities the Monte Carlo median is 0.5 to 1.7 points below each figure.
   - **Recommendation:** keep the figures as cited. The lead accepted this for the 5% on 2026-12-06 (§21.4). It is cautious, and each figure can be checked against its source as it stands.
   - **Alternative:** convert each median to the mean whose `LogNormal` median it is. That would give 3.3%, 4.5%, 5.9%, 7.0% and 8.2%, which are figures of ours and not the FCA's.
+  - **Decided (lead, 2026-12-21):** keep the figures as cited, medians read as means (the lead accepted this for the 5% on 2026-12-06).
 - **Q44. The JST data's licence (§24.2).** S171 is under CC BY-NC-SA 4.0, which is not on standards/licences.md. The app would not ship the dataset, only figures worked out from it: five volatilities and a correlation for each pack, twelve in all, from the UK and US series. docs/07 §7.5 keeps historical data out of 1.0 for licence reasons, but that is about shipping the series.
   - **Recommendation:** treat these figures as statistics cited from the dataset, with the attribution its terms ask for (§24.2) in this file and beside the source note. Ask storytold to confirm if the lead wants certainty, as for the OGL (docs/07 §19 q11).
   - **If not accepted:** the volatilities and the correlation would have no default, and Monte Carlo would wait for them as it does today (§21.6 decision 3). The returns would not be affected.
+  - **Decided (lead, 2026-12-21):** the JST data is attributed, and the figures can go to testers. Agreement on the data's use is needed before the launcher release, not before testing. If it is refused, the volatility and correlation defaults come out and Monte Carlo waits for the user's figures.
 
-**For the Implementer, once decided.** The figures go into the UK pack's defaults (`crates/juris-uk/src/defaults.rs`) with this section as their source, under the yearly figures procedure (R4). docs/07 §11.8 ("Default assumptions") and §19 q12 change to the new rule: every tier has a default with a stated basis.
+**Implemented** in #614: the figures are in the UK pack's defaults (`crates/juris-uk/src/defaults.rs`) with this section as their source, under the yearly figures procedure (R4), as a first shipment, so no `revision` is raised. docs/07 §11.8 ("Default assumptions") and §19 q12 now say every tier has a default with a stated basis.

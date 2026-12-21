@@ -347,6 +347,13 @@ fn a_tier_a_pack_gives_no_return_for_is_refused_by_name_and_so_is_every_monte_ca
         call(&session, "remove_account", json!({"household": id, "id": format!("{tier}-account"), "confirm": true}))
             .unwrap();
     }
+    // Monte Carlo needs the returns too, so an account in a tier with none is refused there as well.
+    let mut account = serde_json::to_value(&flat.accounts[0]).unwrap();
+    account["owner"] = json!("ann");
+    account["id"] = json!("mc-account");
+    call(&session, "add_account", json!({"household": id, "account": account})).unwrap();
+    let mc = call(&session, "project", json!({"household": id, "scenario": scenario, "method": "monte_carlo"}));
+    assert_eq!(mc.unwrap_err().code(), "assumption_not_entered");
 }
 
 #[test]

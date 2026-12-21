@@ -16,10 +16,13 @@ fn the_defaults_are_the_rules_figures() {
     assert_eq!(d.survivor_expense_factor.map(|c| (c.value, c.source.id)), Some((0.71, "S149")));
     // us.md §22.6, as the lead ruled (#614): every tier's return [S145, S151], volatility [S151] and one correlation.
     let tiers = |p: &retirecraft_core::model::assumptions::PerTier<Option<retirecraft_core::CitedDefault>>| {
-        [p.very_conservative, p.conservative, p.moderate, p.aggressive, p.very_aggressive].map(|c| c.map(|c| c.value))
+        [p.very_conservative, p.conservative, p.moderate, p.aggressive, p.very_aggressive]
+            .map(|c| c.map(|c| (c.value, c.source.id)))
     };
-    assert_eq!(tiers(&d.returns), [0.047, 0.06, 0.074, 0.083, 0.092].map(Some));
-    assert_eq!(tiers(&d.volatility), [0.078, 0.079, 0.113, 0.144, 0.178].map(Some));
+    let returns = [(0.047, "S145"), (0.06, "S151"), (0.074, "S151"), (0.083, "S151"), (0.092, "S151")];
+    assert_eq!(tiers(&d.returns), returns.map(Some));
+    let spreads = [0.078, 0.079, 0.113, 0.144, 0.178].map(|v| Some((v, "S151")));
+    assert_eq!(tiers(&d.volatility), spreads);
     assert_eq!(d.correlation.map(|c| (c.value, c.source.id)), Some((0.66, "S151")));
 }
 
@@ -40,7 +43,7 @@ fn each_default_says_what_it_is_and_where_it_is_the_apps_own_working() {
     for c in [d.returns.moderate, d.volatility.moderate, d.correlation] {
         let title = c.map(|c| c.source.title).unwrap_or_default();
         assert!(
-            title.contains("app's own working") && title.contains("Jordà") && title.contains("CC BY-NC-SA 4.0"),
+            title.contains("app's own working") && title.contains("JST") && title.contains("CC BY-NC-SA 4.0"),
             "{title}"
         );
     }

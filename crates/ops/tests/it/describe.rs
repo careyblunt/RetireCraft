@@ -37,8 +37,9 @@ fn describe_pack_uk_gives_the_cited_defaults_for_every_tier() {
     assert!(defaults["inflation"]["source"]["title"].as_str().is_some_and(|t| !t.is_empty()));
     // uk.md §24.6, as the lead ruled (#614): every tier has a return [S146], a volatility [S171], and one correlation.
     let tiers = ["very_conservative", "conservative", "moderate", "aggressive", "very_aggressive"];
-    for (tier, expected) in tiers.iter().zip([0.028, 0.039, 0.05, 0.058, 0.065]) {
-        assert_eq!(defaults["returns"][tier]["value"], expected, "{tier}");
+    let sources = ["S146", "S146", "S143", "S146", "S146"];
+    for ((tier, expected), id) in tiers.iter().zip([0.028, 0.039, 0.05, 0.058, 0.065]).zip(sources) {
+        assert_eq!(untitled(&defaults["returns"][tier]), cited(id, expected), "{tier}");
     }
     for (tier, expected) in tiers.iter().zip([0.104, 0.113, 0.14, 0.165, 0.193]) {
         assert_eq!(untitled(&defaults["volatility"][tier]), cited("S171", expected), "{tier}");
@@ -47,7 +48,7 @@ fn describe_pack_uk_gives_the_cited_defaults_for_every_tier() {
     // Each figure says what it is, and where it is the app's own working, and the JST data's attribution.
     let title = |v: &Value| v["source"]["title"].as_str().unwrap_or_default().to_owned();
     assert!(title(&defaults["returns"]["conservative"]).contains("app's own working"));
-    assert!(title(&defaults["volatility"]["moderate"]).contains("Jordà"));
+    assert!(title(&defaults["volatility"]["moderate"]).contains("JST"));
     assert!(title(&defaults["correlation"]).contains("CC BY-NC-SA 4.0"));
     // A cited return grows the deterministic line at the rate as entered (§21.6 decision 4).
     assert_eq!(defaults["deterministic_rate"], "Arithmetic");
@@ -136,8 +137,9 @@ fn describe_pack_us_lists_the_cited_defaults_for_every_tier() {
     assert_eq!(untitled(&defaults["survivor_expense_factor"]), us("S149", 0.71));
     // us.md §22.6, as the lead ruled (#614): the other tiers' returns, every volatility and the correlation [S151].
     let tiers = ["very_conservative", "conservative", "moderate", "aggressive", "very_aggressive"];
-    for (tier, expected) in tiers.iter().zip([0.047, 0.06, 0.074, 0.083, 0.092]) {
-        assert_eq!(defaults["returns"][tier]["value"], expected, "{tier}");
+    let sources = ["S145", "S151", "S151", "S151", "S151"];
+    for ((tier, expected), id) in tiers.iter().zip([0.047, 0.06, 0.074, 0.083, 0.092]).zip(sources) {
+        assert_eq!(untitled(&defaults["returns"][tier]), us(id, expected), "{tier}");
     }
     for (tier, expected) in tiers.iter().zip([0.078, 0.079, 0.113, 0.144, 0.178]) {
         assert_eq!(untitled(&defaults["volatility"][tier]), us("S151", expected), "{tier}");

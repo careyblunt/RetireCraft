@@ -1539,9 +1539,9 @@ The fields are the same as the UK's (uk.md §21.1; `crates/core/src/model/assump
 - **No fee.** It is a yield with no fee. A fund holding Treasuries charges a fee, and RetireCraft's returns are before fees (docs/07 §7.7), so the form would ask for the fee as the UK form does (uk.md §21.6 decision 5).
 
 **Proposed** (a recommendation, §9 Q64):
-1. `returns.moderate`, `aggressive`, `very_aggressive` and `conservative`: **no default**. No primary source gives a figure. The user enters each.
+1. *(Replaced by §22 (#614).)* `returns.moderate`, `aggressive`, `very_aggressive` and `conservative`: **no default**. No primary source gives a figure. The user enters each.
 2. `returns.very_conservative`: the lead chooses either **no default**, or **4.7%**, the Trustees' intermediate ultimate nominal rate on new trust fund securities [S145 p. 123], labelled as a Treasury rate.
-3. `volatility` (every tier) and `correlation`: **no default**, as in the UK (uk.md §21.5). The plan runs the single projection, and Monte Carlo waits until they are entered; the form says so (AGENTS.md rule 15).
+3. *(Replaced by §22 (#614).)* `volatility` (every tier) and `correlation`: **no default**, as in the UK (uk.md §21.5). The plan runs the single projection, and Monte Carlo waits until they are entered; the form says so (AGENTS.md rule 15).
 4. **For the Implementer to check.** With no return default for a tier, a plan's accounts in that tier have no return entered. Check what Create's later steps and `project` do then, and that they say so (#593 asks for this check).
 
 ### 20.4 The survivor spending share
@@ -1589,8 +1589,8 @@ The fields are the same as the UK's (uk.md §21.1; `crates/core/src/model/assump
 |---|---|---|---|---|
 | `inflation` | **2.4%** (alternative 2.0%) | Trustees 2026, intermediate ultimate CPI-W [S145 pp. 12, 113] (alternative: FOMC longer-run goal, PCE [S146]) | a long-range projection assumption for the CPI-W (alternative: a policy goal on PCE) | decided 2026-12-21: 2.4% (§9 Q63) |
 | `returns.very_conservative` | **none**, or **4.7%** | Trustees 2026, intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield; no default risk, no fee | decided 2026-12-21: 4.7% on `very_conservative` only; the other tiers' returns are #614 (§9 Q64) |
-| every other tier's return | **none** | no primary source gives one (§20.3) | — | the user enters each |
-| `volatility`, `correlation` | **none** | no primary source gives one (§20.3) | — | the user enters them |
+| every other tier's return | **none** (replaced by §22, #614) | no primary source gives one (§20.3) | — | the user enters each |
+| `volatility`, `correlation` | **none** (replaced by §22, #614) | no primary source gives one (§20.3) | — | the user enters them |
 | `survivor_expense_factor` | **0.71** (alternative 0.79) | Census SPM three-parameter scale [S149 §4.2.1] (alternative: Census 2025 thresholds [S150]) | one adult's need as a share of a couple's at the same standard of living; our division | decided 2026-12-21: 0.71 (§9 Q65) |
 | life expectancy | §21 | NCHS United States Life Tables, 2024 [S147] | a period average age at death | decided 2026-12-21: NCHS 2024 Table 1, period, now; SSA cohort tables later (#611) (§9 Q66) |
 
@@ -2060,7 +2060,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 
 Issue #614. The lead ruled on 2026-12-21, in the review of #613, that every tier in every pack gets a default return with a stated basis, and that the user can change it. A new household should then project, and run Monte Carlo, as soon as it has an account, with no assumption to type in first. This overtakes the "no default" options in #613's §20.3 proposal and §9 Q64 for the tiers and fields covered here. The UK counterpart is uk.md §24.
 
-Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
+Researched 2026-12-21 by the Rule Researcher. **Decided by the lead, 2026-12-21** (§22.8).
 
 **What this section is, and is not.**
 - Every figure below is an **assumption, not advice and not a forecast** (R17). The form shows it as an assumption, with its basis, and the user can change it. RetireCraft doesn't say that any tier, mix or figure is right for a household.
@@ -2156,25 +2156,25 @@ The pack's default holds one value for every pair of tiers (uk.md §24.5). The c
 | A (80%) | 0.171 | 0.791 | 0.985 | 1 | 0.994 |
 | VA (100%) | 0.063 | 0.720 | 0.961 | 0.994 | 1 |
 
-- **Proposed default: 0.66**, the mean of the ten correlations above the diagonal (0.6644), rounded to two places. S153, 1928–2025, gives 0.647.
+- **Default: 0.66**, the mean of the ten correlations above the diagonal (0.6644), rounded to two places. S153, 1928–2025, gives 0.647.
 - One value can't hold this pattern, which runs from 0.06 for the two end tiers to 0.99 for neighbouring ones (uk.md §24.5 and Q42 explain the effect). It matters only when a household has accounts in more than one tier.
 
-### 22.6 Proposed defaults
+### 22.6 Defaults
 Every row is an assumption, not advice (R17). The form shows each figure as an assumption, with its basis, and the user can change it.
 
-| Field | Proposed default | Basis | What it represents | Status |
+| Field | Default | Basis | What it represents | Status |
 |---|---|---|---|---|
-| `returns.very_conservative` | **4.7%** | the Trustees' intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield, long-range (reached in 2042); no equities; no fee | for the lead (§9 Q64, Q68) |
-| `returns.conservative` | **6.0%** | the app's own working (§22.3): S145's rate plus 30% of the historical equity premium [S151] | nominal, before charges; 30% in equities | for the lead (Q67, Q68) |
-| `returns.moderate` | **7.4%** | the same, with 60% (§22.3) | the same; 60% in equities | for the lead (Q67, Q68) |
-| `returns.aggressive` | **8.3%** | the same, with 80% (§22.3) | the same; 80% in equities | for the lead (Q67, Q68) |
-| `returns.very_aggressive` | **9.2%** | the same, with 100% (§22.3) | the same; all equities | for the lead (Q67, Q68) |
-| `volatility.very_conservative` | **7.8%** | the app's own working (§22.4) from US history, 1872–2020 [S151] | standard deviation of nominal yearly returns: US government bonds | for the lead (Q69) |
-| `volatility.conservative` | **7.9%** | the same (§22.4) | the same, for 30% US equities and 70% bonds, rebalanced yearly | for the lead (Q69) |
-| `volatility.moderate` | **11.3%** | the same (§22.4) | the same, for 60% / 40% | for the lead (Q69) |
-| `volatility.aggressive` | **14.4%** | the same (§22.4) | the same, for 80% / 20% | for the lead (Q69) |
-| `volatility.very_aggressive` | **17.8%** | the same (§22.4) | the same: US equities | for the lead (Q69) |
-| `correlation` | **0.66** | the app's own working (§22.5) from US history, 1872–2020 [S151] | the mean correlation between the five tiers' yearly returns | for the lead (Q70) |
+| `returns.very_conservative` | **4.7%** | the Trustees' intermediate ultimate nominal rate on new trust fund securities [S145 p. 123] | a Treasury yield, long-range (reached in 2042); no equities; no fee | decided 2026-12-21 (#614) |
+| `returns.conservative` | **6.0%** | the app's own working (§22.3): S145's rate plus 30% of the historical equity premium [S151] | nominal, before charges; 30% in equities | decided 2026-12-21 (#614) |
+| `returns.moderate` | **7.4%** | the same, with 60% (§22.3) | the same; 60% in equities | decided 2026-12-21 (#614) |
+| `returns.aggressive` | **8.3%** | the same, with 80% (§22.3) | the same; 80% in equities | decided 2026-12-21 (#614) |
+| `returns.very_aggressive` | **9.2%** | the same, with 100% (§22.3) | the same; all equities | decided 2026-12-21 (#614) |
+| `volatility.very_conservative` | **7.8%** | the app's own working (§22.4) from US history, 1872–2020 [S151] | standard deviation of nominal yearly returns: US government bonds | decided 2026-12-21 (#614) |
+| `volatility.conservative` | **7.9%** | the same (§22.4) | the same, for 30% US equities and 70% bonds, rebalanced yearly | decided 2026-12-21 (#614) |
+| `volatility.moderate` | **11.3%** | the same (§22.4) | the same, for 60% / 40% | decided 2026-12-21 (#614) |
+| `volatility.aggressive` | **14.4%** | the same (§22.4) | the same, for 80% / 20% | decided 2026-12-21 (#614) |
+| `volatility.very_aggressive` | **17.8%** | the same (§22.4) | the same: US equities | decided 2026-12-21 (#614) |
+| `correlation` | **0.66** | the app's own working (§22.5) from US history, 1872–2020 [S151] | the mean correlation between the five tiers' yearly returns | decided 2026-12-21 (#614) |
 
 **The alternative mix (20/40/60/80/100), for Q67.** `very_conservative` (20% in equities) becomes 4.7 + 0.897 = **5.6%**, with a volatility of **7.4%**. `conservative` (40%) becomes 4.7 + 1.793 = **6.5%**, with **8.8%**. The correlation becomes **0.85** (0.8451). Under that mix, the Trustees' rate is no longer any tier's return as it stands.
 
@@ -2185,20 +2185,26 @@ Every row is an assumption, not advice (R17). The form shows each figure as an a
 - **The cause is the bond rate beneath them.** The equity premiums are almost the same: 4.48 points here, and 4.5 points in the FCA review [uk.md S146 Table 1]. But the UK figures rest on government bonds at 2.0%, from a review of 2017, written when 10-year gilts yielded 1.30% [uk.md S146 p. 38]. The US figures rest on the Trustees' 4.7% of 2026 [S145 p. 123].
 - **This is not an error**, but the lead should see it before the defaults are shown side by side (Q71). Each pack follows its own official sources.
 
-### 22.8 Open questions for the lead (§9 style; they continue §9's numbering after #613's Q63–Q66)
+### 22.8 Questions for the lead, and the rulings (§9 style; they continue §9's numbering after #613's Q63–Q66)
 - **Q67. The mix behind each tier (§22.1).** The same question as uk.md Q39. **Recommendation:** equities at 0%, 30%, 60%, 80% and 100% in both packs, so that `very_conservative` keeps the Trustees' rate as #613 proposes. **Alternative:** 20/40/60/80/100 (§22.6).
+  - **Decided (lead, 2026-12-21):** equities at 0%, 30%, 60%, 80% and 100% in both packs.
 - **Q68. The source of the returns (§22.3).** No federal source read gives an expected return on equities or on a mixed portfolio (§20.3).
   - **Recommendation:** the Trustees' 4.7% for bonds [S145 p. 123], plus each tier's share of the geometric equity premium in US history, 4.483 points [S151]. The bond rate is official; the premium is the app's own working from an academic dataset, and it is close to the FCA review's 4.5% [uk.md S146].
   - **Alternatives:** the arithmetic premium of 5.724 points (tiers 4.7% to 10.4%), or S153's premium for 1928–2025 of 5.48 points (4.7% to 10.2%). Both are higher.
   - **Depends on §9 Q64 (#613):** this proposal takes 4.7% for `very_conservative`. The ruling on #614 means Q64's "no default" option no longer applies.
+  - **Decided (lead, 2026-12-21):** the Trustees' 4.7% plus each tier's share of the compound (geometric) historical equity premium [S151]: 4.7, 6.0, 7.4, 8.3 and 9.2%.
 - **Q69. The source of the volatilities (§22.4).**
   - **Recommendation:** US history, 1872–2020, from the JST dataset [S151], in each tier's mix. It is the same dataset and method as the UK pack's (uk.md Q41).
   - **Alternatives:** S153, 1928–2025, which is more recent and a little higher (7.9% to 19.4%), or the window 1950–2020.
+  - **Decided (lead, 2026-12-21):** the JST dataset over the whole record (1872–2020) [S151], with JST's attribution: 7.8, 7.9, 11.3, 14.4 and 17.8%.
 - **Q70. The correlation (§22.5).**
   - **Recommendation:** 0.66, as one value for every pair, which is what the pack's default can hold today.
   - **Alternative:** the history matrix in §22.5 as the default, which needs a contract-change issue for `DefaultAssumptions::correlation` (R22; uk.md Q42).
+  - **Decided (lead, 2026-12-21):** a single correlation of 0.66, because a matrix would need a contract change (R22).
 - **Q71. The two packs side by side (§22.7).** The US tiers are about 2 points higher than the UK's after inflation, because of the bond rate each pack's official source gives.
   - **Recommendation:** accept it. Show each figure with its basis. Look for a newer UK official source at the yearly figures procedure (R4; uk.md Q40). The OBR's long-term assumptions page, which might give a current UK bond rate, refused automated requests on 2026-12-21.
+  - **Decided (lead, 2026-12-21):** the gap between the UK and US figures is accepted. Each figure shows its basis, and a newer UK source is looked for at the yearly figures review.
 - **Q72. Licences (§22.2).** S151's licence is the question in uk.md Q44, and the same answer serves both packs. S153 states no licence, and nothing rests on it: it is a cross-check only.
+  - **Decided (lead, 2026-12-21):** the JST data is attributed, and the figures can go to testers. Agreement on the data's use is needed before the launcher release, not before testing (uk.md Q44).
 
-**For the Implementer, once decided.** The figures go into the US pack's cited defaults with this section as their source, under the yearly figures procedure (R4). docs/07 §11.8 ("Default assumptions") and §19 q12 change to the new rule: every tier has a default with a stated basis. #614's tests want a household made through Create, with an account in each tier, to project with no `assumption_not_entered`, and Monte Carlo to run.
+**Implemented** in #614: the figures are in the US pack's cited defaults (`crates/juris-us/src/defaults.rs`) with this section as their source, under the yearly figures procedure (R4), as a first shipment, so no `revision` is raised. docs/07 §11.8 and §19 q12 now say every tier has a default with a stated basis. #614's tests make a household through Create with an account in each tier, project it with no `assumption_not_entered`, and run Monte Carlo.

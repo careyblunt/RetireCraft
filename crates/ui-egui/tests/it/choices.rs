@@ -120,8 +120,8 @@ fn the_move_form_offers_the_pack_s_regions_by_name_and_stores_the_code() -> Got<
     let screen = Rc::new(RefCell::new(ScenariosScreen::default()));
     let shown = screen.clone();
     let mut window = measured_window(shell, move |ui, shell| shown.borrow_mut().show(ui, shell));
-    // Tall enough for the open list of regions to show below the form, at the foot of the screen (the assumptions' source lines are long since #614).
-    window.window(vec2(1280.0, 3600.0)).idle(4);
+    // Tall enough for the open list of regions to show below the form, at the foot of the screen.
+    window.window(vec2(1280.0, 2400.0)).idle(4);
     add_form_takes_the_focus(&mut window, "Add a move", "Region moved to");
     let offered = offered_by(&mut window, "Region moved to")?;
     assert!(offered.iter().any(|o| o == "Scotland"), "the regions by name: {offered:?}");
