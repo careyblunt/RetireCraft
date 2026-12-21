@@ -1011,7 +1011,7 @@ impl Shell {
     }
 
     /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its sentence
-    /// with what it concerns and its code in a details line under it ([`sentences::said`]).
+    /// with what it concerns in a details line under it ([`sentences::said`]).
     fn panel(&mut self, ui: &mut Ui) {
         let context = self.model.warning_context();
         let groups: Option<Vec<(String, Vec<Said>)>> = self.model.current_warnings().map(|groups| {

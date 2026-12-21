@@ -4,7 +4,7 @@
 //! its data then go in its details.
 //!
 //! Every place that shows a warning says it through [`said`] and shows it with [`show`] or [`notice`] (#306): the
-//! sentence is the main text, and what it concerns and its stable code are a details line under it, never the text.
+//! sentence is the main text, and what it concerns (never its code, which is data for automation, not words for a person) is a details line under it, never the text.
 //!
 //! The sentences are not the interface's (#110): the core and each pack own the English texts of their codes, and
 //! the interface reads them through ops, with `list_warning_texts` ([`read_texts`]), into a [`Context`]. So a new
@@ -135,7 +135,7 @@ pub fn sentence(raised: &Raised) -> Option<String> {
 }
 
 /// A warning in words, as every screen shows it (C8): the sentence is the main text; the details say what it concerns
-/// and its stable code, and with no sentence for it, its data.
+/// and, with no sentence for it, its data. Its code is never shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     /// The warning's sentence, its own English message, or a sentence saying it has none.
@@ -147,6 +147,9 @@ pub struct Said {
 impl Said {
     /// The sentence and its details on one line, for a place with room for one: "{sentence} ({details})".
     pub fn line(&self) -> String {
+        if self.details.is_empty() {
+            return self.sentence.clone();
+        }
         trf("{sentence} ({details})", &[("sentence", &self.sentence), ("details", &self.details)])
     }
 }
@@ -171,7 +174,6 @@ pub fn said(raised: &Raised, message: Option<&str>, concerns: Vec<String>) -> Sa
             tr("There is no description of this warning in this version.").to_owned()
         }
     });
-    details.push(trf("code {code}", &[("code", raised.code)]));
     Said { sentence, details: details.join("; ") }
 }
 
@@ -200,15 +202,21 @@ fn value_text(value: &Value) -> String {
 pub fn show(ui: &mut Ui, said: &Said) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         craft::ui::display::Text::new(said.sentence.clone()).show(ui);
-        craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        if !said.details.is_empty() {
+            craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        }
     });
 }
 
 /// A warning as a notice: its sentence as the message, and its details in a muted line under it.
 pub fn notice(said: &Said) -> Notice<'static> {
     // A notice's message is a caption, so its details line is one too, and no larger than what it belongs to.
+    let notice = Notice::new(Tone::Warn, said.sentence.clone());
+    if said.details.is_empty() {
+        return notice;
+    }
     let details = craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted);
-    Notice::new(Tone::Warn, said.sentence.clone()).content(details, |_| ())
+    notice.content(details, |_| ())
 }
 
 /// A month given as `{year, month}` or as `YYYY-MM`.

@@ -78,7 +78,7 @@ impl ShellWarning {
     }
 
     /// The warning in words, its names and amounts from `context` ([`said`]): its sentence, or an Issue's message;
-    /// then what it concerns and its code in the details.
+    /// then what it concerns in the details.
     pub fn said(&self, context: &Context) -> Said {
         // An Issue's data is its message; a run's or a screen's warning carries its own.
         let message = self.message.as_deref().or(self.data.as_str());
@@ -87,7 +87,7 @@ impl ShellWarning {
         said(&raised, message, self.concerns())
     }
 
-    /// The warning on one line: its sentence, then what it concerns and its code.
+    /// The warning on one line: its sentence, then what it concerns.
     pub fn text(&self, context: &Context) -> String {
         self.said(context).line()
     }

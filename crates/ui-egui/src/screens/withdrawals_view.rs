@@ -641,12 +641,12 @@ impl WithdrawalsScreen {
                         ],
                     ))
                     .show(ui);
-                    if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&(i + 1))) {
+                    if drawn.is_some_and(|d| d.set_aside.contains_key(&(i + 1))) {
                         let sentence = trf(
                             "The projection set conversion {n} aside in some or all years: what it would have moved is not in the amounts below.",
                             &[("n", &n)],
                         );
-                        crate::sentences::notice(&set_aside_said(sentence, codes)).show(ui);
+                        crate::sentences::notice(&set_aside_said(sentence)).show(ui);
                     }
                     if let ConversionRuleData::Fixed { amount, growth } = &conversion.rule {
                         let label = trf("Conversion {n}: amount each year", &[("n", &n)]);
@@ -677,10 +677,10 @@ impl WithdrawalsScreen {
                     }
                 });
             }
-            if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&0)) {
+            if drawn.is_some_and(|d| d.set_aside.contains_key(&0)) {
                 let sentence =
                     tr("The projection set a conversion aside: what it would have moved is not in the amounts below.");
-                crate::sentences::notice(&set_aside_said(sentence.to_owned(), codes)).show(ui);
+                crate::sentences::notice(&set_aside_said(sentence.to_owned())).show(ui);
             }
             if !screen.model.pairs().is_empty() {
                 screen.conversion_form(ui, out);
@@ -844,9 +844,7 @@ impl WithdrawalsScreen {
     }
 }
 
-/// A conversion the projection set aside, said as a warning is: `sentence`, and the codes of the warnings that set it
-/// aside in the details line.
-fn set_aside_said(sentence: String, codes: &[String]) -> crate::sentences::Said {
-    let details = codes.iter().map(|code| trf("code {code}", &[("code", code)])).collect::<Vec<_>>().join("; ");
-    crate::sentences::Said { sentence, details }
+/// A conversion the projection set aside, said as a warning is: `sentence`, with no code shown.
+fn set_aside_said(sentence: String) -> crate::sentences::Said {
+    crate::sentences::Said { sentence, details: String::new() }
 }

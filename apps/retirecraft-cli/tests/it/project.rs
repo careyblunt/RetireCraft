@@ -251,3 +251,30 @@ fn a_scenario_that_is_not_there_names_the_ones_that_are() {
     assert_eq!(outcome.code, 1);
     assert!(outcome.err.contains("nope") && outcome.err.contains("base"), "{}", outcome.err);
 }
+
+#[test]
+fn the_table_says_each_warning_in_its_text_and_never_as_its_code_while_json_keeps_the_code() {
+    let root = tempfile::tempdir().unwrap();
+    let households = root.path().join("households");
+    std::fs::create_dir_all(&households).unwrap();
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/households/us-illinois-couple.yaml");
+    std::fs::copy(sample, households.join("us-illinois-couple.yaml")).unwrap();
+    let mut words = args(&["project", "--household", "us-illinois-couple", "--scenario", "retire-at-65"]);
+    words.extend(["--deterministic", "--data-dir"].map(OsString::from));
+    words.push(root.path().into());
+    let table = run(&words, b"");
+    assert_eq!(table.code, 0, "{}", table.err);
+    words.push("--json".into());
+    let json: Value = serde_json::from_slice(&run(&words, b"").out).unwrap();
+    let warnings = json["warnings"].as_array().unwrap();
+    assert!(!warnings.is_empty(), "the sample raises warnings");
+    let table = String::from_utf8(table.out).unwrap();
+    let lines: Vec<&str> = table.lines().filter(|l| l.starts_with("Warning: ")).collect();
+    assert_eq!(lines.len(), warnings.len(), "one line for each warning: {table}");
+    for warning in warnings {
+        let (code, message) = (warning["code"].as_str().unwrap(), warning["message"].as_str().unwrap());
+        assert!(!message.is_empty() && message != code, "the automation output keeps both: {warning}");
+        assert!(lines.iter().any(|l| l.contains(message)), "{code} is said in its text: {table}");
+        assert!(lines.iter().all(|l| !l.contains(code)), "{code} is not shown as a code: {table}");
+    }
+}
