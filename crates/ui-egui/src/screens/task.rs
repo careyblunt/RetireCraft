@@ -32,7 +32,7 @@ use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::keys::{Intent as KeyIntent, escape_mods, with_window_intents};
-use craft::ui::runtime::overlay::{self, OpenFilter, Rank};
+use craft::ui::runtime::overlay::{self, Rank};
 
 /// What a tile's status line says (§3). The planning journey reads a stage's state from these same states (#460).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -542,10 +542,12 @@ pub fn which_item<K: Value>(
     (picked != *chosen).then_some(picked)
 }
 
-/// Whether a list, menu or question that takes keys is open over the screen, and would take its Escape. A toast is no
-/// such layer, though craft-ui counts one with a button among the layers that take keys: while a "new warnings" toast
-/// is up, Escape is still the task's to close (#574).
+/// Whether a list, menu or question is open over the screen, and would take its Escape: the layer that takes keys on
+/// top is a popup or a modal. A toast is neither, though craft-ui counts one with a button among the layers that take
+/// keys (`OpenFilter::Keys`), so while a "new warnings" toast is up, Escape is still the task's to close (#574). A popup
+/// or a modal always sorts above a toast in craft-ui's order, so the top layer is the one to ask.
 fn popup_open(ctx: &Context) -> bool {
-    overlay::any_open(ctx, OpenFilter::Keys)
-        && !overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| entry.rank == Rank::Toast)
+    overlay::top(ctx)
+        .and_then(|id| overlay::entry(ctx, id))
+        .is_some_and(|entry| entry.rank == Rank::Popup || entry.rank.is_modal())
 }
