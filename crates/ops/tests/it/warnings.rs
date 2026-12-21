@@ -306,11 +306,10 @@ fn list_warning_texts_gives_the_core_s_texts_then_the_pack_s() {
     assert_eq!(unknown.code(), "unknown_pack");
 }
 
-/// Each sample household of the UK and flat packs, held in a session of its own, with its scenarios.
+/// Each sample household of the build, of every pack, held in a session of its own, with its scenarios.
 fn samples() -> Vec<(Session, String, Vec<String>)> {
     sample::SAMPLES
         .iter()
-        .filter(|s| s.pack == "uk" || s.pack == "flat")
         .map(|s| {
             let household = s.household().unwrap();
             let scenarios = household.scenarios.iter().map(|sc| sc.id.clone()).collect();
@@ -335,7 +334,7 @@ fn project_and_what_if_give_one_shape_with_each_periods_tax_year_and_a_message_f
             assert_eq!(what_if, project.warnings, "{id}/{scenario}: `what_if` with no edits warns as `project` does");
             for w in &project.warnings {
                 raised += 1;
-                // Every warning a UK or flat run raises has a text that its data fills.
+                // Every warning a sample's run raises has a text that its data fills: a US sample's too (#552).
                 assert_ne!(w.message, no_description(&w.code), "{id}/{scenario}: {w:?}");
                 assert!(!w.message.contains('{'), "{id}/{scenario}: every argument filled: {w:?}");
                 match (w.period, &w.tax_year) {

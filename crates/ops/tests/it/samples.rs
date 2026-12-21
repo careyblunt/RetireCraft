@@ -1,5 +1,6 @@
-//! The two UK samples (#163): each one is a household the app can open, project and write out, and each shows what it
-//! is meant to show. Checks are relations between runs and parts of a result, not figures we chose (rules 27, 28).
+//! The built-in samples: the two UK ones (#163) and the two US ones (#552). Each one is a household the app can open,
+//! project and write out, and each shows what it is meant to show. Checks are relations between runs and parts of a
+//! result, not figures we chose (rules 27, 28).
 
 use retirecraft_ops::project::Output;
 use retirecraft_ops::{Session, call, sample};
@@ -7,6 +8,7 @@ use retirecraft_store::{Store, check_id};
 use serde_json::{Value, json};
 
 const UK: [&str; 2] = [sample::UK_ENGLAND_COUPLE, sample::UK_SCOTLAND_SINGLE];
+const US: [&str; 2] = [sample::US_ILLINOIS_COUPLE, sample::US_TEXAS_SINGLE];
 
 fn held(id: &str) -> Session {
     let session = Session::without_store();
@@ -46,6 +48,25 @@ fn each_uk_sample_is_a_labelled_uk_household_that_projects_without_a_refusal() {
             // Pay is not so high that a sample's savings allowance is cut: testers see the pack's real gaps only.
             let codes: Vec<&str> = out.warnings.iter().map(|w| w.code.as_str()).collect();
             assert!(!codes.contains(&"uk.savings_allowance_reduced"), "{id} {}: {codes:?}", scenario.id);
+        }
+    }
+}
+
+/// The US samples (#552): each is a labelled US household that runs without a shortfall and pays federal tax.
+#[test]
+fn each_us_sample_is_a_labelled_us_household_that_projects_without_a_shortfall() {
+    for id in US {
+        assert!(check_id(id).is_ok(), "{id} can be a file name");
+        let household = sample::household_of(id).unwrap();
+        assert_eq!(household.id, id);
+        assert!(household.sample && household.name.starts_with("Sample"), "{id} reads as a sample: {}", household.name);
+        assert_eq!(household.jurisdiction.pack, "us");
+        let session = held(id);
+        for scenario in &household.scenarios {
+            let out = project(&session, id, &scenario.id);
+            assert!(out.periods.iter().all(|p| p.shortfall == 0.0), "{id} {} runs short", scenario.id);
+            assert!(!out.warnings.iter().any(|w| w.code == "depleted"), "{id} {}", scenario.id);
+            assert!(out.periods.iter().any(|p| p.taxes > 0.0), "{id} {} pays tax", scenario.id);
         }
     }
 }
@@ -91,8 +112,8 @@ fn the_scotland_sample_pays_tax_at_scottish_bands_and_the_same_household_in_engl
 }
 
 #[test]
-fn create_sample_writes_each_uk_sample_as_a_file_that_reads_back_the_same() {
-    for id in UK {
+fn create_sample_writes_each_uk_and_us_sample_as_a_file_that_reads_back_the_same() {
+    for id in UK.into_iter().chain(US) {
         let dir = tempfile::tempdir().unwrap();
         let session = Session::new(Store::new(dir.path()));
         let made = call(&session, "create_sample", json!({ "sample": id })).unwrap();
