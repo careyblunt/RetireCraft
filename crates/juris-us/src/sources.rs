@@ -14,8 +14,18 @@ const PART_2_READ: Date = Date { year: 2026, month: 12, day: 3 };
 /// When the state research (#73) read S89–S140: 2026-12-03 (us.md §0).
 const STATE_RESEARCH_READ: Date = Date { year: 2026, month: 12, day: 3 };
 
+/// `document` without the source's id in parentheses at its end, such as " (S56)": the id is how this crate and
+/// us.md name a source, not a name a user knows, so it never reaches a citation's text (#597).
+fn named(document: &str) -> &str {
+    let Some((name, tail)) = document.rsplit_once(" (S") else { return document };
+    match tail.strip_suffix(')') {
+        Some(digits) if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => document,
+    }
+}
+
 fn cite(document: &str, section: &str, url: &str, read: Date) -> Citation {
-    Citation { document: document.to_owned(), section: section.to_owned(), url: Some(url.to_owned()), read }
+    Citation { document: named(document).to_owned(), section: section.to_owned(), url: Some(url.to_owned()), read }
 }
 
 /// S1: Rev. Proc. 2025-32, the 2026 inflation-adjusted items.

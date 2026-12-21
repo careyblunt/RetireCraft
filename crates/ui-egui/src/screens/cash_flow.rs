@@ -646,17 +646,34 @@ pub struct LineRow {
     pub label: String,
     /// Whose tax it is, by name; empty for the household's.
     pub person: String,
+    /// Whether it is the household's own line, whatever the name: the pack gave it no person.
+    pub household: bool,
     /// What it is charged on, or the allowance it shows.
     pub base: f64,
     /// The tax; negative for a reduction.
     pub amount: f64,
 }
 
+impl LineRow {
+    /// Whether the line only shows a figure the tax is worked from, such as the adjusted gross income or an allowance,
+    /// with no tax of its own. The pack gives no marker for it, so this is the smallest rule that holds for both packs:
+    /// the line charges nothing on a base that is set.
+    ///
+    /// Limit: a real tax line that comes to nothing reads the same, so it shows "No tax on its own" too: the 0% gains
+    /// band, Virginia below its filing threshold, and a 0% state rate the user entered. A kind on each tax line, which
+    /// ends the guess, is the contract change of issue #622.
+    pub fn is_information(&self) -> bool {
+        self.amount == 0.0 && self.base != 0.0
+    }
+}
+
 /// A person's marginal rate and next threshold.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MarginRow {
-    /// The person's name.
+    /// The person's name; empty for the household's one row.
     pub person: String,
+    /// Whether this is the household's one row, for a return that two people share.
+    pub household: bool,
     /// The rate on the next unit of taxable pension income.
     pub rate: f64,
     /// How much more income before the rate changes; `None` if it never does.
@@ -715,6 +732,7 @@ impl InspectorModel {
             .map(|l| LineRow {
                 label: tr_text(&l.label),
                 person: l.person.as_deref().map(person).unwrap_or_default(),
+                household: l.person.is_none(),
                 base: l.base,
                 amount: l.amount,
             })
@@ -740,11 +758,29 @@ impl InspectorModel {
                 .iter()
                 .map(|m| MarginRow {
                     person: person(&m.person),
+                    household: false,
                     rate: m.marginal_rate,
                     next_threshold: m.next_threshold,
                 })
                 .collect(),
         })
+    }
+
+    /// The marginal rows as the inspector says them: one row for a shared return, whose lines are the household's and
+    /// whose people share one margin, and each person's own row otherwise. That row is the household's
+    /// (`household`). People of a shared return whose margins differ keep a row each.
+    pub fn margin_rows(&self) -> Vec<MarginRow> {
+        let joint = self.lines.iter().any(|l| l.household);
+        match self.margins.split_first() {
+            Some((first, rest))
+                if joint
+                    && !rest.is_empty()
+                    && rest.iter().all(|m| m.rate == first.rate && m.next_threshold == first.next_threshold) =>
+            {
+                vec![MarginRow { person: String::new(), household: true, ..first.clone() }]
+            }
+            _ => self.margins.clone(),
+        }
     }
 
     /// The lines' tax, added up; a reduction counts against it.

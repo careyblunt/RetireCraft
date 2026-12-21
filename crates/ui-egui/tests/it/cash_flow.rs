@@ -2,17 +2,20 @@
 //! §11.7 C11), the typed `explain_year` result (C2), the run in the shell (C3, C4, C8), and what a keyboard and a screen
 //! reader reach in them (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::RegionGuard;
+use crate::accounts::{Got, UK, focused_name, sample_shell, tab_to, uk_shell, window, window_over};
 use crate::scenarios::{add_backwards_conversion, rename};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_money::Style;
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
-use retirecraft_ops::{households, scenarios};
-use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
+use retirecraft_ops::{households, sample, scenarios};
+use retirecraft_ui::format::money;
+use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow, MarginRow};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -56,7 +59,13 @@ fn explain_year_reads_as_its_typed_result() -> Got<()> {
 
 /// The inspector's model of a year whose tax is `tax`, with a line charging each of `amounts`.
 fn inspected(tax: f64, amounts: &[f64]) -> InspectorModel {
-    let line = |amount: &f64| LineRow { label: String::new(), person: String::new(), base: 1000.0, amount: *amount };
+    let line = |amount: &f64| LineRow {
+        label: String::new(),
+        person: String::new(),
+        household: true,
+        base: 1000.0,
+        amount: *amount,
+    };
     InspectorModel {
         index: 0,
         label: String::new(),
@@ -235,7 +244,22 @@ fn a_run_that_finishes_behind_another_view_is_taken_and_announced() -> Got<()> {
 
 /// The shell on `view` over the England sample, drawn until the Cash flow run has landed.
 pub fn landed(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
-    let (dir, mut window, shell) = window(view)?;
+    let (dir, window, shell) = window(view)?;
+    landing(dir, window, shell)
+}
+
+/// The shell on `view` over the built-in sample `id`, drawn until the Cash flow run has landed.
+fn landed_on(id: &str, view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, model) = sample_shell(id)?;
+    let (window, shell) = window_over(model, view);
+    landing(dir, window, shell)
+}
+
+fn landing(
+    dir: tempfile::TempDir,
+    mut window: Fixture,
+    shell: Rc<RefCell<Shell>>,
+) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     for _ in 0..6000 {
         window.idle(1);
         if shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running()) {
@@ -349,8 +373,98 @@ fn the_inspector_names_its_tables_and_says_what_it_does_not_show() -> Got<()> {
     assert_eq!(duplicates(&window, &CONTROLS), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(past_the_edge(&window), Vec::<String>::new(), "everything fits 1280 wide");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(texts.iter().any(|t| t.contains("taxable pension income")), "each person's margin: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("retirement-account income")), "each person's margin: {texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("Not shown yet")), "the bands say they are not shown");
     assert!(texts.iter().any(|t| t.starts_with("Income by character and by person is not shown")));
     Ok(())
+}
+
+/// Whether `text` holds a source's id in parentheses, such as "(S56)".
+fn has_source_id(text: &str) -> bool {
+    text.match_indices("(S").any(|(at, _)| {
+        let after = &text[at + 2..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && after[digits..].starts_with(')')
+    })
+}
+
+#[test]
+fn a_us_inspector_shows_the_base_of_a_line_that_charges_nothing_and_no_tax_for_it() -> Got<()> {
+    let _region = RegionGuard::set("en-US");
+    let (_dir, window, shell) = landed_on(sample::US_ILLINOIS_COUPLE, View::TaxYear)?;
+    let model = shell.borrow_mut().model.cash_flow().and_then(|r| r.inspector()).ok_or("the year is inspected")?;
+    let information: Vec<&LineRow> = model.lines.iter().filter(|l| l.is_information()).collect();
+    assert!(!information.is_empty(), "the US return shows figures it is worked from: {:?}", model.lines);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let nothing = money(&model.currency, 0.0, Style::NoMinor);
+    assert!(!texts.contains(&nothing), "no \"{nothing}\" tax is drawn: {texts:?}");
+    for line in information {
+        let base = money(&model.currency, line.base, Style::NoMinor);
+        assert!(texts.contains(&base), "the base {base} of {} is drawn: {texts:?}", line.label);
+    }
+    Ok(())
+}
+
+#[test]
+fn no_source_id_reaches_a_us_screen_or_its_figures() -> Got<()> {
+    let (_dir, window, shell) = landed_on(sample::US_ILLINOIS_COUPLE, View::TaxYear)?;
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(!texts.iter().any(|t| has_source_id(t)), "drawn: {texts:?}");
+    let mut model = shell.borrow_mut();
+    let landed = model.model.cash_flow().and_then(|r| r.landed()).ok_or("the run landed")?;
+    let sources: Vec<String> = landed
+        .output
+        .figures
+        .years
+        .iter()
+        .flat_map(|y| y.sources.iter().flat_map(|s| [s.document.clone(), s.section.clone()]))
+        .collect();
+    assert!(!sources.is_empty(), "the run cites sources");
+    assert!(!sources.iter().any(|s| has_source_id(s)), "cited: {sources:?}");
+    Ok(())
+}
+
+#[test]
+fn a_joint_return_has_one_marginal_line_and_two_people_filing_apart_have_one_each() -> Got<()> {
+    let (_dir, window, shell) = landed_on(sample::US_ILLINOIS_COUPLE, View::TaxYear)?;
+    let model = shell.borrow_mut().model.cash_flow().and_then(|r| r.inspector()).ok_or("the year is inspected")?;
+    assert!(model.margins.len() > 1, "the couple has a margin each: {:?}", model.margins);
+    assert_eq!(model.margin_rows().len(), 1, "one for the joint return");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let said = texts.iter().filter(|t| t.contains("retirement-account income")).count();
+    assert_eq!(said, 1, "{texts:?}");
+    let (_dir, window, _shell) = landed(View::TaxYear)?;
+    let said = window.texts().iter().filter(|t| t.text.contains("retirement-account income")).count();
+    assert!(said > 1, "each person of the England couple has a line");
+    Ok(())
+}
+
+#[test]
+fn equal_margins_merge_into_one_row_only_on_a_return_the_household_shares() {
+    let margin = |person: &str| MarginRow {
+        person: person.to_owned(),
+        household: false,
+        rate: 0.2,
+        next_threshold: Some(5000.0),
+    };
+    let line = |person: &str, household: bool| LineRow {
+        label: String::new(),
+        person: person.to_owned(),
+        household,
+        base: 1000.0,
+        amount: 200.0,
+    };
+    let mut model = inspected(400.0, &[200.0, 200.0]);
+    model.margins = vec![margin("Ana"), margin("Bo")];
+    // Each person files alone, and one has an empty name: the same margins stay a row each.
+    model.lines = vec![line("Ana", false), line("", false)];
+    assert_eq!(model.margin_rows().len(), 2, "people filing apart keep a row each");
+    // One return the household shares: one row, the household's.
+    model.lines = vec![line("", true)];
+    let rows = model.margin_rows();
+    assert_eq!(rows.len(), 1, "a shared return has one row");
+    assert!(rows.iter().all(|r| r.household));
+    // A shared return whose people differ keeps both.
+    model.margins[1].rate = 0.4;
+    assert_eq!(model.margin_rows().len(), 2, "different margins are not merged");
 }
