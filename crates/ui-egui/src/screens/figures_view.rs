@@ -157,8 +157,8 @@ impl FiguresScreen {
                 ]
             })
             .collect();
-        // The names, values and short columns take their full width; the source and why a figure is locked wrap.
-        let options = TableOptions { widths: Widths::Text { wrap: &[3, 5] }, ..TableOptions::full_height() };
+        // The names and short columns take their full width; the value (a bracket table is long), the source and why a figure is locked wrap.
+        let options = TableOptions { widths: Widths::Text { wrap: &[1, 3, 5] }, ..TableOptions::full_height() };
         let data = TableData { label: heading.clone(), headers, rows: cells };
         Panel::new(heading).show(ui, |ui| table(ui, &data, &options));
     }
