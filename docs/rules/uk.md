@@ -822,7 +822,7 @@ Each person on their own savings and dividends, with their own allowances (§2.1
 ---
 
 ## 17. National Insurance (limitation)
-- **Not modelled at 1.0** (docs/07 §15.3, Appendix C). Take-home pay in working years is overstated, so working-year surplus is not reinvested by default (docs/07 §7.7).
+- **Not modelled at 1.0** (docs/07 §15.3, Appendix C). Take-home pay in working years is overstated, so working-year surplus is not reinvested by default (docs/07 §7.7). A run with pay in it says so in one warning, `uk.pay_tax_not_modelled` (#608); modelling it is #609.
 - For scale, from [S124] and [S33]: employees pay Class 1 at 8% on weekly earnings from £242 to £967 and 2% above, in 2026/27; the thresholds are unchanged in 2027/28 except the lower earnings limit (£129 to £133) [S33; S32 measure 2.1, which says other limits stay at 2026-27 levels until 2030-31]. The self-employed pay Class 4 at 6% on profits from £12,570 to £50,270 and 2% above [S124].
 - Most people stop paying after State Pension age; Class 4 stops from the 6 April after [S87].
 - The salary sacrifice change from 2029-30 (§15.6) is National Insurance only.

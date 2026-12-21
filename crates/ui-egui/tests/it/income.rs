@@ -1180,8 +1180,15 @@ fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is
     // The England sample's investment account has no yields entered, which working out the dates warns of.
     let code = "uk.gia_yield_not_entered";
     let texts = shown_text(&window);
-    let count = texts.iter().find(|t| t.contains("warning: see About this chart")).cloned().unwrap_or_default();
-    assert!(count.starts_with('1') && count.contains(ABOUT), "a line outside the fold counts it: {texts:?}");
+    let count = texts
+        .iter()
+        .find(|t| t.contains("warning: see About this chart") || t.contains("warnings: see About this chart"))
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        count.starts_with(|c: char| c.is_ascii_digit()) && count.contains(ABOUT),
+        "a line outside the fold counts it: {texts:?}"
+    );
     assert!(!texts.iter().any(|t| t.contains(code)), "the warning itself is folded away: {texts:?}");
     assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed");
     open_fold(&mut window, ABOUT);

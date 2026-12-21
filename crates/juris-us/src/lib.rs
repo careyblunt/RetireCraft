@@ -291,7 +291,8 @@ impl UsPack {
         } else {
             initial.loss_carry.extend(carry_in.into_iter().filter(|(_, c)| *c > 0.0));
         }
-        let mut notes = RunNotes { year_to_date_ignored: notes_ignored, ..RunNotes::default() };
+        let mut notes =
+            RunNotes { year_to_date_ignored: notes_ignored, pays_wages: has_pay(plan), ..RunNotes::default() };
         let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
             let account = &a.account;
@@ -595,6 +596,26 @@ impl Jurisdiction for UsPack {
     fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
         self.rules(plan, figs, prices).map(|rules| Box::new(rules) as Box<dyn Rules>)
     }
+}
+
+/// Whether anyone in the plan has pay in the run: an earnings stream of income with something to pay that does not end
+/// before the plan starts (#608). Pay that ends at a retirement before the plan starts, or on a date before it, is not
+/// pay in the run.
+fn has_pay(plan: &Plan) -> bool {
+    use retirecraft_core::model::stream::{StreamBoundary, StreamDirection};
+    plan.streams.iter().any(|s| {
+        let ended = match &s.end {
+            StreamBoundary::Date(d) => *d <= plan.start,
+            StreamBoundary::AtRetirement(who) => {
+                plan.people.iter().any(|p| p.person.id == *who && p.policy.retirement <= plan.start)
+            }
+            _ => false,
+        };
+        s.direction == StreamDirection::Income
+            && s.character == retirecraft_core::Character::Earnings
+            && s.annual_amount > 0.0
+            && !ended
+    })
 }
 
 /// What a person's year-to-date contributions have used of the year's limits (us.md §11.8, §11.7):

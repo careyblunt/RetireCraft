@@ -1962,6 +1962,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - The three exclusions that modified AGI adds back: Puerto Rico income, the exclusions claimed on Form 2555, and American Samoa income (Form 4563) (§3.6, §9 Q35).
 
 **Income**
+- Social Security and Medicare tax on pay (FICA): not taken off, so take-home pay is overstated in working years. A run with pay in it says so in one warning, `us.pay_tax_not_modelled` (#608); modelling it is #609.
 - Short-term capital gains: every realised gain is long-term (§3.1, §8 U4).
 - Non-qualified dividends: every dividend is treated as qualified (§3.5, §9 Q11).
 - Collectibles and unrecaptured §1250 gain (the 25% and 28% rates of §1(h)) (§3.5).

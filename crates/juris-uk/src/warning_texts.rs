@@ -6,6 +6,7 @@ use retirecraft_core::WarningText;
 
 /// Every text, by code. A code may have several, told apart by `when`; the first that fits is used.
 pub const WARNING_TEXTS: &[WarningText] = &[
+    WarningText::new("uk.pay_tax_not_modelled", "National Insurance on pay is not taken off in this projection.", &[]),
     WarningText::new(
         "uk.state_pension_too_few_years",
         "This State Pension has {qualifying_years} qualifying years, fewer than the {minimum} needed for any new State \

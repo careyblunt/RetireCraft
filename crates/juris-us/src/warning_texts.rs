@@ -35,6 +35,11 @@ pub const WARNING_TEXTS: &[WarningText] = &[
          forms allow; no Division statement says so.",
         &[],
     ),
+    WarningText::new(
+        "us.pay_tax_not_modelled",
+        "Social Security and Medicare tax on pay is not taken off in this projection.",
+        &[],
+    ),
     WarningText::new("us.state_rate_user_entered", "State income tax is worked out at the rate entered.", &[]),
     WarningText::new(
         "us.state_rate_not_entered",

@@ -87,6 +87,25 @@ fn a_fixed_rate_account_keeps_the_key_dates_and_the_assumptions_and_is_on_the_ca
     assert!(names.contains(&"Inflation"), "and the scenario's assumptions with it: {names:?}");
 }
 
+#[test]
+fn the_assumptions_say_tax_on_pay_is_not_taken_off_only_when_the_run_has_pay() {
+    // #608: the line follows the pack's warning, so it shows with pay and not once everyone has retired.
+    let line = |household: Value| {
+        let screen = screen(uk::session_of(household));
+        let Some(model) = screen.overview() else { panic!("a result") };
+        model.assumptions.iter().find(|(name, _)| name == "Tax on pay").map(|(_, text)| text.clone())
+    };
+    let with_pay = line(uk::household(None));
+    assert!(with_pay.is_some_and(|t| t.contains("not taken off")), "the sample's people have pay");
+    let mut retired = uk::household(None);
+    if let Some(people) = retired.pointer_mut("/scenarios/0/people").and_then(Value::as_object_mut) {
+        for policy in people.values_mut() {
+            policy["retirement"] = json!({ "year": 2000, "month": 1 });
+        }
+    }
+    assert!(line(retired).is_none(), "everyone retired: no pay");
+}
+
 /// Opens the stored UK household in a shell, in the what-if mode, with a held edit that lowers every return.
 fn what_if_shell() -> Result<(tempfile::TempDir, ShellModel, Vec<Value>), std::io::Error> {
     set_lang(craft::i18n::Lang::EN);

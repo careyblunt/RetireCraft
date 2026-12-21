@@ -208,3 +208,22 @@ fn a_pension_s_access_and_relief_methods_not_entered_are_each_named_on_the_accou
     assert_eq!(named("uk.access_method_not_entered"), ["dc", "unpaid", "sipp"]);
     assert_eq!(named("uk.relief_not_entered"), ["dc"]);
 }
+
+#[test]
+fn a_run_with_pay_says_tax_on_pay_is_not_taken_off_and_a_run_without_pay_does_not() {
+    // #608: National Insurance is not modelled, so a run with pay says so once; rent is not pay.
+    let code = "uk.pay_tax_not_modelled";
+    let mut p = one("eng");
+    assert!(!codes(&p).unwrap().contains(&code));
+    p.streams.push(stream("rent", Character::Rental, 10_000.0));
+    assert!(!codes(&p).unwrap().contains(&code));
+    p.streams.push(stream("pay", Character::Earnings, 60_000.0));
+    p.streams.push(stream("more pay", Character::Earnings, 5_000.0));
+    assert_eq!(codes(&p).unwrap().iter().filter(|c| **c == code).count(), 1, "said once for the run");
+    // Pay that ended before the plan starts is not pay in the run.
+    p.streams.retain(|s| s.character != Character::Earnings);
+    let mut ended = stream("pay", Character::Earnings, 60_000.0);
+    ended.end = StreamBoundary::Date(YearMonth { year: 2000, month: 1 });
+    p.streams.push(ended);
+    assert!(!codes(&p).unwrap().contains(&code));
+}

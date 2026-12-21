@@ -17,8 +17,8 @@ use retirecraft_juris_us::UsRules;
 use retirecraft_juris_us::kinds::{ROTH_IRA, TRAD_401K, TRAD_IRA};
 use retirecraft_juris_us::rules::{
     GA_2027_STEP_UNDETERMINED, Ledger, NC_RATE_AFTER_2026_UNSETTLED, NJ_BASIS_NOT_TRACKED, NJ_CONVERSION_EXCLUDED,
-    NJ_EXCLUSION_STATUTE_UNREAD, STATE_RATE_NOT_ENTERED, STATE_RATE_SHARED, STATE_RATE_USER_ENTERED,
-    STATE_TAX_NOT_COMPUTED, STUB_YEAR_PRORATED, UsState,
+    NJ_EXCLUSION_STATUTE_UNREAD, PAY_TAX_NOT_MODELLED, STATE_RATE_NOT_ENTERED, STATE_RATE_SHARED,
+    STATE_RATE_USER_ENTERED, STATE_TAX_NOT_COMPUTED, STUB_YEAR_PRORATED, UsState,
 };
 use retirecraft_juris_us::state_figures::CA_PHASEOUT_SINGLE;
 use serde_json::json;
@@ -1010,4 +1010,30 @@ fn a_kink_at_the_income_is_not_a_cliff_and_a_cliff_takes_the_slope_just_past_it(
     check_cliff("nj", &joint, &base, 522.005_6);
     let m = tax_in(&joint, "nj", 2026, 1.0, &income(&base)).margins.get("ann").copied();
     assert!(m.is_some_and(|m| near(m.marginal_rate, 0.12 + 0.0175)), "{m:?}");
+}
+
+#[test]
+fn a_run_with_pay_says_tax_on_pay_is_not_taken_off_and_a_run_without_pay_does_not() {
+    // #608: Social Security and Medicare tax is not modelled, so a run with pay says so once.
+    let codes = |plan: &retirecraft_core::model::plan::Plan| {
+        rules(plan).entitlement_streams().warnings.into_iter().map(|w| w.code).collect::<Vec<_>>()
+    };
+    let h = household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single());
+    let mut p = plan(&h);
+    assert!(!codes(&p).contains(&PAY_TAX_NOT_MODELLED));
+    let stream = |id: &str, end: serde_json::Value| {
+        serde_json::from_value(json!({
+            "id": id, "name": id, "owner": "ann", "direction": "Income", "annual_amount": 60000.0,
+            "start": "PlanStart", "end": end, "growth": "None", "survivor_percentage": null, "kind": "General",
+            "character": "Earnings", "class": "Essential",
+        }))
+        .unwrap()
+    };
+    p.streams.push(stream("pay", json!("PlanEnd")));
+    p.streams.push(stream("more pay", json!("PlanEnd")));
+    assert_eq!(codes(&p).iter().filter(|c| **c == PAY_TAX_NOT_MODELLED).count(), 1, "said once for the run");
+    // Pay that ended before the plan starts is not pay in the run.
+    p.streams.clear();
+    p.streams.push(stream("old pay", json!({ "Date": { "year": 2000, "month": 1 } })));
+    assert!(!codes(&p).contains(&PAY_TAX_NOT_MODELLED));
 }
