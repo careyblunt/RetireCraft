@@ -1,0 +1,1 @@
+- **Warnings show their text, never their code (#598).** The window (Overview, Timeline, the warnings panel, Withdrawals, Scenarios, Spending, the household preview) and the CLI `project` table say each warning as its sentence; the code stays in the automation output as data, and a warning with no text says so in plain words.

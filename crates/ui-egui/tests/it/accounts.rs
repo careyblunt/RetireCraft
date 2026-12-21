@@ -589,8 +589,9 @@ fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_
     let other = model.accounts().iter().find(|a| a.name != "Rainy day").map(|a| a.id.clone()).ok_or("another")?;
     rename(&mut model, &mut shell, &other, "Renamed pot")?;
     assert_eq!(model.problem(), None);
-    // The code is in the warning's details line, under its sentence (#306).
-    assert!(model.warnings().iter().any(|w| w.details.contains(SKIPPED)), "the rename warns the same, and shows it");
+    // The code is data for automation, not in the warning's text (#598); the sentence is.
+    assert!(model.warnings().iter().all(|w| !w.details.contains(SKIPPED)), "the code is not shown");
+    assert!(model.warnings().iter().any(|w| w.sentence.starts_with("The pack's figures")), "the rename warns the same");
     let said = model.take_said();
     assert!(!said.is_empty(), "the rename is announced");
     assert_eq!(warned(&said), 0, "but not the warning said already: {said:?}");

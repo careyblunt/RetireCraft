@@ -132,7 +132,7 @@ fn every_warning_a_run_of_the_uk_and_flat_households_raises_has_a_sentence() {
 }
 
 #[test]
-fn the_panel_gives_the_sentence_then_where_it_applies_then_the_code() {
+fn the_panel_gives_the_sentence_then_where_it_applies_and_never_the_code() {
     let warning = ShellWarning {
         code: "uk.no_relief_after_75".to_owned(),
         issue: false,
@@ -147,9 +147,10 @@ fn the_panel_gives_the_sentence_then_where_it_applies_then_the_code() {
     let said = sentence(&Raised { code: &warning.code, data: &warning.data, account: None, context: &context });
     let said = said.unwrap_or_default();
     let text = warning.text(&context);
-    let (year, code) = (text.find("the 2030 tax year"), text.rfind(&warning.code));
+    let year = text.find("the 2030 tax year");
     assert!(!said.is_empty() && text.starts_with(&said), "the sentence first: {text}");
-    assert!(year.is_some_and(|y| y > said.len()) && code > year, "then where, then the code: {text}");
+    assert!(year.is_some_and(|y| y > said.len()), "then where: {text}");
+    assert!(!text.contains(&warning.code), "and not the code: {text}");
 }
 
 #[test]
@@ -161,7 +162,7 @@ fn a_run_warning_is_said_in_its_message_from_ops_where_the_context_has_no_texts(
     };
     let said = ShellWarning::of_run(&ops).said(&Context::default());
     assert_eq!(said.sentence, ops.message, "ops's English, not 'no description': {said:?}");
-    assert!(said.details.contains(&ops.code), "its code is in the details: {said:?}");
+    assert!(!said.details.contains(&ops.code), "its code is data, not shown: {said:?}");
     // A message that is only the code in words is still not taken for a sentence.
     let in_words = OpWarning { message: ops.code.replace('_', " "), ..ops };
     let said = ShellWarning::of_run(&in_words).said(&Context::default());
@@ -181,7 +182,7 @@ fn money_is_written_in_the_households_currency() {
 }
 
 #[test]
-fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_code_and_data_in_the_details() {
+fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_data_in_the_details() {
     let code = "made_up.not_in_the_catalogue";
     let warning = ShellWarning {
         code: code.to_owned(),
@@ -197,14 +198,14 @@ fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_code_and_
     assert!(!said.sentence.trim().is_empty(), "a sentence, not a blank");
     assert!(!said.sentence.contains(code), "the code is not the sentence: {said:?}");
     assert!(
-        said.details.contains(code) && said.details.contains("1200"),
-        "its code and data are in the details: {said:?}"
+        !said.details.contains(code) && said.details.contains("1200"),
+        "its data, not its code, is in the details: {said:?}"
     );
     // A screen's warning with no sentence and no message is said the same way.
     let raised = Raised { code, data: &Value::Null, account: None, context: &named() };
     let screen = retirecraft_ui::sentences::said(&raised, Some(""), Vec::new());
     assert_eq!(screen.sentence, said.sentence, "every place says it the same way");
-    assert!(screen.details.contains(code), "{screen:?}");
+    assert!(!screen.details.contains(code), "{screen:?}");
     // A code the catalogue has, whose tax year's label could not be read, is not said to have no description; and its
     // message from ops, its code in words, is not taken for a sentence.
     let known = "uk.scottish_bands_not_published";

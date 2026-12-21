@@ -530,7 +530,7 @@ fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
 }
 
 #[test]
-fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_codes_to_the_details() -> Got<()> {
+fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_never_the_codes() -> Got<()> {
     let session = Session::without_store();
     session.hold(serde_json::from_value(uk_household()?)?)?;
     let of = json!({ "household": UK, "scenario": "retire-at-60" });
@@ -552,10 +552,7 @@ fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_cod
         .collect();
     let shown = labels.iter().any(|l| l.contains(&expected));
     assert!(shown, "the warning says the catalogue's sentence {expected:?}: {labels:?}");
-    assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "the code is not in its text");
-    // The tree's labels are not in reading order, so the details line is found as a line of its own.
-    let details = labels.iter().any(|l| l.contains(code) && !l.contains(&expected));
-    assert!(details, "the code is in a details line of its own: {labels:?}");
+    assert!(labels.iter().all(|l| !l.contains(code)), "the code is not shown: {labels:?}");
     Ok(())
 }
 
@@ -582,13 +579,18 @@ fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in
         .into_iter()
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
         .collect();
+    for warning in &timeline.warnings {
+        assert!(
+            labels.iter().any(|l| l.contains(&warning.message)),
+            "{} is said in its text {:?}: {labels:?}",
+            warning.code,
+            warning.message
+        );
+    }
     for code in codes {
         let in_words = code.replace('_', " ");
         assert!(labels.iter().all(|l| !l.contains(&in_words)), "{code} is not said as its code in words: {labels:?}");
-        let with = labels.iter().filter(|l| l.contains(code));
-        assert!(with.clone().count() > 0, "{code} is shown, with its code in its details: {labels:?}");
-        let details = format!("code {code}");
-        assert!(with.clone().all(|l| l.contains(&details)), "{code} is only in a details line: {labels:?}");
+        assert!(labels.iter().all(|l| !l.contains(code)), "{code} is said in words, not as its code: {labels:?}");
     }
     Ok(())
 }
@@ -613,5 +615,31 @@ fn timeline_lines(on: bool) -> Got<usize> {
 fn the_timeline_draws_fill_patterns_only_with_the_setting_on() -> Got<()> {
     let (off, on) = (timeline_lines(false)?, timeline_lines(true)?);
     assert!(on > off, "the lanes are hatched with the setting on: {off} → {on}");
+    Ok(())
+}
+
+#[test]
+fn no_warning_the_us_sample_raises_is_drawn_as_its_code_on_the_overview_or_the_timeline() -> Got<()> {
+    let id = retirecraft_ops::sample::US_ILLINOIS_COUPLE;
+    let roth = "us.roth_five_year_periods_assumed_met";
+    let mut seen = Vec::new();
+    for view in [View::Overview, View::Timeline] {
+        let (_dir, mut model) = crate::accounts::sample_shell(id)?;
+        model.apply(Intent::Show(View::Timeline));
+        model.apply(Intent::Show(view));
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let shown = shell.clone();
+        let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+        window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(6);
+        let tree = window.tree();
+        let labels: Vec<String> = tree
+            .with_role(Role::Node(AccessRole::Label))
+            .into_iter()
+            .filter_map(|k| tree.name_of(k).map(str::to_owned))
+            .collect();
+        seen.push(labels.iter().any(|l| l.contains("Roth five-year periods")));
+        assert!(labels.iter().all(|l| !l.contains("code us.") && !l.contains(roth)), "{view:?}: {labels:?}");
+    }
+    assert!(seen.contains(&true), "a warning about the Roth conversion's five-year periods is drawn: {seen:?}");
     Ok(())
 }

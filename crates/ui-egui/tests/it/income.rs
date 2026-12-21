@@ -1165,7 +1165,8 @@ fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
     assert!(added.is_ok(), "{added:?}");
     window.idle(4);
     let texts = shown_text(&window);
-    assert!(texts.iter().any(|t| t.contains("event_before_plan_start")), "the warning is shown: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("The event Past move is before the plan starts")), "shown: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("event_before_plan_start")), "not as its code: {texts:?}");
     assert!(texts.iter().any(|t| t.contains("about these dates")), "under a count: {texts:?}");
 }
 
@@ -1179,14 +1180,16 @@ fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is
     timeline(&mut window);
     // The England sample's investment account has no yields entered, which working out the dates warns of.
     let code = "uk.gia_yield_not_entered";
+    let said = "yield was entered for this account";
     let texts = shown_text(&window);
     let count = texts.iter().find(|t| t.contains("warning: see About this chart")).cloned().unwrap_or_default();
     assert!(count.starts_with('1') && count.contains(ABOUT), "a line outside the fold counts it: {texts:?}");
-    assert!(!texts.iter().any(|t| t.contains(code)), "the warning itself is folded away: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains(said)), "the warning itself is folded away: {texts:?}");
     assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed");
     open_fold(&mut window, ABOUT);
     let texts = shown_text(&window);
-    assert!(texts.iter().any(|t| t.contains(code)), "the open fold says the warning: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains(said)), "the open fold says the warning: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains(code)), "and not as its code: {texts:?}");
     Ok(())
 }
 

@@ -86,7 +86,7 @@ pub struct DeletePreview {
     pub open: bool,
     /// Why its file does not read as a household, in words; `None` for a file that reads.
     pub unreadable: Option<String>,
-    /// The preview's other warnings, each in words with its code.
+    /// The preview's other warnings, each in words.
     pub warnings: Vec<String>,
 }
 
@@ -122,16 +122,15 @@ struct Warned {
 /// The preview's warnings that its own lines already say: the unsaved changes and the file that does not read.
 const SAID_BY_THE_PREVIEW: [&str; 2] = ["unsaved_changes", "household_unreadable"];
 
-/// A warning in words, with its code.
+/// A warning in words, never as its code.
 fn warning_text(warning: &OpWarning) -> String {
-    let message = match warning.code.as_str() {
+    match warning.code.as_str() {
         "history_not_trashed" => tr(
             "The household was deleted, but its snapshots could not be moved to the trash folder. They are still in the data folder.",
         )
         .to_owned(),
         _ => tr_text(&warning.message),
-    };
-    trf("{message} ({code})", &[("message", &message), ("code", &warning.code)])
+    }
 }
 
 /// The warnings of a result, read alone; none when it has none.

@@ -232,9 +232,10 @@ fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
     model.apply(Intent::Save);
     let toasts = model.take_toasts();
     assert!(
-        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("figures_not_saved")),
+        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("changes to figures were not all saved")),
         "the refused year is named: {toasts:?}"
     );
+    assert!(toasts.iter().all(|t| !t.text.contains("(figures_not_saved)")), "and not as its code: {toasts:?}");
     assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
     let status = call(model.session(), history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>);
     let unsaved = status.map(|s| s.dirty.figures.iter().any(|f| f.pack == pack && f.tax_year == year));
@@ -369,13 +370,13 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
     for (_, warnings) in store.groups() {
         for warning in warnings {
             let text = warning.text(&Context::default());
-            assert!(text.contains(&warning.code), "the code is shown: {text}");
+            assert!(!text.contains(&warning.code), "the code is not shown: {text}");
             assert!(!warning.issue || text.contains("Too old"), "an Issue shows its message: {text}");
             assert!(warning.issue || text.contains("1200"), "a warning shows its data: {text}");
         }
     }
     let bare = ShellWarning::issue("stopped", "", "").text(&Context::default());
-    assert!(bare.contains("stopped") && !bare.trim_end().ends_with(':'), "no empty data part: {bare}");
+    assert!(!bare.trim().is_empty() && !bare.contains("stopped") && !bare.trim_end().ends_with(':'), "{bare}");
     assert_eq!(store.put("one run", run), 0, "the same warnings again are none new");
     assert_eq!(store.count(), 6);
 }

@@ -319,13 +319,13 @@ impl ScenariosModel {
                     let moves = timeline.warnings.iter().filter(|w| w.code.starts_with("move"));
                     self.moves_warnings = moves.map(|w| warning_text(w, &context)).collect();
                 }
-                // Said as a warning is, its code in the details line.
+                // Said as a warning is, with no code shown.
                 Err(error) => self.moves_warnings.push(Said {
                     sentence: trf(
                         "The moves could not be placed on the timeline: {message}",
                         &[("message", &tr_text(&error.to_string()))],
                     ),
-                    details: trf("code {code}", &[("code", error.code())]),
+                    details: String::new(),
                 }),
             }
             // The milestones name the points a move can follow; without them the points are still offered by kind.
