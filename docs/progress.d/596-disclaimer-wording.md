@@ -1,0 +1,1 @@
+- **Disclaimer wording for every pack (#596).** The results disclaimer closed with "speak to a regulated adviser", UK wording, on US results, the CLI and ops output. It now ends "speak to a qualified financial professional" for every pack, naming no kind of firm or product (R17); the pack trait is unchanged (R22). The UK wording review (§15.1) covers it.

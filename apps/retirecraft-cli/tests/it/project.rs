@@ -74,6 +74,7 @@ fn the_table_has_a_row_for_every_tax_year_with_the_figures_and_the_disclaimer() 
     assert!(table.contains(later), "P6: how later tax years get their figures is printed");
     assert!(table.contains(value["disclaimer"]["text"].as_str().unwrap()), "R18: the disclaimer is printed");
     assert!(table.contains("sample"), "a sample is labelled as one");
+    assert!(!table.to_lowercase().contains("regulated"), "the closing words are no country's (#596): {table}");
 }
 
 /// The flat sample with a home and a mortgage on it, so net worth has all three kinds of part.

@@ -274,3 +274,10 @@ fn a_field_s_help_and_unit_reach_the_form() {
     let bare = FieldOut::from(&FieldSpec { help_key: None, unit_key: None, ..spec });
     assert_eq!((bare.help, bare.unit), (None, None));
 }
+
+#[test]
+fn the_disclaimer_names_no_kind_of_adviser_so_it_suits_every_pack() {
+    // The wording was UK's ("a regulated adviser") on every pack's results (#596); no pack's results may point to one.
+    let out = project(&session(), sample_args()).unwrap();
+    assert!(!out.disclaimer.text.to_lowercase().contains("regulated"), "{}", out.disclaimer.text);
+}

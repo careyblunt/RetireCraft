@@ -58,10 +58,10 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
 /// The disclaimer's stable code. The desktop app shows its own translation of [`DISCLAIMER`] for it.
 pub const DISCLAIMER_CODE: &str = "not_advice";
 
-/// The disclaimer every result carries (R18, §15.2), in English for the CLI and MCP. Its wording is part of the UK
-/// wording review (§15.1).
+/// The disclaimer every result carries (R18, §15.2), in English for the CLI and MCP. One wording for every pack: it names no kind of firm
+/// or product (R17), and the core and `ops` know no country (P2). Its wording is part of the UK wording review (§15.1).
 pub const DISCLAIMER: &str = "These results are projections built from your own assumptions and the figures shown. \
-     They are not advice. Law and figures change. For advice on your own situation, speak to a regulated adviser.";
+     They are not advice. Law and figures change. For advice on your own situation, speak to a qualified financial professional.";
 
 /// The arguments.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

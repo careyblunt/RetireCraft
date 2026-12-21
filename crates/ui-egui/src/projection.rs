@@ -920,7 +920,7 @@ fn later_years_text(rule: LaterYears, last: &str) -> String {
 /// operation's English.
 pub fn disclaimer_text(disclaimer: &TextOut) -> String {
     if disclaimer.code == DISCLAIMER_CODE {
-        tr("These results are projections built from your own assumptions and the figures shown. They are not advice. Law and figures change. For advice on your own situation, speak to a regulated adviser.").to_owned()
+        tr("These results are projections built from your own assumptions and the figures shown. They are not advice. Law and figures change. For advice on your own situation, speak to a qualified financial professional.").to_owned()
     } else {
         tr_text(&disclaimer.text)
     }
