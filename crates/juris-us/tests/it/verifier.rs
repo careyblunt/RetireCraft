@@ -210,7 +210,6 @@ fn a_joint_niit_falls_on_the_lesser_of_dividends_and_magi_over_250_000() {
 }
 
 #[test]
-#[ignore = "pack defect #578"]
 fn the_capital_loss_allowed_against_income_also_reduces_net_investment_income() {
     // 26 CFR 1.1411-4(d)(2): "Losses allowable under section 1211(b) are permitted to offset gain
     // from the disposition of assets other than capital assets", and §1.1411-4(d)(3)(ii) Example 1,
