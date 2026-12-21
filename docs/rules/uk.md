@@ -1453,7 +1453,7 @@ Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
 
 | Id | Document | URL | Updated |
 |---|---|---|---|
-| S146 | (in §0) FCA Economics Department and PwC, "Rates of return for FCA prescribed projections". Read again for this section: §2 Executive Summary, Table 1 "Summary of projected annual returns" and the base portfolio (pp. 11–12), and §5, nominal UK government bonds (p. 37) | https://www.fca.org.uk/publication/research/rates-return-fca-prescribed-projections.pdf | September 2017; re-read 2026-12-21 for #614 |
+| S146 | (in §0) FCA Economics Department and PwC, "Rates of return for FCA prescribed projections". Read again for this section: §2 Executive Summary, Table 1 "Summary of projected annual returns" and the base portfolio (pp. 11–12), and §5, nominal UK government bonds (p. 38) | https://www.fca.org.uk/publication/research/rates-return-fca-prescribed-projections.pdf | September 2017; re-read 2026-12-21 for #614 |
 | S171 | Jordà-Schularick-Taylor Macrohistory Database, release 6: file `JSTdatasetR6.xlsx`, rows `iso` = GBR and USA, columns `year`, `eq_tr` (equity total return), `bond_tr` (government bond total return) and `cpi`; and the database page, with its terms of use, licence and the citations it requires | https://www.macrohistory.net/database/ (file: https://www.macrohistory.net/app/download/9834512569/JSTdatasetR6.xlsx) | release 6 (2022); data to 2020; read 2026-12-21 for #614 |
 | S172 | Chen, Elsherbiny, Duque Gabriel, Jordà, Kim, Schularick and Taylor, "Documentation on the JST Database Update 2016-2020": §2.2 (bond returns) and §2.3 (equity returns) | https://www.macrohistory.net/app/download/9918957869/JST_RORE_Documentation_R6.pdf | July 2022; read 2026-12-21 for #614 |
 
@@ -1488,7 +1488,7 @@ Researched 2026-12-21 by the Rule Researcher. **Nothing here is decided yet.**
   | `aggressive` | 0.8 | 5.200 + 0.555 | 5.755% | **5.8%** |
   | `very_aggressive` | 1.0 | 6.500 | 6.500% | **6.5%** |
 
-- **What the figures are.** Nominal and before charges, as the FCA rates are (§21.4). They are medians over 10 to 15 years, in the FCA review's view of 2017 [S146 §1]. The review was written when 10-year gilts yielded 1.30% (end of December 2016) [S146 p. 37]. Q40 asks whether that age matters.
+- **What the figures are.** Nominal and before charges, as the FCA rates are (§21.4). They are medians over 10 to 15 years, in the FCA review's view of 2017 [S146 §1]. The review was written when 10-year gilts yielded 1.30% (end of December 2016) [S146 p. 38]. Q40 asks whether that age matters.
 
 ### 24.4 Volatility: the working (the app's own working, from S171)
 - **The data.** UK `eq_tr` and `bond_tr` for 1871 to 2020, 150 years [S171].
@@ -1563,8 +1563,8 @@ Every row is an assumption, not advice (R17). The form shows each figure as an a
   - **Alternative:** even steps of 20/40/60/80/100 (§24.6). The two packs should use the same mix.
   - The mix appears only in this file. It is never shown as what a household should hold (R17).
 - **Q40. The source of the returns (§24.3).**
-  - **Recommendation:** the FCA review's asset-class figures [S146 Table 1], combined in each tier's mix. They are from the same review as the decided 5%, they reproduce it, and they are a regulator's own work.
-  - **Caveat:** they date from 2017, when 10-year gilts yielded 1.30% [S146 p. 37]. They put government bonds at 2.0%, against the US Trustees' 4.7% (us.md §22.3), which makes the UK tiers lower than the US ones (us.md §22.7). The FCA has not changed the 2.3R rates since 2014 [S145]. The yearly figures procedure checks for a newer FCA review (R4).
+  - **Recommendation:** the FCA review's asset-class figures [S146 Table 1], combined in each tier's mix. They are from the same review as the decided 5%, they reproduce it, and they come from a review the regulator commissioned and published, by its Economics Department with PwC.
+  - **Caveat:** they date from 2017, when 10-year gilts yielded 1.30% [S146 p. 38]. They put government bonds at 2.0%, against the US Trustees' 4.7% (us.md §22.3), which makes the UK tiers lower than the US ones (us.md §22.7). The FCA has not changed the 2.3R rates since 2014 [S145]. The yearly figures procedure checks for a newer FCA review (R4).
   - **Considered and not proposed:** (a) the FCA's lower and higher rates (2% and 8%) for the end tiers: they are a spread around one product, not risk tiers (§21.4). (b) The FRC's TM1 rates by volatility group [S148 C.2.11]. Placed by their historical volatility (§24.4), `moderate` (14.0%) would fall in group 3 at 6%, which disagrees with the decided 5%, and TM1's volatility is on a different basis [S148 C.2.8, C.2.9].
 - **Q41. The source of the volatilities (§24.4).** No official UK source gives a volatility (§21.5).
   - **Recommendation:** the spread of UK history, 1871–2020, from the academic JST dataset [S171], in each tier's mix. The same dataset gives the US pack's figures, so the two packs are worked out in the same way.
