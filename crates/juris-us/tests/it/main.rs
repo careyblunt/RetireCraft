@@ -13,6 +13,8 @@ mod hostile;
 #[cfg(test)]
 mod milestones;
 #[cfg(test)]
+mod port_equivalence;
+#[cfg(test)]
 mod property;
 #[cfg(test)]
 mod social_security;
@@ -28,3 +30,7 @@ mod tax;
 mod validation;
 #[cfg(test)]
 mod verifier;
+#[cfg(test)]
+mod verifier_runs;
+#[cfg(test)]
+mod verifier_states;
