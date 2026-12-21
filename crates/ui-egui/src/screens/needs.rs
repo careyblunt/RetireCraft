@@ -57,6 +57,8 @@ pub enum AddForm {
     Account,
     /// Income's new income stream form.
     Income,
+    /// Income's "Add or change a pension income" task, on a new pension income (#573).
+    PensionIncome,
     /// Spending's "Add or change an expense" task, on a new expense (#501).
     Expense,
     /// Events: "Add or change an event", on a new event.
@@ -68,7 +70,7 @@ impl AddForm {
     pub fn view(self) -> View {
         match self {
             AddForm::Account => View::Accounts,
-            AddForm::Income => View::Income,
+            AddForm::Income | AddForm::PensionIncome => View::Income,
             AddForm::Expense => View::Expenses,
             AddForm::Event => View::Events,
         }

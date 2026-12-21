@@ -384,6 +384,12 @@ impl AccountsScreen {
         if closes_dialog && task_before.is_some() && self.open_task().is_some() {
             self.focus_back = Some(Back::TaskRemove);
         }
+        // The account task's link to add a pension income: Income opens with the pension task on a new one, whose
+        // heading takes the focus (#573). The account task stays as it is, for coming back to.
+        if pass::real(&ctx) && drawn.to_income {
+            self.focus_back = None;
+            shell.ask_form(AddForm::PensionIncome);
+        }
         // The link to Net worth, in "About this chart": nothing here keeps the focus, which goes to its heading.
         if drawn.to_net_worth {
             self.focus_back = None;
@@ -509,6 +515,7 @@ impl AccountsScreen {
         let model: &AccountsModel = model;
         let mut intents = Vec::new();
         let mut remove = None;
+        let mut to_income = false;
         let drawn = frame.show(ui, &words, |ui| {
             reading_notices_of(ui, model);
             if let Some(problem) = model.problem() {
@@ -535,12 +542,13 @@ impl AccountsScreen {
                     intents.push(AccountsIntent::AskRemove(id.to_owned()));
                 }
             }
-            if let Some(next) = task_fields(ui, model, buffers, task) {
+            if let Some(next) = task_fields(ui, model, buffers, task, &mut to_income) {
                 intents.push(AccountsIntent::EditTask(next));
             }
         });
         out.intents.extend(intents);
         out.task_remove = remove;
+        out.to_income |= to_income;
         out.frame = Some(drawn);
     }
 
@@ -741,6 +749,8 @@ struct Drawn {
     contributions: Option<contributions_task_view::Page>,
     /// The link to Net worth was pressed (#537).
     to_net_worth: bool,
+    /// The account task's link to add a pension income on Income was pressed (#573).
+    to_income: bool,
 }
 
 /// What a tile of the hub opens.
@@ -776,8 +786,15 @@ fn reading_notices_of(ui: &mut Ui, model: &AccountsModel) {
 /// The task's fields (docs/ui-style-guide.md §4), under a group named for the account, or "New account": first its
 /// kind (shown as text once it exists); then its name, whose it is, how it is invested, and the fold of its fee, cost
 /// basis and kind's facts, and for a new account its kind's decisions in every plan and the balance to record with it.
-/// Each is keyed under the task's prefix. The new draft when a field committed.
-fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: &AccountTask) -> Option<AccountDraft> {
+/// Each is keyed under the task's prefix. The kind is followed by where a pension income goes instead, with its link,
+/// which sets `to_income` when pressed. The new draft when a field committed.
+fn task_fields(
+    ui: &mut Ui,
+    model: &AccountsModel,
+    buffers: &mut Buffers,
+    task: &AccountTask,
+    to_income: &mut bool,
+) -> Option<AccountDraft> {
     let draft = &task.draft;
     let prefix = task_prefix(task);
     let currency = model.currency().to_owned();
@@ -808,6 +825,16 @@ fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: 
         if let Some(HoldingKind::Account(kind)) = task_kind_field(ui, model, task) {
             next.kind = kind;
         }
+        // Whatever pays a yearly amount is entered on Income (the lead's ruling, #570): said where a user looks for it.
+        Text::new(tr(
+            "A pension that pays a yearly amount, such as one from the government or a former employer, is added on Income.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        let link = flat::icon_button(tr("Add a pension income on Income"), flat::ADD)
+            .description(tr("Opens Income with a new pension income's form."))
+            .show(ui);
+        *to_income |= link.clicks > 0;
         let mut to_fixed = draft.fixed_pending;
         apply_to_draft(&mut next, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed));
         next.fixed_pending = to_fixed;

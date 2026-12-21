@@ -605,6 +605,7 @@ The law sets pensionable age by date of birth [S74 Sch.4 para 1, as amended by S
 **Model at 1.0.** A scenario assumption with choices: with prices (CPI), the default, shown as "With inflation" and stored as `prices`; or a fixed rate. **Decided (§9 Q23):** there is no higher-of ("triple lock") option at 1.0, because earnings are not modelled and `GrowthRule` can't write "the higher of inflation and 2.5%" on a Monte Carlo price path (§8 S9). So this stream needs no S9 seam change. The triple lock and the Adjusted Triple Lock are not law and are listed in §10. What the plan assumes when the uprating isn't entered, and why it is cautious: §23.3.
 
 ### 11.5 What the user enters
+- Where: on Income, in "Add or change a pension income", as it pays a yearly amount (docs/07 §11.2, #570, #573).
 - The DWP forecast (weekly, today's money) is the simplest fact to enter. What DWP's forecast assumes about future years was not read, so the form says that the pack takes the figure as the amount at State Pension age in today's money, uprated from today by the scenario's assumption.
 - Or qualifying years, for someone with no record before 6 April 2016 (§11.1).
 
@@ -627,6 +628,8 @@ Part 1 §2.10. If Finance Bill 2026-27 enacts it, it needs to know whether the p
 A DB pension is a promise whose amount the **scheme rules** set. The law sets only a few minimum terms and the tax treatment. So most of a DB entitlement is user input, and the pack applies the law around it.
 
 ### 12.1 What the scheme sets (user input)
+Where: on Income, in "Add or change a pension income", as it pays a yearly amount; a defined contribution pot, which has a balance, is an account on Assets and debts (docs/07 §11.2, #570, #573).
+
 Accrued pension (or a forecast at normal pension age); normal pension age; the accrual basis (final salary or career-average (CARE)), with the accrual rate and pay for active members; revaluation in deferment and indexation in payment where they beat the statutory minimum; early and late retirement factors; the commutation factor and any automatic lump sum; the spouse's or dependant's pension fraction; any bridging pension. None of these is in statute, so none has a citation; they are labelled as the user's.
 
 ### 12.2 Revaluation before payment (statutory minimum)

@@ -481,13 +481,19 @@ fn with_no_pension_the_annuity_task_says_so_saves_nothing_and_links_to_assets_an
         window.click(&confirm).idle(4);
     }
     assert_eq!(shell.borrow().model.generation(), generation, "confirm saves nothing");
-    let link = window.by_label(tr("Add a pension on Assets and debts"));
+    let link = window.by_label(tr("Add a pension pot on Assets and debts"));
     assert!(link.is_some(), "the task links to where a pension is added: {:?}", names(&window));
-    if let Some(link) = link {
-        window.click(&link).idle(6);
-    }
+    let said = crate::accounts::said_after(&mut window, 6, |window| {
+        if let Some(link) = link {
+            window.click(&link).idle(6);
+        }
+    });
     assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
     assert!(window.by_label(tr("Add the account")).is_some(), "with a new account's form: {:?}", names(&window));
+    // The task's heading takes the focus and is said (#573).
+    let heading = crate::account_task::HEADING;
+    assert_eq!(crate::accounts::focused_name(&window), heading, "its heading takes the focus");
+    assert!(said.iter().any(|s| s.starts_with(heading)), "and is said: {said:?}");
 }
 
 #[test]
@@ -496,7 +502,7 @@ fn a_pension_added_through_the_link_is_chosen_in_the_untouched_annuity_task_on_c
     if let Some(tile) = window.by_label(tr("Add or change an annuity purchase")) {
         window.click(&tile).idle(6);
     }
-    if let Some(link) = window.by_label(tr("Add a pension on Assets and debts")) {
+    if let Some(link) = window.by_label(tr("Add a pension pot on Assets and debts")) {
         window.click(&link).idle(6);
     }
     assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
@@ -512,5 +518,5 @@ fn a_pension_added_through_the_link_is_chosen_in_the_untouched_annuity_task_on_c
     let tree = window.tree();
     let from = window.by_label(tr("Bought from")).and_then(|f| tree.value_of(f.node).map(str::to_owned));
     assert_eq!(from.as_deref(), Some("Alex SIPP"), "the task, still open, buys from the pension added");
-    assert!(window.by_label(tr("Add a pension on Assets and debts")).is_none(), "and no longer asks for one");
+    assert!(window.by_label(tr("Add a pension pot on Assets and debts")).is_none(), "and no longer asks for one");
 }

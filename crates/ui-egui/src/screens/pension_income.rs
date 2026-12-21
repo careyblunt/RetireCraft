@@ -133,7 +133,7 @@ fn unanswered_decisions(host: &mut impl Host, draft: &PensionIncomeDraft) -> Vec
 
 /// Reads the household fresh from the shell, as a confirm must: what it saves is put onto what is held now, never onto
 /// what was read before. A household that does not read refuses the confirm.
-fn fresh(host: &mut impl Host, shell: &ShellModel) -> Option<Reading> {
+pub(super) fn fresh(host: &mut impl Host, shell: &ShellModel) -> Option<Reading> {
     match read_household(shell) {
         Ok(reading) => Some(reading),
         Err(error) => {

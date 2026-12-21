@@ -467,8 +467,9 @@ impl IncomeModel {
     /// Carries out what the user asked of the pension task, through the shell for anything that changes the household.
     pub(super) fn apply_pension(&mut self, shell: &mut ShellModel, intent: PensionIntent) {
         match intent {
-            // A task with something typed is kept when another is asked for: what was typed is not dropped.
-            PensionIntent::Open if self.typed() => {}
+            // A task with something typed is kept when this one is asked for, as Assets and debts' link does: what was
+            // typed is not dropped, and the task kept says why (#573).
+            PensionIntent::Open if self.typed() => self.keep_for_pension(),
             PensionIntent::Open => {
                 self.close_other_tasks();
                 let draft = self.new_pension(&self.first_kind());
@@ -505,6 +506,30 @@ impl IncomeModel {
         self.said.push(why.to_owned());
         if let Some(task) = self.pension.as_mut() {
             task.kept = Some(why.to_owned());
+        }
+    }
+
+    /// A link asked for this task while one of the hub's tasks holds something typed: that one is kept as it is, and
+    /// says why a new pension income is not shown, in the live region and at its top (#573).
+    fn keep_for_pension(&mut self) {
+        if let Some(task) = self.pension.as_mut().filter(|t| t.changed()) {
+            let why = tr(
+                "Add or change a pension income is still open with what was typed: save it or cancel it, then add the pension income.",
+            );
+            task.kept = Some(why.to_owned());
+            self.said.push(why.to_owned());
+        } else if let Some(task) = self.task.as_mut().filter(|t| t.changed()) {
+            let why = tr(
+                "Add or change an income is still open with what was typed: save it or cancel it, then add the pension income.",
+            );
+            task.kept = Some(why.to_owned());
+            self.said.push(why.to_owned());
+        } else if let Some(task) = self.annuity.as_mut().filter(|t| t.changed()) {
+            let why = tr(
+                "Add or change an annuity purchase is still open with what was typed: save it or cancel it, then add the pension income.",
+            );
+            task.kept = Some(why.to_owned());
+            self.said.push(why.to_owned());
         }
     }
 
@@ -673,13 +698,22 @@ impl IncomeModel {
 
     /// Saves the changes `draft` holds to the pension paying a fixed yearly amount `id`, chosen in `task`, through
     /// `update_stream`, unless it was changed or removed elsewhere since it was chosen: then nothing is saved, as a
-    /// backstop to the task closing when it is read so.
+    /// backstop to the task closing when it is read so. The household is read fresh, as the pack's kind's save reads
+    /// it: what is saved is put onto what is held now, never onto what the screen read before.
     fn save_fixed(&mut self, shell: &mut ShellModel, task: &PensionTask, id: &str, draft: &StreamDraft) {
         let Some(amount) = draft.amount else {
             self.refuse_pension(PensionField::Amount, tr("Type the yearly amount.").to_owned());
             return;
         };
-        let Some(now) = self.fixed_pensions().into_iter().find(|s| s.id == id).cloned() else {
+        let Some(reading) = pension_income::fresh(self, shell) else { return };
+        let plan = self.scenario_id();
+        let held = reading
+            .household
+            .scenarios
+            .iter()
+            .find(|s| s.id == plan)
+            .and_then(|s| s.streams.iter().find(|stream| stream.id == id).cloned());
+        let Some(now) = held else {
             let why = trf(
                 "This pension income is no longer in {scenario}. Choose another, or a new one.",
                 &[("scenario", &self.scenario_name())],
@@ -713,7 +747,7 @@ impl IncomeModel {
         let done = trf("Changed the pension income {name}.", &[("name", &self.fixed_name_after(&next))]);
         let (household, scenario) = (self.household(), self.scenario_id());
         let request = args(&PutStream { household: &household, scenario: &scenario, stream: &next });
-        let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
+        let outcome = commit(shell, Some(&reading), UPDATE_STREAM, request, &done);
         if self.took(outcome) {
             self.pension = None;
             self.say_if_backwards(shell, id);
@@ -814,7 +848,7 @@ mod tests {
     //! the confirm only through `apply`, which reads the household first and closes the task when it changed, so these
     //! call the confirm directly, over a reading made stale by a change elsewhere.
 
-    use super::{PensionDraft, PensionField, PensionIntent, PensionItem};
+    use super::{PensionDraft, PensionField, PensionIntent, PensionItem, PensionKind};
     use crate::screens::income::{IncomeIntent, IncomeModel, Item};
     use crate::screens::pension_income::PensionIncomeDraft;
     use crate::shell::{Intent, ShellModel, Source};
@@ -907,6 +941,65 @@ mod tests {
         let (name, policy) = held(&mut shell);
         assert_eq!(name.as_deref(), Some("Ellis State Pension"), "the name typed is not saved");
         assert_eq!(policy.get("uprating"), Some(&json!("none")), "and the decision made elsewhere stands");
+    }
+
+    /// A model over `shell` with its task open on the pension paying a fixed yearly amount `id`, renamed `name` in its
+    /// draft.
+    fn fixed_task(shell: &mut ShellModel, id: &str, name: &str) -> IncomeModel {
+        let mut model = IncomeModel::default();
+        model.refresh(shell);
+        model.apply(shell, IncomeIntent::Pension(PensionIntent::Open));
+        model.apply(shell, IncomeIntent::Pension(PensionIntent::Choose(Some(PensionItem::Fixed(id.to_owned())))));
+        let Some(PensionDraft::Fixed(mut draft)) = model.pension_task().map(|t| t.draft.clone()) else {
+            panic!("the task is open on the fixed pension")
+        };
+        name.clone_into(&mut draft.name);
+        model.apply(shell, IncomeIntent::Pension(PensionIntent::Edit(Box::new(PensionDraft::Fixed(draft)))));
+        model
+    }
+
+    /// The names of the plan's pensions paying a fixed yearly amount, as the shell holds them, read afresh.
+    fn fixed_names(shell: &mut ShellModel) -> Vec<String> {
+        let mut model = IncomeModel::default();
+        model.refresh(shell);
+        model.fixed_pensions().iter().map(|s| s.name.clone()).collect()
+    }
+
+    #[test]
+    fn the_confirm_refuses_a_fixed_pension_renamed_elsewhere_read_afresh_and_the_rename_stands() {
+        let mut shell = shell();
+        // A pension paying a fixed yearly amount, added through the task.
+        let mut adding = IncomeModel::default();
+        adding.refresh(&mut shell);
+        adding.apply(&mut shell, IncomeIntent::Pension(PensionIntent::Open));
+        let Some(draft) = adding.pension_task().map(|t| adding.pension_with_kind(&t.draft, &PensionKind::Fixed)) else {
+            panic!("the task is open")
+        };
+        // The kind first, as its choice does: a new kind starts the draft afresh.
+        adding.apply(&mut shell, IncomeIntent::Pension(PensionIntent::Edit(Box::new(draft))));
+        let Some(PensionDraft::Fixed(mut draft)) = adding.pension_task().map(|t| t.draft.clone()) else {
+            panic!("a fixed pension's draft")
+        };
+        draft.name = "Works pension".to_owned();
+        draft.owner = Some("ellis".to_owned());
+        draft.amount = Some(5_000.0);
+        adding.apply(&mut shell, IncomeIntent::Pension(PensionIntent::Edit(Box::new(PensionDraft::Fixed(draft)))));
+        adding.apply(&mut shell, IncomeIntent::Pension(PensionIntent::Confirm));
+        assert!(adding.pension_task().is_none(), "added: {:?}", adding.pension_task().map(|t| &t.problem));
+        adding.refresh(&mut shell);
+        let id = adding.fixed_pensions().iter().find(|s| s.name == "Works pension").map(|s| s.id.clone());
+        let id = id.expect("the plan holds it");
+
+        let mut model = fixed_task(&mut shell, &id, "Typed here");
+        let mut other = fixed_task(&mut shell, &id, "Renamed elsewhere");
+        other.apply(&mut shell, IncomeIntent::Pension(PensionIntent::Confirm));
+        assert!(other.pension_task().is_none(), "renamed elsewhere: {:?}", other.pension_task().map(|t| &t.problem));
+        // The model's reading is stale: only a fresh one shows the rename.
+        model.confirm_pension(&mut shell);
+        assert_eq!(refused(&model), Some(PensionField::Whole), "the confirm refuses");
+        let names = fixed_names(&mut shell);
+        assert!(names.iter().any(|n| n == "Renamed elsewhere"), "and the rename stands: {names:?}");
+        assert!(!names.iter().any(|n| n == "Typed here"), "with nothing typed here saved: {names:?}");
     }
 
     #[test]

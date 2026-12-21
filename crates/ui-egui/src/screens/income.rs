@@ -150,6 +150,8 @@ pub struct IncomeTask {
     start: StreamDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(TaskField, String)>,
+    /// Why a link to the pension task found this one holding something typed and kept it, said at its top (#573).
+    pub kept: Option<String>,
     /// The household, the plan and the what-if mode it was opened in, which it belongs to (docs/ui-style-guide.md §4).
     place: TaskPlace,
 }
@@ -184,6 +186,8 @@ pub struct AnnuityTask {
     stored: Option<AnnuityItem>,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(AnnuityField, String)>,
+    /// Why a link to the pension task found this one holding something typed and kept it, said at its top (#573).
+    pub kept: Option<String>,
     /// The household, the plan and the what-if mode it was opened in, which it belongs to.
     place: TaskPlace,
 }
@@ -359,9 +363,9 @@ pub struct IncomeModel {
     timeline: Option<Result<TimelineResult, String>>,
     error: Option<String>,
     /// The "Add or change an income" task, while it is open.
-    task: Option<IncomeTask>,
+    pub(super) task: Option<IncomeTask>,
     /// The "Add or change an annuity purchase" task, while it is open. At most one task is open.
-    annuity: Option<AnnuityTask>,
+    pub(super) annuity: Option<AnnuityTask>,
     /// The "Add or change a pension income" task, while it is open (#572).
     pub(super) pension: Option<PensionTask>,
     /// How many times the pension task's draft has started afresh.
@@ -1056,7 +1060,14 @@ impl IncomeModel {
                 let draft = self.new_stream();
                 let place = self.place.clone();
                 self.close_other_tasks();
-                self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None, place });
+                self.task = Some(IncomeTask {
+                    which: None,
+                    draft: draft.clone(),
+                    start: draft,
+                    problem: None,
+                    kept: None,
+                    place,
+                });
                 self.problem = None;
             }
             IncomeIntent::ChooseIncome(which) => self.choose_income(which),
@@ -1082,6 +1093,7 @@ impl IncomeModel {
                     start: draft,
                     stored: None,
                     problem: None,
+                    kept: None,
                     place,
                 });
                 self.problem = None;
@@ -1152,7 +1164,7 @@ impl IncomeModel {
         };
         let (Some(task), Some(draft)) = (self.task.as_mut(), draft) else { return };
         let place = task.place.clone();
-        *task = IncomeTask { which, draft: draft.clone(), start: draft, problem: None, place };
+        *task = IncomeTask { which, draft: draft.clone(), start: draft, problem: None, kept: None, place };
         self.problem = None;
     }
 
@@ -1476,7 +1488,7 @@ impl IncomeModel {
         };
         let Some(task) = self.annuity.as_mut() else { return };
         let place = task.place.clone();
-        *task = AnnuityTask { which, draft: draft.clone(), start: draft, stored, problem: None, place };
+        *task = AnnuityTask { which, draft: draft.clone(), start: draft, stored, problem: None, kept: None, place };
         self.problem = None;
     }
 
