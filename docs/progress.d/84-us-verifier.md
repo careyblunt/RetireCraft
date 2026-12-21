@@ -1,0 +1,1 @@
+- US Verifier, part 1 (#84): independent expected values for federal tax, accounts and Social Security in `crates/juris-us/tests/it/verifier.rs`, and the report `docs/verifier/us-2026.md`, which answers the four questions left on #84 and finds one disagreement (the NIIT and a net capital loss, #578).
