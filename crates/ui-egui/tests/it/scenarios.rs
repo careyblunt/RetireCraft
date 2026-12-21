@@ -793,7 +793,8 @@ fn figures_not_entered_are_named_with_what_they_keep_from_running_and_one_is_ent
     );
     // The rest are the user's own, so the fold is open, and each figure not entered says what it blocks.
     let blocks = "Not entered: the simulated paths can't run for accounts in this allocation until it is.";
-    assert!(texts.iter().any(|t| t == blocks), "the spread's field says what it blocks: {texts:?}");
+    // The field also names the published figure the pack gives for it (#614), after what it blocks.
+    assert!(texts.iter().any(|t| t.starts_with(blocks)), "the spread's field says what it blocks: {texts:?}");
 
     let label = "Yearly spread, moderate allocation";
     let reached = tab_to(&mut window, label);
@@ -864,13 +865,15 @@ fn inflation_shown(window: &Fixture) -> bool {
 
 #[test]
 fn the_plans_assumptions_fold_opens_on_a_published_figure_left_not_entered_as_creates_does() -> Got<()> {
-    // Every figure the UK pack publishes (inflation and the moderate return) at it, and every other not entered.
-    let mut figures = vec![("/returns/moderate".to_owned(), json!(0.05)), ("/correlation".to_owned(), Value::Null)];
-    for tier in ["very_aggressive", "aggressive", "conservative", "very_conservative"] {
-        figures.push((format!("/returns/{tier}"), Value::Null));
-    }
-    for tier in ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"] {
-        figures.push((format!("/volatility/{tier}"), Value::Null));
+    // Every figure the UK pack publishes at it (uk.md §21.3, §24.6): each tier's return and spread, the correlation
+    // and, below, inflation.
+    let tiers = ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"];
+    let mut figures = vec![("/correlation".to_owned(), json!({ "Uniform": 0.82 }))];
+    for (tier, (ret, spread)) in
+        tiers.iter().zip([(0.065, 0.193), (0.058, 0.165), (0.05, 0.14), (0.039, 0.113), (0.028, 0.104)])
+    {
+        figures.push((format!("/returns/{tier}"), json!(ret)));
+        figures.push((format!("/volatility/{tier}"), json!(spread)));
     }
     let with = |inflation: Value| {
         let mut all: Vec<(&str, Value)> = figures.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
