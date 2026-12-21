@@ -1,7 +1,7 @@
-//! The English texts of the US pack's warnings (docs/07 §7.6, #110), for the codes whose wording is plain from docs/rules/us.md.
-//! A code with none is said to have no description in this version; writing the rest is #334.
+//! The English texts of the US pack's warnings (docs/07 §7.6, #110, #334), worded from docs/rules/us.md. Each code the
+//! pack raises has one; ops renders a warning's message from it and the interface its sentence.
 
-use retirecraft_core::TextArg::{Count, Exact, TaxYear, Text};
+use retirecraft_core::TextArg::{Count, Exact, Money, TaxYear, Text};
 use retirecraft_core::WarningText;
 
 /// Every text, by code. A code may have several, told apart by `when`; the first that fits is used.
@@ -160,6 +160,148 @@ pub const WARNING_TEXTS: &[WarningText] = &[
         "Money goes into this person's workplace plan this year, so they are taken as an active participant, whatever \
          was entered.",
         &[],
+    ),
+    // The contribution limits (us.md §11). The amounts are the period's: in a plan's first, part year the limits are
+    // scaled to the part it covers.
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "elective_deferral_limit"), ("has_catch_up", "true")],
+        "{refused} of this deferral was refused: it would take the year's 401(k), 403(b) and SIMPLE IRA deferrals over \
+         the elective deferral limit, {amount}, and the catch-up allowed at this age, {catch_up}.",
+        &[("refused", Money), ("amount", Money), ("catch_up", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "elective_deferral_limit"), ("has_catch_up", "false")],
+        "{refused} of this deferral was refused: it would take the year's 401(k), 403(b) and SIMPLE IRA deferrals over \
+         the elective deferral limit, {amount}.",
+        &[("refused", Money), ("amount", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "deferral_limit_457b"), ("has_catch_up", "true")],
+        "{refused} of this deferral was refused: it would take the year's governmental 457(b) deferrals over their \
+         limit, {amount}, and the catch-up allowed at this age, {catch_up}.",
+        &[("refused", Money), ("amount", Money), ("catch_up", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "deferral_limit_457b"), ("has_catch_up", "false")],
+        "{refused} of this deferral was refused: it would take the year's governmental 457(b) deferrals over their \
+         limit, {amount}.",
+        &[("refused", Money), ("amount", Money)],
+    ),
+    WarningText::when(
+        "us.deferral_limit",
+        &[("limit", "compensation")],
+        "{refused} of this deferral was refused: with the year's other deferrals it is more than the pay it can come \
+         from, {amount}.",
+        &[("refused", Money), ("amount", Money)],
+    ),
+    WarningText::new(
+        "us.roth_catch_up_required",
+        "{refused} of catch-up to this pre-tax account was refused: the previous year's wages were over the threshold, \
+         so catch-ups must be Roth contributions, and the run does not move them to a Roth account.",
+        &[("refused", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "refused"), ("has_catch_up", "true")],
+        "{refused} for this SIMPLE IRA was refused: it is over what the year's limits leave, with a deferral limit of \
+         {limit}, a catch-up of {catch_up} and pay of {compensation}.",
+        &[("refused", Money), ("limit", Money), ("catch_up", Money), ("compensation", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "refused"), ("has_catch_up", "false")],
+        "{refused} for this SIMPLE IRA was refused: it is over what the year's limits leave, with a deferral limit of \
+         {limit} and pay of {compensation}.",
+        &[("refused", Money), ("limit", Money), ("compensation", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "credited"), ("has_catch_up", "true")],
+        "{credited} paid into this SIMPLE IRA is over what the year's limits leave, with a deferral limit of {limit}, a \
+         catch-up of {catch_up} and pay of {compensation}; it was credited as asked and not taken off income.",
+        &[("credited", Money), ("limit", Money), ("catch_up", Money), ("compensation", Money)],
+    ),
+    WarningText::when(
+        "us.simple_deferral_limit",
+        &[("outcome", "credited"), ("has_catch_up", "false")],
+        "{credited} paid into this SIMPLE IRA is over what the year's limits leave, with a deferral limit of {limit} \
+         and pay of {compensation}; it was credited as asked and not taken off income.",
+        &[("credited", Money), ("limit", Money), ("compensation", Money)],
+    ),
+    WarningText::new(
+        "us.ira_limit",
+        "{refused} for this IRA was refused: it would take the year's traditional and Roth IRA contributions over \
+         their limit, {limit}, or over the pay they can come from.",
+        &[("refused", Money), ("limit", Money)],
+    ),
+    WarningText::new(
+        "us.roth_ira_income_limit",
+        "{refused} for this Roth IRA was refused: the Roth IRA limit phases out as income rises, and at this income it \
+         allows no more.",
+        &[("refused", Money)],
+    ),
+    WarningText::new(
+        "us.ira_not_deductible",
+        "{refused} for this traditional IRA was refused: the deduction phases out as income rises, so it would not be \
+         deductible, and non-deductible contributions are not modelled.",
+        &[("refused", Money)],
+    ),
+    WarningText::when(
+        "us.hsa_limit",
+        &[("outcome", "refused")],
+        "{refused} for this HSA was refused: it is over the {room} left under the year's HSA limit.",
+        &[("refused", Money), ("room", Money)],
+    ),
+    WarningText::when(
+        "us.hsa_limit",
+        &[("outcome", "credited")],
+        "{credited} paid into this HSA is over the {room} left under the year's HSA limit; it was credited as asked.",
+        &[("credited", Money), ("room", Money)],
+    ),
+    WarningText::new(
+        "us.sep_member_contribution_not_modelled",
+        "{credited} paid into this SEP IRA by its owner was credited as asked, and the run applies no limit and no \
+         deduction to it: only the employer's contributions to a SEP are modelled.",
+        &[("credited", Money)],
+    ),
+    WarningText::new(
+        "us.match_follows_member",
+        "{refused} of the employer's contribution was refused: the match is worked out on what was paid in for the \
+         member, not on what was asked.",
+        &[("refused", Money)],
+    ),
+    WarningText::new(
+        "us.compensation_limit",
+        "{refused} of the employer's contribution was refused: a plan counts no more than {limit} of pay.",
+        &[("refused", Money), ("limit", Money)],
+    ),
+    WarningText::new(
+        "us.employer_to_pre_tax",
+        "{refused} of employer money for this Roth 401(k) or 403(b) was refused: in this model employer contributions \
+         go to the pre-tax side, and the run does not move them to a pre-tax account.",
+        &[("refused", Money)],
+    ),
+    WarningText::new(
+        "us.annual_additions_limit",
+        "{refused} of the employer's contribution was refused: it is over the {room} left under the year's limit on \
+         annual additions, which this person's 401(k), 403(b) and SEP accounts share.",
+        &[("refused", Money), ("room", Money)],
+    ),
+    WarningText::new(
+        "us.sep_limit",
+        "{credited} of the employer's contribution to this SEP IRA is over the {limit} left under the limit of 25% of \
+         pay; it was credited as asked.",
+        &[("credited", Money), ("limit", Money)],
+    ),
+    WarningText::new(
+        "us.employer_contribution_not_limited",
+        "{credited} of employer money for this account was credited as asked: no limit on employer contributions to \
+         this kind of account is modelled.",
+        &[("credited", Money)],
     ),
     WarningText::new(
         "us.social_security_simplified",

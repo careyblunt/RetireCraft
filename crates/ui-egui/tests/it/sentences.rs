@@ -1,6 +1,6 @@
 //! Warnings in words (docs/07 §11.7 C8, gap 34, #165, #110): the sentences the interface writes from the texts it
-//! reads through `list_warning_texts`. That every UK code has a text, and that every argument a text uses is in its
-//! code's data, is checked where the texts are, in ops (`crates/ops/tests/it/warnings.rs`).
+//! reads through `list_warning_texts`. That every UK and US code has a text, and that every argument a text uses is in
+//! its code's data, is checked where the texts are, in ops (`crates/ops/tests/it/warnings.rs`).
 
 use crate::QUICK_PATHS;
 use retirecraft_money::Style;
