@@ -827,7 +827,7 @@ fn task_fields(
         }
         // Whatever pays a yearly amount is entered on Income (the lead's ruling, #570): said where a user looks for it.
         Text::new(tr(
-            "A pension that pays a yearly amount, such as from a government or a former employer, is added on Income.",
+            "A pension that pays a yearly amount, such as one from the government or a former employer, is added on Income.",
         ))
         .shade(Shade::Muted)
         .show(ui);
