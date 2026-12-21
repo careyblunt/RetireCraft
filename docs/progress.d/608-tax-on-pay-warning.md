@@ -1,0 +1,1 @@
+- **Tax on pay is said, not modelled (#608).** A run with pay in it raises one warning from its pack, `uk.pay_tax_not_modelled` or `us.pay_tax_not_modelled`, saying National Insurance, or Social Security and Medicare tax, on pay is not taken off; Results' assumptions and Cash and tax say it too. Modelling it is #609.

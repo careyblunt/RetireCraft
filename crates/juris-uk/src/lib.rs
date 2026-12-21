@@ -141,6 +141,43 @@ fn has_taxable_property(plan: &Plan) -> bool {
         )
 }
 
+/// Whether anyone in the plan has pay in the run: an earnings stream of income, or an event's earnings flow or lump sum
+/// of income, with something to pay that does not end before the plan starts (#608). Pay that ends at a retirement
+/// before the plan starts, or on a date before it, is not pay in the run. Only those two kinds of end are treated as
+/// past; any other end counts as still running, which errs towards warning. An expense is never pay, whatever
+/// character it is stored with.
+fn has_pay(plan: &Plan) -> bool {
+    use retirecraft_core::model::event::Effect;
+    use retirecraft_core::model::stream::{StreamBoundary, StreamDirection};
+    let streams = plan.streams.iter().any(|s| {
+        let ended = match &s.end {
+            StreamBoundary::Date(d) => *d <= plan.start,
+            StreamBoundary::AtRetirement(who) => {
+                plan.people.iter().any(|p| p.person.id == *who && p.policy.retirement <= plan.start)
+            }
+            _ => false,
+        };
+        s.direction == StreamDirection::Income
+            && s.character == retirecraft_core::Character::Earnings
+            && s.annual_amount > 0.0
+            && !ended
+    });
+    streams
+        || plan.events.iter().flat_map(|e| &e.effects).any(|effect| match effect {
+            Effect::Flow { direction, annual_amount, character, .. } => {
+                *direction == StreamDirection::Income
+                    && *character == retirecraft_core::Character::Earnings
+                    && *annual_amount > 0.0
+            }
+            Effect::LumpSum { direction, amount, character, .. } => {
+                *direction == StreamDirection::Income
+                    && *character == retirecraft_core::Character::Earnings
+                    && *amount > 0.0
+            }
+            _ => false,
+        })
+}
+
 /// Whether any income in the plan is rent: a stream, or an event's flow or lump sum (uk.md §2.4).
 fn has_rental(plan: &Plan) -> bool {
     plan.streams.iter().any(|s| s.character == Character::Rental)
@@ -472,6 +509,10 @@ impl UkPack {
         // one cost basis for the whole property, so a later sale's gain is overstated.
         if plan.people.len() > 1 && has_taxable_property(plan) {
             out.push(warning("uk.property_basis_at_death_not_split", None, json!({})));
+        }
+        // #608: National Insurance on pay is not modelled; modelling it is #609.
+        if has_pay(plan) {
+            out.push(warning("uk.pay_tax_not_modelled", None, json!({ "not_computed": ["national_insurance"] })));
         }
         // docs/07 §7.7: a first period shorter than a tax year gets the bands, allowances and
         // limits scaled by its share of the year; year-to-date facts are not read yet.

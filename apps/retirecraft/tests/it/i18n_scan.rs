@@ -330,6 +330,8 @@ const NOT_TEXT: &[&str] = &[
     "unknown_pack",
     "pack_refused",
     "depleted",
+    // The end of each pack's code for its tax-on-pay warning, which the Overview and Cash and tax pick out (#608).
+    ".pay_tax_not_modelled",
     "stopped",
     "internal",
     // The other codes of the operations' errors that the shell says in a sentence (#280).

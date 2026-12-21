@@ -161,6 +161,9 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         Text::new(tr("One path at the scenario's own assumptions: it shows no spread and no chance of any outcome."))
             .shade(Shade::Muted)
             .show(ui);
+        if let Some(line) = crate::overview::pay_tax_line(&output.warnings) {
+            Text::new(line).shade(Shade::Muted).show(ui);
+        }
     }
     if let Some((done, total)) = run.progress() {
         let text = if total == 0 {

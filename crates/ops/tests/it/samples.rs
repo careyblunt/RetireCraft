@@ -172,3 +172,29 @@ fn create_sample_writes_each_uk_and_us_sample_as_a_file_that_reads_back_the_same
         assert!(listed["samples"].as_array().unwrap().iter().any(|s| s["id"] == id), "{id} is offered");
     }
 }
+
+/// #608: both packs leave tax on pay out, so a sample whose people work says so, with its words, once in the run's
+/// warnings; the same sample with everyone retired before it starts has no pay and does not.
+#[test]
+fn a_sample_with_pay_says_tax_on_pay_is_not_taken_off_and_one_with_no_pay_does_not() {
+    for (id, code) in [
+        (sample::UK_ENGLAND_COUPLE, "uk.pay_tax_not_modelled"),
+        (sample::US_ILLINOIS_COUPLE, "us.pay_tax_not_modelled"),
+    ] {
+        let household = sample::household_of(id).unwrap();
+        let scenario = household.scenarios[0].id.clone();
+        let out = project(&held(id), id, &scenario);
+        let said: Vec<_> = out.warnings.iter().filter(|w| w.code == code).collect();
+        assert_eq!(said.len(), 1, "{id}: {:?}", out.warnings);
+        assert!(said[0].message.contains("not taken off"), "{id}: {}", said[0].message);
+
+        let mut retired = household.clone();
+        for policy in retired.scenarios[0].people.values_mut() {
+            policy.retirement = retirecraft_core::YearMonth { year: 2000, month: 1 };
+        }
+        let session = Session::without_store();
+        session.hold(retired).unwrap();
+        let out = project(&session, id, &scenario);
+        assert!(!out.warnings.iter().any(|w| w.code == code), "{id} has no pay: {:?}", out.warnings);
+    }
+}

@@ -85,6 +85,9 @@ pub const STATE_RATE_USER_ENTERED: &str = "us.state_rate_user_entered";
 /// Raised once a run when a state taxed at the user's rate is in the plan and no rate is entered:
 /// its state tax is nil (us.md §17.9, rule 15).
 pub const STATE_RATE_NOT_ENTERED: &str = "us.state_rate_not_entered";
+/// Raised once a run when anyone in the plan has pay: Social Security and Medicare tax on pay is not taken off
+/// (us.md §10, #608; modelling it is #609).
+pub const PAY_TAX_NOT_MODELLED: &str = "us.pay_tax_not_modelled";
 /// Raised once a run for each figure the pack derived because the source has published none for the
 /// year, when the plan is in the state it belongs to (us.md §17.4, §9 Q29): the figures show the
 /// published value and the run uses the derived one. Data: the figure, the published value and its
@@ -355,6 +358,8 @@ pub enum PlannedAmount {
 /// What a plan has that the run's warnings speak of.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunNotes {
+    /// Anyone has pay in the run, so the tax on pay that is not taken off is said (#608).
+    pub pays_wages: bool,
     /// The share of a year the first tax year covers, when it is a stub (us.md §3.8 "Stub period").
     pub stub_fraction: Option<f64>,
     /// The regions in the plan, at the start or after a move, whose tax is not computed
@@ -697,6 +702,9 @@ impl UsRules {
             if notes.user_rate_states.len() > 1 {
                 run_warnings.push(warning(STATE_RATE_SHARED, None, json!({ "states": notes.user_rate_states })));
             }
+        }
+        if notes.pays_wages {
+            run_warnings.push(warning(PAY_TAX_NOT_MODELLED, None, json!({ "not_computed": ["payroll_tax"] })));
         }
         for account in &notes.no_dividend_yield {
             run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
