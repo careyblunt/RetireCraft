@@ -29,10 +29,8 @@ mod net_worth;
 mod outline;
 mod override_task;
 mod overview;
-mod pension_incomes;
-// The tester build's limit: a build with `all-packs` offers every pack.
-#[cfg(not(feature = "all-packs"))]
 mod packs;
+mod pension_incomes;
 mod projection;
 mod property_task;
 mod recorded;

@@ -662,8 +662,8 @@ fn the_published_share_typed_over_an_equal_share_of_ones_own_is_cited() -> Got<(
 #[test]
 fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and_then_that_it_is_their_own() -> Got<()>
 {
-    // The flat pack, like the US pack, publishes no survivor share; the tester build's window opens only UK and flat
-    // households, so the flat sample with a second person stands in for a US couple.
+    // The flat pack, like the US pack before #593, publishes no survivor share, so the flat sample with a second person
+    // stands in for a couple under such a pack.
     retirecraft_ui::i18n::set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
     let id = retirecraft_ops::sample::ID;

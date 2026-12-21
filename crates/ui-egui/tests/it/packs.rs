@@ -1,5 +1,6 @@
-//! The tester build's packs (#164): without the `all-packs` feature the window offers the UK pack and not the US pack,
-//! on Start and when a household is opened. The CLI and the MCP server are not limited.
+//! The window's packs (#164, #553): it offers the UK and US packs on Start and when a household is opened. A pack it
+//! does not offer is left off Start and refused, which these tests check by narrowing the list. The CLI and the MCP
+//! server are not limited.
 
 use crate::QUICK_PATHS;
 use craft::egui::vec2;
@@ -7,7 +8,7 @@ use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, call, households, sample, scenarios};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
-use retirecraft_ui::packs::offered;
+use retirecraft_ui::packs::{offered, offering};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, key_overrides};
 use serde_json::json;
@@ -15,13 +16,21 @@ use serde_json::json;
 type Got<T> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-fn the_tester_build_offers_the_uk_pack_and_not_the_us_pack() {
-    assert!(offered("uk"), "the UK pack is offered");
-    assert!(!offered("us"), "the US pack is not");
+fn the_window_offers_the_uk_and_us_packs_and_not_one_ops_lacks() {
+    assert!(offered("uk") && offered("us"), "both packs are offered");
+    assert!(!offered("ux"), "a pack no build has is not");
+    offering(&["uk"], || assert!(offered("uk") && !offered("us"), "a narrowed list offers only its packs"));
+    assert!(offered("us"), "the list is put back");
 }
 
 #[test]
 fn start_offers_each_sample_of_an_offered_pack_and_none_for_another() -> Got<()> {
+    // Every pack offered: every sample is on Start. Then only the UK pack: the US samples are left off.
+    start_lists_the_samples_of_the_offered_packs()?;
+    offering(&["uk"], start_lists_the_samples_of_the_offered_packs)
+}
+
+fn start_lists_the_samples_of_the_offered_packs() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
     let mut window = Fixture::new({
         let mut shell = Shell::new(ShellModel::new(Session::without_store));
@@ -44,12 +53,16 @@ fn start_offers_each_sample_of_an_offered_pack_and_none_for_another() -> Got<()>
         );
         shown += usize::from(button);
     }
-    assert!(shown > 0, "Start offers the UK samples");
+    assert!(shown > 0, "Start offers the samples of an offered pack");
     Ok(())
 }
 
 #[test]
 fn a_us_household_file_is_refused_with_an_error_before_any_question_and_the_open_household_stays() -> Got<()> {
+    offering(&["uk", "flat"], refusal_of_a_pack_not_offered)
+}
+
+fn refusal_of_a_pack_not_offered() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
     let session = Session::new(Store::new(dir.path()));
@@ -133,6 +146,10 @@ fn a_household_of_a_pack_the_app_does_not_know_is_the_unknown_pack_error_not_a_r
 
 #[test]
 fn start_lists_a_household_of_a_pack_the_build_hides_and_says_it_cant_open_it() -> Got<()> {
+    offering(&["uk", "flat"], hidden_household_is_listed)
+}
+
+fn hidden_household_is_listed() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
     let session = Session::new(Store::new(dir.path()));
