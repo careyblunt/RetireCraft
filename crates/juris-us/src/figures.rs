@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::price_level::{PriceCurve, index_to};
 use retirecraft_core::{
-    Citation, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
-    FiguresTimeline, Issue, LaterYears, PackData, ScheduledChange, Warning,
+    Citation, DefaultAssumptions, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures,
+    FiguresSource, FiguresTimeline, Issue, LaterYears, LifeExpectancyDefault, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -942,5 +942,15 @@ impl FiguresSource for UsFigures {
     /// (#117, #224).
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
         spec(id).map(FigureSpec::info)
+    }
+
+    /// us.md §20's cited defaults ([`crate::defaults`]).
+    fn default_assumptions(&self, figures_year: i32) -> DefaultAssumptions {
+        crate::defaults::default_assumptions(figures_year)
+    }
+
+    /// us.md §21's life expectancy default ([`crate::defaults`]).
+    fn life_expectancy(&self, figures_year: i32, birth_year: i32) -> Option<LifeExpectancyDefault> {
+        crate::defaults::life_expectancy(figures_year, birth_year)
     }
 }

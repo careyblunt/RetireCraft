@@ -5,6 +5,8 @@ mod accounts;
 #[cfg(test)]
 mod character;
 #[cfg(test)]
+mod defaults;
+#[cfg(test)]
 mod figures;
 #[cfg(test)]
 mod filing;

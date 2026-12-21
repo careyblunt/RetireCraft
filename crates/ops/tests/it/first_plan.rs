@@ -184,32 +184,92 @@ fn a_couple_s_own_survivor_factor_is_kept_as_their_own() {
     assert_eq!(a.sources.survivor_expense_factor, AssumptionSource::Entered);
 }
 
-/// A US couple and a first plan with nothing entered: the US pack has no cited survivor share.
+/// The US pack's figures year for its cited defaults (us.md §20).
+const US_YEAR: i32 = 2026;
+
+/// A US couple and a first plan as the form sends it: the pack's cited inflation and most cautious tier's return (us.md
+/// §20.5), no survivor share, and nothing else entered.
 fn us_couple() -> Value {
     let person =
         |id: &str, year: i32| json!({"id": id, "name": id, "birth": {"year": year, "month": 5, "day": 20}, "pack": {}});
     let policy = json!({"retirement": {"year": 2030, "month": 1}, "life_expectancy_age": 90});
+    let cite = |source: &str| json!({"Cited": {"pack": "us", "source": source, "figures_year": US_YEAR}});
     json!({
         "name": "The Lees", "pack": "us", "region": "oh", "currency": "USD", "as_of": {"year": 2026, "month": 1},
         "people": [person("ann", 1964), person("bo", 1966)],
         "scenario": {
             "name": "My plan", "people": {"ann": policy, "bo": policy}, "pack": {"filing_status": "married_filing_jointly"},
-            "assumptions": {"inflation": 0.025},
+            "assumptions": {
+                "inflation": 0.024, "returns": {"very_conservative": 0.047},
+                "sources": {
+                    "inflation": cite("S145"),
+                    "returns": {"very_aggressive": "NotEntered", "aggressive": "NotEntered", "moderate": "NotEntered", "conservative": "NotEntered", "very_conservative": cite("S145")},
+                    "volatility": {"very_aggressive": "NotEntered", "aggressive": "NotEntered", "moderate": "NotEntered", "conservative": "NotEntered", "very_conservative": "NotEntered"},
+                    "correlation": "NotEntered"
+                },
+            },
         }
     })
 }
 
+/// One of the Illinois sample's accounts, in `tier` ("VeryConservative", "Moderate", ...).
+fn us_account(tier: &str) -> Value {
+    let sample = sample::household_of(sample::US_ILLINOIS_COUPLE).unwrap();
+    let mut account = serde_json::to_value(&sample.accounts[0]).unwrap();
+    account["allocation"] = json!(tier);
+    account["owner"] = json!("ann");
+    account
+}
+
 #[test]
-fn a_us_couple_s_plan_is_created_with_the_survivor_factor_not_entered_and_the_run_says_so() {
+fn a_us_couple_s_plan_starts_at_the_cited_survivor_share_and_projects_with_what_the_pack_cites() {
     let (dir, session) = folder();
     let id = call(&session, "create_household", us_couple()).unwrap()["id"].as_str().unwrap().to_owned();
     let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
-    assert_eq!(plan.assumptions.survivor_expense_factor, None, "no figure is invented");
-    assert_eq!(plan.assumptions.sources.survivor_expense_factor, AssumptionSource::NotEntered);
-    let refused = call(&session, "project", json!({"household": id, "scenario": plan.id, "method": "deterministic"}))
-        .unwrap_err();
-    assert_eq!(refused.code(), "assumption_not_entered");
-    assert_eq!(refused.data().unwrap()["assumption"], json!("survivor_expense_factor"));
+    let a = &plan.assumptions;
+    assert_eq!(a.survivor_expense_factor, Some(0.71), "us.md §20.4");
+    assert!(
+        matches!(&a.sources.survivor_expense_factor, AssumptionSource::Cited { pack, source, .. } if pack == "us" && source == "S149")
+    );
+    assert_eq!(a.deterministic_rate, DeterministicRate::Arithmetic, "a cited return grows as entered");
+    // An account on the most cautious tier, whose return the pack cites, projects.
+    call(&session, "add_account", json!({"household": id, "account": us_account("VeryConservative")})).unwrap();
+    let run = |method: &str| call(&session, "project", json!({"household": id, "scenario": plan.id, "method": method}));
+    assert!(run("deterministic").unwrap()["periods"].as_array().is_some_and(|p| !p.is_empty()));
+}
+
+#[test]
+fn a_tier_the_pack_gives_no_return_for_is_refused_by_name_and_so_is_every_monte_carlo_run() {
+    let (_dir, session) = folder();
+    let id = call(&session, "create_household", us_couple()).unwrap()["id"].as_str().unwrap().to_owned();
+    let scenario =
+        call(&session, "get_household", json!({"household": id})).unwrap()["household"]["scenarios"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    // A US tier with no cited return is not entered (us.md §20.3): the run says which, and what needs it (rule 15).
+    for (tier, named) in [
+        ("VeryAggressive", "very_aggressive"),
+        ("Aggressive", "aggressive"),
+        ("Moderate", "moderate"),
+        ("Conservative", "conservative"),
+    ] {
+        let mut account = us_account(tier);
+        account["id"] = json!(format!("{tier}-account"));
+        call(&session, "add_account", json!({"household": id, "account": account})).unwrap();
+        let refused =
+            call(&session, "project", json!({"household": id, "scenario": scenario, "method": "deterministic"}))
+                .unwrap_err();
+        assert_eq!(refused.code(), "assumption_not_entered", "{tier}");
+        let data = refused.data().unwrap();
+        assert_eq!(data["assumption"], json!(format!("returns.{named}")), "{tier}");
+        call(&session, "remove_account", json!({"household": id, "id": format!("{tier}-account"), "confirm": true}))
+            .unwrap();
+    }
+    // Volatility and the correlation have no default either, so a Monte Carlo run on the cautious tier waits for them.
+    call(&session, "add_account", json!({"household": id, "account": us_account("VeryConservative")})).unwrap();
+    let mc = call(&session, "project", json!({"household": id, "scenario": scenario, "method": "monte_carlo"}));
+    assert_eq!(mc.unwrap_err().code(), "assumption_not_entered");
 }
 
 #[test]
