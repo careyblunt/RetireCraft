@@ -469,3 +469,73 @@ fn the_gauge_and_the_fan_draw_in_the_accent_and_hold_3_to_1_on_the_surface_behin
     }
     Ok(())
 }
+
+// The pack's choices for a US household (#594).
+
+type Got<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// The Overview of the Illinois sample, its first run landed, drawn in a window.
+fn us_window() -> Result<(Fixture, Rc<RefCell<ProjectionScreen>>), Box<dyn std::error::Error>> {
+    set_lang(craft::i18n::Lang::EN);
+    let session = Session::without_store();
+    session.hold(sample::household_of(sample::US_ILLINOIS_COUPLE)?)?;
+    let mut screen = ProjectionScreen::new(session, sample::US_ILLINOIS_COUPLE, "retire-at-65");
+    screen.set_paths(QUICK_PATHS);
+    screen.wait();
+    let screen = Rc::new(RefCell::new(screen));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    fixture.window(vec2(1280.0, 2400.0)).idle(4);
+    Ok((fixture, screen))
+}
+
+fn texts(fixture: &Fixture) -> Vec<String> {
+    fixture.texts().iter().map(|t| t.text.clone()).collect()
+}
+
+#[test]
+fn a_us_household_can_choose_its_filing_status_here_and_the_choices_are_headed_in_the_user_s_words() -> Got<()> {
+    let _region = crate::RegionGuard::set("en-US");
+    let (fixture, _screen) = us_window()?;
+    let said = texts(&fixture);
+    assert!(fixture.by_label("Filing status").is_some(), "the choice is drawn: {said:?}");
+    assert!(!said.iter().any(|t| t.contains("can't be changed on this screen yet")), "{said:?}");
+    assert!(said.iter().any(|t| t == "Choices for this plan"), "{said:?}");
+    assert!(!said.iter().any(|t| t.contains("scenario's choices") || t.contains("pack")), "{said:?}");
+    assert!(
+        said.iter().any(|t| t.contains("are not modelled yet")),
+        "the other statuses are said not to exist: {said:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_state_rate_s_help_is_drawn_for_the_states_it_is_for() -> Got<()> {
+    let _region = crate::RegionGuard::set("en-US");
+    let (mut fixture, _screen) = us_window()?;
+    let advanced = fixture.by_label("Advanced").ok_or("the Advanced fold is drawn")?;
+    fixture.click(&advanced);
+    fixture.idle(4);
+    let said = texts(&fixture);
+    assert!(said.iter().any(|t| t.starts_with("For a state the plan does not work out")), "the rate's help: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn key_dates_leave_out_what_is_before_the_plan_starts() -> Got<()> {
+    let _region = crate::RegionGuard::set("en-US");
+    let (_fixture, screen) = us_window()?;
+    let screen = screen.borrow();
+    let model = screen.overview().ok_or("the Overview has its model")?;
+    let output = screen.output().ok_or("the run landed")?;
+    let first = output.periods.first().ok_or("a period")?.start.clone();
+    let (year, month) = first.split_once('-').ok_or("a month")?;
+    let start = (year.parse::<i32>()?, month.get(..2).unwrap_or(month).parse::<u32>()?);
+    assert!(!model.key_dates.is_empty());
+    assert!(
+        model.key_dates.iter().all(|d| (d.month.year, d.month.month) >= start),
+        "{:?} from {start:?}",
+        model.key_dates
+    );
+    Ok(())
+}
