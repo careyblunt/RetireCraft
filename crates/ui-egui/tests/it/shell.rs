@@ -2323,7 +2323,7 @@ fn closing_and_opening_say_what_they_drop_that_save_does_not_write() {
     model.set_typed(true);
     assert!(!model.unsaved());
     assert!(!model.ask_close(), "the window asks");
-    assert_eq!(model.dropped(), vec![tr("What was typed in the open task is not saved.").to_owned()]);
+    assert_eq!(model.dropped(), vec![tr("What was typed and not yet confirmed is not saved.").to_owned()]);
     model.apply(Intent::AnswerClose(OpenAnswer::Save));
     assert!(model.take_close_cleared(), "Save writes the real changes, of which there are none, and lets it close");
     model.apply(Intent::Open(Source::Stored("second".to_owned())));
@@ -2332,4 +2332,124 @@ fn closing_and_opening_say_what_they_drop_that_save_does_not_write() {
 
     model.set_typed(false);
     assert!(model.ask_close(), "with nothing typed or held it closes at once");
+}
+
+/// Whether a node of the window's tree is named `name`.
+fn named(window: &Fixture, name: &str) -> bool {
+    window.tree().update().nodes.iter().any(|(_, node)| node.label() == Some(name))
+}
+
+/// Whether a node of the window's tree has `text` in its name: a question's message, whose lines may share a node.
+fn mentions(window: &Fixture, text: &str) -> bool {
+    window.tree().update().nodes.iter().any(|(_, node)| node.label().is_some_and(|label| label.contains(text)))
+}
+
+/// Whether the question offers to save: its Save and Don't Save, which Windows words as Yes and No.
+fn offers_save(window: &Fixture) -> bool {
+    (named(window, "Save") && named(window, "Don't Save")) || (named(window, "Yes") && named(window, "No"))
+}
+
+type Held = (tempfile::TempDir, Fixture, Rc<RefCell<Shell>>);
+
+/// A household of a data folder with a what-if edit held, in a window, and a real change unsaved when `unsaved`.
+fn held(unsaved: bool) -> Result<Held, Box<dyn std::error::Error>> {
+    let (dir, mut model) = two_households()?;
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    if !unsaved {
+        model.apply(Intent::Save);
+    }
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.5)?;
+    let (window, shell) = window_of(model);
+    Ok((dir, window, shell))
+}
+
+#[test]
+fn the_close_question_offers_save_only_when_something_is_unsaved() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    // A real unsaved change as well: Save, Don't Save and Cancel, and the line.
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(!mentions(&window, "Closing the window drops work that is not saved:"));
+    assert!(offers_save(&window) && named(&window, "Cancel"));
+    assert!(mentions(&window, "What-if edits are not saved."), "the line is there as well");
+    shell.borrow_mut().model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+
+    // Only the what-if edit is held: nothing to save.
+    let (_dir, mut window, shell) = held(false)?;
+    assert!(!shell.borrow().model.unsaved());
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(mentions(&window, "Closing the window drops work that is not saved:"), "it says what is dropped");
+    assert!(mentions(&window, "What-if edits are not saved."));
+    assert!(named(&window, "Close") && named(&window, "Cancel"), "Close and Cancel");
+    assert!(!offers_save(&window), "there is nothing to save");
+    shell.borrow_mut().model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(shell.borrow_mut().model.take_close_cleared(), "Close goes on");
+    Ok(())
+}
+
+#[test]
+fn the_open_question_offers_open_only_when_nothing_is_unsaved() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    window.idle(4);
+    assert!(offers_save(&window), "unsaved as well: the three answers");
+    assert!(mentions(&window, "What-if edits are not saved."));
+    shell.borrow_mut().model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+
+    let (_dir, mut window, shell) = held(false)?;
+    shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    window.idle(4);
+    assert!(mentions(&window, "Opening another household drops work that is not saved:"));
+    assert!(mentions(&window, "What-if edits are not saved."));
+    assert!(named(&window, "Open") && named(&window, "Cancel") && !offers_save(&window));
+    shell.borrow_mut().model.apply(Intent::AnswerOpen(OpenAnswer::DontSave));
+    assert_eq!(shell.borrow().model.household(), Some("second"), "Open goes on");
+    Ok(())
+}
+
+#[test]
+fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typed_in() {
+    use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
+    use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
+    use retirecraft_ui::shell::model::create::{CreateForm, CreateIntent};
+    let mut model = with_sample();
+
+    let mut plans = ScenariosModel::default();
+    plans.refresh(&model);
+    plans.apply(&mut model, ScenariosIntent::OpenClone(sample::SCENARIO.to_owned()));
+    assert!(!plans.typed_at(&model), "a form opened with nothing typed counts for nothing");
+    plans.apply(&mut model, ScenariosIntent::EditClone("A copy".to_owned()));
+    assert!(plans.typed_at(&model), "the copy's name typed");
+
+    let mut withdrawals = WithdrawalsModel::default();
+    withdrawals.refresh(&model);
+    withdrawals.apply(&mut model, WithdrawalsIntent::OpenConversion);
+    assert!(!withdrawals.typed_at(&model));
+    withdrawals.apply(&mut model, WithdrawalsIntent::OpenPhase);
+    assert!(!withdrawals.typed_at(&model), "a phase opened with no name");
+    withdrawals.apply(
+        &mut model,
+        WithdrawalsIntent::EditPhase(retirecraft_ui::screens::withdrawals::PhaseDraft {
+            name: "Early".to_owned(),
+            start: None,
+        }),
+    );
+    assert!(withdrawals.typed_at(&model), "a phase named");
+
+    let mut form = CreateForm::open(model.session());
+    assert!(!form.typed());
+    form.apply(model.session(), CreateIntent::SetName("New household".to_owned()));
+    assert!(form.typed(), "the new household's name typed");
+
+    // Another household is open now: the forms of the one before count for nothing.
+    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
+    assert!(!plans.typed_at(&model) && !withdrawals.typed_at(&model));
+
+    // The model says each in a line of its own, the new household's apart.
+    model.set_creating(true);
+    assert!(!model.ask_close());
+    assert_eq!(model.dropped(), vec![tr("The new household being filled in is not created.").to_owned()]);
 }

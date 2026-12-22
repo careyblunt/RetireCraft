@@ -266,6 +266,17 @@ pub struct ScenariosModel {
 }
 
 impl ScenariosModel {
+    /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        // The copy's name starts as a default, so only a change of it counts.
+        let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
+        here && (self
+            .clone
+            .as_ref()
+            .is_some_and(|draft| draft.name != trf("{scenario} (copy)", &[("scenario", &self.name_of(&draft.from))]))
+            || self.new_move.as_ref().is_some_and(|draft| draft.from.is_some()))
+    }
+
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.what_if_base = shell.what_if_base().map(str::to_owned);

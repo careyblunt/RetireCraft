@@ -375,6 +375,8 @@ pub struct ShellModel {
     close_cleared: bool,
     /// Whether a task open holds something typed that is not confirmed: the view says so each frame (#417).
     typed: bool,
+    /// Whether Start's form for a new household has something typed in it that is not created.
+    creating: bool,
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
@@ -507,6 +509,7 @@ impl ShellModel {
             closing: None,
             close_cleared: false,
             typed: false,
+            creating: false,
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -889,6 +892,11 @@ impl ShellModel {
         self.typed = typed;
     }
 
+    /// Says whether Start's form for a new household has something typed in it.
+    pub fn set_creating(&mut self, creating: bool) {
+        self.creating = creating;
+    }
+
     /// Whether leaving the household, or closing the window, asks first: something is unsaved, or work that Save does
     /// not write would be dropped (#417).
     fn asks(&self) -> bool {
@@ -903,7 +911,10 @@ impl ShellModel {
             lines.push(tr("What-if edits are not saved.").to_owned());
         }
         if self.typed {
-            lines.push(tr("What was typed in the open task is not saved.").to_owned());
+            lines.push(tr("What was typed and not yet confirmed is not saved.").to_owned());
+        }
+        if self.creating {
+            lines.push(tr("The new household being filled in is not created.").to_owned());
         }
         lines
     }
@@ -2000,6 +2011,8 @@ impl ShellModel {
         }
         self.landing = Some(View::Income);
         self.created = Some(name);
+        // The form it was filled in on is spent: opening what it made drops nothing of it.
+        self.creating = false;
         self.ask_open(Source::Stored(id.clone()));
         // Opened, or not opened and said why: only a question still open keeps where it is to land.
         if self.pending.is_none() {

@@ -181,11 +181,13 @@ pub struct HomeDebtsModel {
 }
 
 impl HomeDebtsModel {
-    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
-    pub fn typed(&self) -> bool {
-        self.property_task.as_ref().is_some_and(PropertyTask::changed)
-            || self.debt_task.as_ref().is_some_and(DebtTask::changed)
-            || self.value_task.as_ref().is_some_and(ValueTask::changed)
+    /// Whether a task open here holds something typed that is not confirmed, and still belongs where the shell is
+    /// now: a task left on a screen not shown since the household or the mode changed counts for nothing (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        self.shell_at == TaskPlace::of(shell)
+            && (self.property_task.as_ref().is_some_and(PropertyTask::changed)
+                || self.debt_task.as_ref().is_some_and(DebtTask::changed)
+                || self.value_task.as_ref().is_some_and(ValueTask::changed))
     }
     /// Reads the household, and each debt's schedule in the current scenario, again when the shell has changed since
     /// they were last read.

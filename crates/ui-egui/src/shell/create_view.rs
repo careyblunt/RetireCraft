@@ -105,6 +105,11 @@ impl CreateScreen {
         self.form.is_some()
     }
 
+    /// Whether the form is open with something typed in it that is not created yet (#417).
+    pub fn typed(&self) -> bool {
+        self.form.as_ref().is_some_and(CreateForm::typed)
+    }
+
     /// The form, while it is open.
     pub fn form(&self) -> Option<&CreateForm> {
         self.form.as_ref()

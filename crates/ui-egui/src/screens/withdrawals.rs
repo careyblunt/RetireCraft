@@ -188,6 +188,13 @@ pub struct WithdrawalsModel {
 }
 
 impl WithdrawalsModel {
+    /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
+        here && (self.new_phase.as_ref().is_some_and(|draft| !draft.name.trim().is_empty())
+            || self.new_conversion.as_ref().is_some_and(|draft| *draft != ConversionDraft::default()))
+    }
+
     /// Reads the household and what the pack offers again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);

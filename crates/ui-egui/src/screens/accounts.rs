@@ -265,11 +265,13 @@ pub struct AccountsModel {
 }
 
 impl AccountsModel {
-    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
-    pub fn typed(&self) -> bool {
-        self.task.as_ref().is_some_and(AccountTask::changed)
-            || self.contributions.as_ref().is_some_and(ContributionsTask::changed)
-            || self.balance_task.as_ref().is_some_and(BalanceTask::changed)
+    /// Whether a task open here holds something typed that is not confirmed, and still belongs where the shell is
+    /// now: a task left on a screen not shown since the household or the mode changed counts for nothing (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        self.shell_at == TaskPlace::of(shell)
+            && (self.task.as_ref().is_some_and(AccountTask::changed)
+                || self.contributions.as_ref().is_some_and(ContributionsTask::changed)
+                || self.balance_task.as_ref().is_some_and(BalanceTask::changed))
     }
     /// Reads the household again when the shell has changed since it was last read: another household or scenario, an
     /// edit, an undo or a redo, or a what-if edit.

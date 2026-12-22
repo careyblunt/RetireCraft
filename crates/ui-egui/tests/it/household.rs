@@ -18,6 +18,7 @@ use retirecraft_ui::screens::data::{Birth, FieldType, Kinds};
 use retirecraft_ui::screens::household::{HouseholdIntent, HouseholdModel, PersonField};
 use retirecraft_ui::screens::household_view::HouseholdScreen;
 use retirecraft_ui::screens::income::IncomeModel;
+use retirecraft_ui::shell::model::OpenAnswer;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, change_label, key_overrides};
 use serde_json::json;
@@ -618,4 +619,35 @@ fn a_date_is_written_with_its_whole_year_in_each_region_and_day_and_month_keep_t
     let _gb = crate::RegionGuard::set("en-GB");
     let gb = retirecraft_ui::format::date_text(1966, 4, 14);
     assert!(gb.contains("1966") && gb.starts_with("14"), "day first, whole year: {gb}");
+}
+
+#[test]
+fn typing_in_the_open_task_makes_closing_ask_and_say_so() -> Got<()> {
+    let (_dir, mut window, shell) = start()?;
+    open_task(&mut window, &shell);
+    assert!(shell.borrow_mut().model.ask_close(), "nothing typed yet: closes at once");
+    type_into(&mut window, "Name", "Renamed");
+    window.idle(2);
+    let mut shell = shell.borrow_mut();
+    assert!(!shell.model.ask_close(), "typing not confirmed makes the window ask");
+    assert!(shell.model.dropped().iter().any(|l| l == "What was typed and not yet confirmed is not saved."));
+    Ok(())
+}
+
+#[test]
+fn a_task_left_on_another_screen_of_a_household_no_longer_open_is_not_counted() -> Got<()> {
+    let (_dir, mut window, shell) = start()?;
+    open_task(&mut window, &shell);
+    type_into(&mut window, "Name", "Renamed");
+    shell.borrow_mut().model.apply(Intent::Show(View::Accounts));
+    window.idle(4);
+    shell.borrow_mut().model.apply(Intent::Open(Source::Sample));
+    shell.borrow_mut().model.apply(Intent::AnswerOpen(OpenAnswer::DontSave));
+    window.idle(4);
+    assert!(
+        shell.borrow_mut().model.ask_close(),
+        "nothing is typed for the household open: {:?}",
+        shell.borrow().model.dropped()
+    );
+    Ok(())
 }
