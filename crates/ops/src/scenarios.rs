@@ -178,7 +178,9 @@ pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
         if !found.is_empty() {
             return Err(OpError::Invalid(found));
         }
-        check_annuities(&h.jurisdiction.pack, &scenario.annuities)?;
+        // A purchase a scenario of the household already holds, as a copy of one does, is not new.
+        let held: Vec<AnnuityEvent> = h.scenarios.iter().flat_map(|s| s.annuities.iter().cloned()).collect();
+        check_annuities(&h.jurisdiction.pack, &held, &scenario.annuities)?;
         add(&mut h.scenarios, scenario, |s| &s.id, "scenario")
     })?;
     Ok(added(&id, edited.warnings))
@@ -348,7 +350,7 @@ pub fn set_stress(session: &Session, args: Value, _: Option<&RunControl>) -> Res
 /// `set_annuity_purchases`.
 pub fn set_annuity_purchases(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     set_in(session, SET_ANNUITY_PURCHASES, args, "annuities", |pack, s, v: Vec<AnnuityEvent>| {
-        check_annuities(pack, &v)?;
+        check_annuities(pack, &s.annuities, &v)?;
         s.annuities = v;
         Ok(())
     })
@@ -356,12 +358,16 @@ pub fn set_annuity_purchases(session: &Session, args: Value, _: Option<&RunContr
 
 /// Refuses a purchase that asks for the tax-free share first in a pack that has none ([`Jurisdiction::annuity_tax_free_share`],
 /// #626), rather than leaving the flag to be ignored in silence (rule 15). A pack this build doesn't have is not checked.
-fn check_annuities(pack: &str, purchases: &[AnnuityEvent]) -> Result<(), OpError> {
+///
+/// Only a purchase that is new or changed is refused: one equal to a purchase in `stored` passes, so a household whose
+/// scenario kept the flag from before the pack said so can still add, change or remove its other purchases.
+/// `clone_scenario` copies stored purchases and so needs no check.
+fn check_annuities(pack: &str, stored: &[AnnuityEvent], purchases: &[AnnuityEvent]) -> Result<(), OpError> {
     let Some(found) = crate::packs::pack(pack) else { return Ok(()) };
     if found.annuity_tax_free_share() {
         return Ok(());
     }
-    match purchases.iter().enumerate().find(|(_, a)| a.tax_free_first) {
+    match purchases.iter().enumerate().find(|(_, a)| a.tax_free_first && !stored.contains(a)) {
         Some((n, purchase)) => Err(OpError::BadArgs(format!(
             "the pack {pack:?} has no tax-free share to take first on an annuity purchase, so `tax_free_first` \
              must be false (annuity purchase #{} from {:?}); `describe_pack` gives `annuity_tax_free_share`",
@@ -402,7 +408,7 @@ pub fn list_scenarios_schema() -> Value {
 /// The schema of `create_scenario`.
 pub fn create_scenario_schema() -> Value {
     base(
-        json!({"scenario": {"type": "object", "description": "The scenario as stored: id, name, a policy for every person, account and entitlement, streams, assumptions and the other decisions."}}),
+        json!({"scenario": {"type": "object", "description": "The scenario as stored: id, name, a policy for every person, account and entitlement, streams, assumptions and the other decisions. Its annuity purchases may set `tax_free_first` only where the pack's `annuity_tax_free_share` (`describe_pack`) is true, unless the household's scenarios already hold the same purchase; otherwise the call is refused."}}),
         &["household", "scenario"],
     )
 }

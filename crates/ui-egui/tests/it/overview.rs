@@ -477,9 +477,16 @@ type Shown = Rc<RefCell<ProjectionScreen>>;
 
 /// The Overview of the Illinois sample, its first run landed, drawn in a window.
 fn us_window() -> Got<(Fixture, Shown)> {
+    us_window_in("il")
+}
+
+/// [`us_window`] for the sample living in `region`: a pack field is asked only in its regions (#626).
+fn us_window_in(region: &str) -> Got<(Fixture, Shown)> {
     set_lang(craft::i18n::Lang::EN);
     let session = Session::without_store();
-    session.hold(sample::household_of(sample::US_ILLINOIS_COUPLE)?)?;
+    let mut household = sample::household_of(sample::US_ILLINOIS_COUPLE)?;
+    household.jurisdiction.region = Some(region.to_owned());
+    session.hold(household)?;
     let mut screen = ProjectionScreen::new(session, sample::US_ILLINOIS_COUPLE, "retire-at-65");
     screen.set_paths(QUICK_PATHS);
     screen.wait();
@@ -513,7 +520,8 @@ fn a_us_household_can_choose_its_filing_status_here_and_the_choices_are_headed_i
 #[test]
 fn the_state_rate_s_help_line_is_drawn() -> Got<()> {
     let _region = crate::RegionGuard::set("en-US");
-    let (mut fixture, _screen) = us_window()?;
+    // The rate is asked only of a state the plan does not work out, so the household lives in Ohio.
+    let (mut fixture, _screen) = us_window_in("oh")?;
     let advanced = fixture.by_label("Advanced").ok_or("the Advanced fold is drawn")?;
     fixture.click(&advanced);
     fixture.idle(4);

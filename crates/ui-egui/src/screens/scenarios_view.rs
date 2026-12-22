@@ -342,7 +342,7 @@ impl ScenariosScreen {
             let currency = self.model.currency();
             // A decision that names a person, such as Marriage Allowance, offers the household's people (#434).
             self.buffers.offer_people(self.model.people());
-            let edits = pack_form_with(ui, DECISIONS, fields, values, &mut self.buffers, currency, folded);
+            let edits = pack_form_with(ui, DECISIONS, &fields, values, &mut self.buffers, currency, folded);
             if !edits.is_empty() {
                 out.intents.push(ScenariosIntent::Decisions(edits));
             }

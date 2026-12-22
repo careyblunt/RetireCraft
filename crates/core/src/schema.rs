@@ -130,7 +130,9 @@ pub struct FieldSpec {
     pub advanced: bool,
     /// The regions the field applies to, by region code (§5.6, #626). Empty means every region.
     /// A household whose region is not listed is not asked the field, and a value already stored
-    /// for it is kept, not deleted. A household with no region is asked every field.
+    /// for it is kept, not deleted. A household with no region is asked every field. Not both
+    /// `required` and limited to regions, which [`crate::validation::validate_field_set`] checks;
+    /// only a set's own fields are filtered by region, not a group's inner fields.
     pub regions: &'static [&'static str],
 }
 

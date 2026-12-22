@@ -1086,3 +1086,23 @@ fn a_field_out_of_region_is_left_out_and_its_stored_value_is_ignored_not_deleted
     assert_eq!(stored.0["north"], true);
     assert_eq!(set.data_in_regions(&stored, &["n"]), stored);
 }
+
+#[test]
+fn a_required_field_limited_to_regions_is_refused() {
+    let field = |required, regions| FieldSpec {
+        name: "f",
+        label_key: "f",
+        ty: FieldType::Bool,
+        required,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions,
+    };
+    let codes = |f| -> Vec<String> {
+        validate_field_set("person_fields", &FieldSet { fields: vec![f] }).into_iter().map(|i| i.code).collect()
+    };
+    assert_eq!(codes(field(true, &["n"])), ["required_in_regions"]);
+    assert!(codes(field(true, &[])).is_empty() && codes(field(false, &["n"])).is_empty());
+}

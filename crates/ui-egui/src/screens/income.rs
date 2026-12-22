@@ -693,6 +693,11 @@ impl IncomeModel {
         self.reading.as_ref().map_or(&[], |r| r.household.accounts.as_slice())
     }
 
+    /// Whether the household's pack lets an annuity purchase take its tax-free share first (#626).
+    pub fn annuity_tax_free_share(&self) -> bool {
+        self.reading.as_ref().is_some_and(|r| r.household.annuity_tax_free_share)
+    }
+
     /// The accounts an annuity can be offered from: the pensions funded before tax. The pack decides which of them it
     /// takes, and a projection warns of one it doesn't.
     pub fn pension_accounts(&self) -> Vec<&AccountItem> {
@@ -1441,7 +1446,7 @@ impl IncomeModel {
             when,
             share: true,
             amount: None,
-            tax_free_first: true,
+            tax_free_first: self.annuity_tax_free_share(),
             rate: None,
             escalation: EscalationKind::Level,
             escalation_rate: None,

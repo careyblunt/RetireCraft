@@ -815,7 +815,14 @@ fn output(
         summary,
         figures: figures_out,
         warnings: Vec::new(),
-        scenario_fields: pack.scenario_fields().fields.iter().map(FieldOut::from).collect(),
+        // A field the household is out of region for is not asked, and a stored value for it is kept (#626).
+        scenario_fields: pack
+            .scenario_fields()
+            .in_regions(&household.regions())
+            .fields
+            .iter()
+            .map(FieldOut::from)
+            .collect(),
         scenario_pack: scenario.pack.0.clone(),
         disclaimer: disclaimer(),
     })

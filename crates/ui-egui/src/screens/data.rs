@@ -57,6 +57,10 @@ pub struct HouseholdData {
     /// in when the screens read the household ([`super::common::read_household`]).
     #[serde(default)]
     pub role_names: Vec<RoleName>,
+    /// Whether the pack lets an annuity purchase take its tax-free share first, as `list_kinds` gives it (#626): filled
+    /// in with `role_names`.
+    #[serde(default)]
+    pub annuity_tax_free_share: bool,
     /// Its shared events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
@@ -100,6 +104,12 @@ pub fn role_name(names: &[RoleName], role: Role) -> String {
 }
 
 impl HouseholdData {
+    /// The regions the household is in: where it lives and each region a scenario moves it to (docs/07 §5.6).
+    pub fn regions(&self) -> Vec<&str> {
+        let moves = self.scenarios.iter().flat_map(|s| s.moves.iter().map(|m| m.region.as_str()));
+        self.jurisdiction.region.iter().map(String::as_str).chain(moves).collect()
+    }
+
     /// What the household's pack calls accounts of `role` ([`role_name`]).
     pub fn role_name(&self, role: Role) -> String {
         role_name(&self.role_names, role)
@@ -1200,6 +1210,16 @@ pub struct FieldSpec {
     /// Whether it is advanced (docs/07 §11.3): left out of the Create form, and folded under "Advanced" elsewhere.
     #[serde(default)]
     pub advanced: bool,
+    /// The region codes it applies in; empty for every region (#626).
+    #[serde(default)]
+    pub regions: Vec<String>,
+}
+
+impl FieldSpec {
+    /// Whether the field applies to a household in `regions`: it names none, the household has none, or one matches.
+    pub fn applies_in(&self, regions: &[&str]) -> bool {
+        self.regions.is_empty() || regions.is_empty() || regions.iter().any(|r| self.regions.iter().any(|n| n == r))
+    }
 }
 
 /// The fields of one place pack data appears.
@@ -1245,6 +1265,9 @@ pub struct Kinds {
     /// The pack's names for its account roles (#595).
     #[serde(default)]
     pub role_names: Vec<RoleName>,
+    /// Whether an annuity purchase may take its tax-free share first (#626).
+    #[serde(default)]
+    pub annuity_tax_free_share: bool,
     /// Its account kinds.
     pub account_kinds: Vec<KindSpec>,
     /// Its entitlement kinds.

@@ -1402,8 +1402,14 @@ fn annuity_fields(
         if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(prefix, 7), draft.guarantee_years) {
             next.guarantee_years = years;
         }
-        if let Some(first) =
-            tax_free_fold(ui, cx.buffers, (&field_key(prefix, 8), tr("Advanced: tax-free share")), draft.tax_free_first)
+        // Only where the pack has a tax-free share to take; a stored purchase keeps its own value (#626).
+        if model.annuity_tax_free_share()
+            && let Some(first) = tax_free_fold(
+                ui,
+                cx.buffers,
+                (&field_key(prefix, 8), tr("Advanced: tax-free share")),
+                draft.tax_free_first,
+            )
         {
             next.tax_free_first = first;
         }

@@ -522,10 +522,15 @@ impl ScenariosModel {
 
     /// The pack's decisions for the current scenario (docs/07 §11.3): its scenario fields and the values the scenario
     /// holds. `None` with no scenario, when the pack could not be read, or when it has no such field.
-    pub fn decisions(&self) -> Option<(&FieldSet, &serde_json::Value)> {
+    pub fn decisions(&self) -> Option<(FieldSet, &serde_json::Value)> {
         let scenario = self.current()?;
         let Some(Ok(described)) = &self.described else { return None };
-        (!described.scenario_fields.fields.is_empty()).then_some((&described.scenario_fields, &scenario.pack))
+        // A decision the household is out of region for is not asked; its stored value stays (#626).
+        let regions = self.reading.as_ref().map(|r| r.household.regions()).unwrap_or_default();
+        let fields = FieldSet {
+            fields: described.scenario_fields.fields.iter().filter(|f| f.applies_in(&regions)).cloned().collect(),
+        };
+        (!fields.fields.is_empty()).then_some((fields, &scenario.pack))
     }
 
     /// The household's people, each by id with their name: what a decision that names a person takes (#433).

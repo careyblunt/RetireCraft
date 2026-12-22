@@ -1857,6 +1857,7 @@ fn growth_form(buffers: Rc<RefCell<retirecraft_ui::screens::fields::Buffers>>) -
         help_key: None,
         unit_key: None,
         advanced,
+        regions: Vec::new(),
     };
     let choice = |code: &str, label: &str| ChoiceSpec { code: code.to_owned(), label_key: label.to_owned() };
     let when = |field: &str, code: &str| {
@@ -2112,5 +2113,35 @@ fn escape_closes_the_task_while_a_warnings_toast_is_shown() -> Got<()> {
         "the focus goes back to the tile: {}",
         focused_name(&window)
     );
+    Ok(())
+}
+
+/// #626: the tax-free share is the pack's: a UK annuity starts with it ticked and shows its option; a US one starts
+/// without it, shows no option, and is added.
+#[test]
+fn the_tax_free_share_is_offered_only_where_the_pack_has_one() -> Got<()> {
+    let drafted = |sample_id: &str| -> Got<(bool, bool, Vec<String>)> {
+        let (_dir, mut shell) = crate::accounts::sample_shell(sample_id)?;
+        let mut model = screen(&mut shell);
+        model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+        let draft = annuity_draft(&model).ok_or("the annuity task opens")?;
+        let before = model.annuities().len();
+        add_purchase(&mut shell, &mut model, |_, _| {})?;
+        let added = model.annuities().len() > before || annuity_problem(&model).is_none();
+        let (_dir2, mut window, _shell) = {
+            let (dir, mut model) = crate::accounts::sample_shell(sample_id)?;
+            model.apply(Intent::Show(View::Income));
+            let (window, shell) = crate::accounts::window_over(model, View::Income);
+            (dir, window, shell)
+        };
+        open_annuity_task(&mut window);
+        Ok((draft.tax_free_first, added, control_names(&window)))
+    };
+    let (uk_starts, uk_added, uk_names) = drafted(crate::accounts::UK)?;
+    assert!(uk_starts && uk_added);
+    assert!(uk_names.iter().any(|n| n.starts_with("Advanced: tax-free share")), "{uk_names:?}");
+    let (us_starts, us_added, us_names) = drafted(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    assert!(!us_starts && us_added, "a US purchase starts without the share and is added");
+    assert!(!us_names.iter().any(|n| n.starts_with("Advanced: tax-free share")), "{us_names:?}");
     Ok(())
 }

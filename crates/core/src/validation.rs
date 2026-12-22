@@ -469,7 +469,9 @@ pub fn validate_fiscal_year(fiscal: FiscalYear) -> Vec<Issue> {
 /// Checks the fields of one of a pack's schemas, at `path` (such as `person_fields`), and of the
 /// groups inside it: a field may not be both required and advanced (code `advanced_required`,
 /// path `<path>.<field>`), since the form that creates a household asks no advanced field and a
-/// required one would leave it unable to finish (§11.3, #428).
+/// required one would leave it unable to finish (§11.3, #428); nor both required and limited to
+/// regions (`required_in_regions`), since a household out of them would be asked nothing it must
+/// answer (#626). Only the fields of a set are region-filtered: a group's inner fields are not.
 #[must_use]
 pub fn validate_field_set(path: &str, set: &FieldSet) -> Vec<Issue> {
     let mut out = Out(Vec::new());
@@ -485,6 +487,13 @@ fn field_set(out: &mut Out, path: &str, fields: &[FieldSpec]) {
                 "advanced_required",
                 &here,
                 format!("The field {} is required, so it can't be advanced.", field.name),
+            );
+        }
+        if field.required && !field.regions.is_empty() {
+            out.add(
+                "required_in_regions",
+                &here,
+                format!("The field {} is required, so it can't apply to some regions only.", field.name),
             );
         }
         if let FieldType::Group { fields: inner, .. } = &field.ty {

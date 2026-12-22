@@ -682,6 +682,27 @@ fn north_carolina_taxes_retirement_income_with_no_age_deduction() {
 }
 
 #[test]
+fn a_household_that_moves_to_a_state_on_the_users_rate_reads_the_rate_it_entered() {
+    // #626: the rate applies in the regions a household lives in or moves to, not only where it starts.
+    let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
+    let mut h = household(&[person("ann", (1960, 6, 15))], Some("ca"), Vec::new(), pack);
+    h.scenarios[0].moves.push(retirecraft_core::model::policy::RegionMove {
+        from: retirecraft_core::model::stream::StreamBoundary::PlanStart,
+        region: "oh".to_owned(),
+    });
+    let moving = rules(&plan(&h));
+    let pension = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    assert!(state_tax(&moving, "oh", &pension) > 1_000.0, "the rate is read");
+    // Staying in California, the stored rate is ignored, not read.
+    let staying = rules_with(
+        &[person("ann", (1960, 6, 15))],
+        json!({ "filing_status": "single", "state_income_tax_rate": 0.04 }),
+        &[],
+    );
+    assert!(state_tax(&staying, "oh", &pension).abs() < 1e-9);
+}
+
+#[test]
 fn north_carolina_leaves_out_a_bailey_vested_government_pension() {
     let facts = json!({ "government_pension": true, "nc_bailey_vested": true });
     let bailey = rules_living_in("nc", &[person("ann", (1960, 6, 15))], single(), &[(0, facts)]);

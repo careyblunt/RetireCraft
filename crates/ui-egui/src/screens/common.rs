@@ -67,7 +67,7 @@ pub fn read_household(shell: &ShellModel) -> Result<Reading, OpError> {
     let raw = get(shell.session())?;
     if !shell.what_if() {
         let mut household: HouseholdResult = read(raw)?;
-        household.household.role_names = role_names(shell.session(), id);
+        (household.household.role_names, household.household.annuity_tax_free_share) = pack_words(shell.session(), id);
         return Ok(Reading { session: shell.session().clone(), household: household.household, what_if: None });
     }
     let copy = Session::without_store();
@@ -75,16 +75,17 @@ pub fn read_household(shell: &ShellModel) -> Result<Reading, OpError> {
     copy.hold(serde_json::from_value(stored).map_err(|e| OpError::Internal(e.to_string()))?)?;
     let replayed = replay(&copy, shell.what_if_edits());
     let mut household: HouseholdResult = read(get(&copy)?)?;
-    household.household.role_names = role_names(&copy, id);
+    (household.household.role_names, household.household.annuity_tax_free_share) = pack_words(&copy, id);
     Ok(Reading { session: copy, household: household.household, what_if: Some(replayed) })
 }
 
-/// The pack's names for its account roles, from `list_kinds`; none when they can't be read, so the screens use their
-/// neutral words (the Accounts screen says separately that the pack's kinds could not be read).
-fn role_names(session: &Session, household: &str) -> Vec<super::data::RoleName> {
+/// The pack's names for its account roles and whether it lets an annuity take a tax-free share, from `list_kinds`;
+/// none and false when they can't be read, so the screens use their neutral words and offer no share (the Accounts
+/// screen says separately that the pack's kinds could not be read).
+fn pack_words(session: &Session, household: &str) -> (Vec<super::data::RoleName>, bool) {
     retirecraft_ops::call(session, LIST_KINDS, args(&OfHousehold { household }))
         .and_then(read::<Kinds>)
-        .map(|kinds| kinds.role_names)
+        .map(|kinds| (kinds.role_names, kinds.annuity_tax_free_share))
         .unwrap_or_default()
 }
 
