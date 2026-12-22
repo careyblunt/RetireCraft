@@ -13,8 +13,8 @@ workspace = true
 
 [dependencies]
 # The craft-libs crates this app uses: the shell with its eframe entry point (whose close path ends in craft-quit),
-# the settings store and the PNG writer of screenshot mode. craft-i18n and craft-theme are always in the facade.
-craft = { workspace = true, features = ["ui", "ui-app", "settings", "png"] }
+# the macOS app menu whose Quit asks first (#632), the settings store and the PNG writer of screenshot mode. craft-i18n and craft-theme are always in the facade.
+craft = { workspace = true, features = ["ui", "ui-app", "menu", "settings", "png"] }
 # The operations, with the flat test pack, whose sample the projection screen shows until households can be chosen.
 retirecraft-ops = { workspace = true, features = ["flat"] }
 # The screens and the translation system (`i18n`, re-exported here).

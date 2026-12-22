@@ -334,6 +334,18 @@ impl ShellApp for App {
     }
 }
 
+/// Replaces winit's macOS app menu with one whose Quit (Cmd-Q) asks the root window to close, so the unsaved-households
+/// question (#417) runs as it does for the close button (#632). The shell's close path then ends in the platform quit.
+/// Does nothing on other platforms. It must run in the eframe creator, before the first frame.
+fn install_app_menu(ctx: &Context) {
+    let text = |english: &'static str| tr(english).to_owned();
+    let options = craft::menu::LayoutOptions::new(tr(NAME)).label(&text);
+    if let Err(error) = craft::menu::mac::install_app_menu_with(ctx, &options) {
+        // winit's menu stays, so Cmd-Q then quits without asking: the app is still usable.
+        eprintln!("{}", trf("The application menu could not be set up: {error}", &[("error", &error.to_string())]));
+    }
+}
+
 /// Opens the window and runs the app until it closes. In screenshot mode it takes a picture of the window and closes it.
 ///
 /// # Errors
@@ -346,8 +358,11 @@ pub fn run(launch: Launch) -> Result<(), String> {
         None => (None, None),
     };
     let spec = AppSpec::new("retirecraft", tr(NAME), Defaults::new(WINDOW, WINDOW_MIN));
-    craft::ui::shell::app::run(spec, move |_| App { capture, ..App::new(store, &report, &launch) })
-        .map_err(|e| trf("The window could not open: {error}", &[("error", &e.to_string())]))?;
+    craft::ui::shell::app::run(spec, move |ctx| {
+        install_app_menu(ctx);
+        App { capture, ..App::new(store, &report, &launch) }
+    })
+    .map_err(|e| trf("The window could not open: {error}", &[("error", &e.to_string())]))?;
     match outcome {
         Some(outcome) => {
             let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
