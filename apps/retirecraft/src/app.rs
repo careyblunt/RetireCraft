@@ -362,7 +362,7 @@ pub fn run(launch: Launch) -> Result<(), String> {
         install_app_menu(ctx);
         App { capture, ..App::new(store, &report, &launch) }
     })
-        .map_err(|e| trf("The window could not open: {error}", &[("error", &e.to_string())]))?;
+    .map_err(|e| trf("The window could not open: {error}", &[("error", &e.to_string())]))?;
     match outcome {
         Some(outcome) => {
             let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
