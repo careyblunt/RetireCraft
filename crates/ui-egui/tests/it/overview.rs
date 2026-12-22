@@ -511,7 +511,7 @@ fn a_us_household_can_choose_its_filing_status_here_and_the_choices_are_headed_i
 }
 
 #[test]
-fn the_state_rate_s_help_is_drawn_for_the_states_it_is_for() -> Got<()> {
+fn the_state_rate_s_help_line_is_drawn() -> Got<()> {
     let _region = crate::RegionGuard::set("en-US");
     let (mut fixture, _screen) = us_window()?;
     let advanced = fixture.by_label("Advanced").ok_or("the Advanced fold is drawn")?;

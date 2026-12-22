@@ -865,7 +865,8 @@ fn field_control(
             }
         }
         _ => {
-            // Choices, dates, text and groups have no control here yet: say so rather than hide them (rule 15).
+            // Dates, text, groups and a choice with no options have no control here yet: say so rather than hide them (rule
+            // 15).
             Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
                 .shade(Shade::Muted)
                 .show(ui);
