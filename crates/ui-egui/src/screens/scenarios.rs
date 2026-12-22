@@ -525,8 +525,15 @@ impl ScenariosModel {
     pub fn decisions(&self) -> Option<(FieldSet, &serde_json::Value)> {
         let scenario = self.current()?;
         let Some(Ok(described)) = &self.described else { return None };
-        // A decision the household is out of region for is not asked; its stored value stays (#626).
-        let regions = self.reading.as_ref().map(|r| r.household.regions()).unwrap_or_default();
+        // A decision this scenario is out of region for is not asked, by where the household lives and where this
+        // scenario moves it; its stored value stays (#626).
+        let regions: Vec<&str> = self
+            .reading
+            .as_ref()
+            .and_then(|r| r.household.jurisdiction.region.as_deref())
+            .into_iter()
+            .chain(scenario.moves.iter().map(|m| m.region.as_str()))
+            .collect();
         let fields = FieldSet {
             fields: described.scenario_fields.fields.iter().filter(|f| f.applies_in(&regions)).cloned().collect(),
         };

@@ -8,7 +8,7 @@ use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::household::HouseholdModel;
 use retirecraft_ui::screens::net_worth_view::NetWorthScreen;
-use retirecraft_ui::screens::scenarios::ScenariosModel;
+use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
 use retirecraft_ui::shell::{Intent, ShellModel, Source};
 
 const RATE: &str = "state_income_tax_rate";
@@ -64,9 +64,13 @@ fn the_state_rate_is_asked_in_ohio_and_not_in_illinois_and_what_was_stored_stays
     assert!(overview_fields(&mut oh)?.iter().any(|n| n == RATE), "Overview, Ohio");
     assert!(!plan_decisions(&il).iter().any(|n| n == RATE), "Plans, Illinois");
     assert!(plan_decisions(&oh).iter().any(|n| n == RATE), "Plans, Ohio");
-    // Hiding is not deleting.
+    // Hiding is not deleting: one decision edit through the Plans screen leaves the stored rate where it was.
+    let mut model = ScenariosModel::default();
+    model.refresh(&il);
+    model.apply(&mut il, ScenariosIntent::Decisions(vec![("filing_status".to_owned(), serde_json::json!("single"))]));
     let held = retirecraft_ui::screens::common::read_household(&il).map_err(|e| e.to_string())?.household;
-    assert_eq!(held.scenarios.first().map(|s| s.pack[RATE].clone()).unwrap_or_default(), serde_json::json!(0.03));
+    let stored = held.scenarios.first().map(|s| s.pack[RATE].clone()).unwrap_or_default();
+    assert_eq!(stored, serde_json::json!(0.03), "the rate stays after another decision is saved");
     Ok(())
 }
 
@@ -76,5 +80,30 @@ fn an_illinois_person_is_not_asked_the_north_carolina_question_and_a_north_carol
     let (_nc_dir, nc) = shell_in("nc")?;
     assert!(!person_questions(&il).iter().any(|n| n == BAILEY));
     assert!(person_questions(&nc).iter().any(|n| n == BAILEY));
+    Ok(())
+}
+
+#[test]
+fn a_scenario_is_asked_by_its_own_moves_not_the_household_s() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let mut household = sample::household_of(sample::US_ILLINOIS_COUPLE)?;
+    let mut mover = household.scenarios.first().cloned().ok_or("a scenario")?;
+    let stays = mover.id.clone();
+    mover.id = "moves-to-ohio".to_owned();
+    mover.name = "Moves to Ohio".to_owned();
+    mover.moves.push(serde_json::from_value(serde_json::json!({ "from": "PlanStart", "region": "oh" }))?);
+    household.scenarios.push(mover);
+    let id = household.id.clone();
+    Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(id)));
+    shell.apply(Intent::SelectScenario(stays));
+    assert!(!overview_fields(&mut shell)?.iter().any(|n| n == RATE), "Overview, the scenario that stays");
+    assert!(!plan_decisions(&shell).iter().any(|n| n == RATE), "Plans, the scenario that stays");
+    shell.apply(Intent::SelectScenario("moves-to-ohio".to_owned()));
+    assert!(overview_fields(&mut shell)?.iter().any(|n| n == RATE), "Overview, the scenario that moves");
+    assert!(plan_decisions(&shell).iter().any(|n| n == RATE), "Plans, the scenario that moves");
     Ok(())
 }

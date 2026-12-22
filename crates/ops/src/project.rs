@@ -386,7 +386,8 @@ pub struct Output {
     pub figures: FiguresOut,
     /// The figures' warnings, then the run's (§7.6), in the shape of every ops result.
     pub warnings: Vec<OpWarning>,
-    /// The pack's form for the scenario's decisions.
+    /// The pack's form for the scenario's decisions: the fields that apply in the scenario's regions, where it lives
+    /// and each region it moves to (`regions` on each; #626). `describe_pack` lists every field.
     pub scenario_fields: Vec<FieldOut>,
     /// The scenario's pack decisions this run used.
     pub scenario_pack: Value,
@@ -815,10 +816,10 @@ fn output(
         summary,
         figures: figures_out,
         warnings: Vec::new(),
-        // A field the household is out of region for is not asked, and a stored value for it is kept (#626).
+        // A field this scenario's plan is out of region for is not asked, and a stored value for it is kept (#626).
         scenario_fields: pack
             .scenario_fields()
-            .in_regions(&household.regions())
+            .in_regions(&household.scenario_regions(scenario))
             .fields
             .iter()
             .map(FieldOut::from)

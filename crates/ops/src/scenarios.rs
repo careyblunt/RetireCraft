@@ -178,7 +178,8 @@ pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
         if !found.is_empty() {
             return Err(OpError::Invalid(found));
         }
-        // A purchase a scenario of the household already holds, as a copy of one does, is not new.
+        // Compared with every scenario's purchases, not only this one's: a new scenario may carry a copy of a stored
+        // purchase, as `clone_scenario` makes, and a copy is not new.
         let held: Vec<AnnuityEvent> = h.scenarios.iter().flat_map(|s| s.annuities.iter().cloned()).collect();
         check_annuities(&h.jurisdiction.pack, &held, &scenario.annuities)?;
         add(&mut h.scenarios, scenario, |s| &s.id, "scenario")

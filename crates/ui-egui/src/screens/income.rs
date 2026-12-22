@@ -1472,7 +1472,8 @@ impl IncomeModel {
             when: annuity.when.clone(),
             share,
             amount: Some(amount),
-            tax_free_first: annuity.tax_free_first,
+            // Where the pack has no share the form cannot show the flag, so the draft drops it; the rest still saves.
+            tax_free_first: annuity.tax_free_first && self.annuity_tax_free_share(),
             rate: Some(annuity.rate),
             escalation: EscalationKind::of(annuity.escalation),
             escalation_rate,

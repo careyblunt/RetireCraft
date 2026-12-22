@@ -121,6 +121,12 @@ impl Household {
         let moves = self.scenarios.iter().flat_map(|s| s.moves.iter().map(|m| &m.region));
         self.jurisdiction.region.iter().chain(moves).map(String::as_str).collect()
     }
+
+    /// The regions of one scenario's plan: where the household lives and each region `scenario` moves it to, as
+    /// `Plan::regions` gives for the composed plan. What a scenario's own fields are asked by (#626).
+    pub fn scenario_regions<'a>(&'a self, scenario: &'a Scenario) -> Vec<&'a str> {
+        self.jurisdiction.region.iter().chain(scenario.moves.iter().map(|m| &m.region)).map(String::as_str).collect()
+    }
 }
 
 /// A scenario's decisions about one person (§5.3).
