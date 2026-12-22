@@ -352,6 +352,7 @@ impl Shell {
         // The unsaved-changes question holds the focus until it is answered: F6 does not take it out of the dialog.
         if let Some(forward) = step
             && self.model.pending().is_none()
+            && self.model.closing().is_none()
             && self.model.managing().is_none()
         {
             self.cycle(&ctx, forward);
@@ -701,6 +702,7 @@ impl Shell {
         let view = self.model.view();
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
+        let closing = self.model.closing().map(str::to_owned);
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
         outline::screen_heading(ui, view.heading(), &mut self.keep.focus_screen);
         let mut shown = Stack::new().show(ui, |ui, _| {
@@ -857,6 +859,23 @@ impl Shell {
                     CloseAnswer::Cancel => OpenAnswer::Cancel,
                 };
                 drawn.intents.push(Intent::AnswerOpen(answer));
+            }
+        }
+        if let Some(name) = closing {
+            let answer = UnsavedChangesDialog::new(CloseScope::Quit, name.clone())
+                .message(trf(
+                    "{household} has unsaved changes. Save them before the window closes?",
+                    &[("household", &name)],
+                ))
+                .show(ui)
+                .answer;
+            if let Some(answer) = answer {
+                let answer = match answer.answer {
+                    CloseAnswer::Save => OpenAnswer::Save,
+                    CloseAnswer::DontSave => OpenAnswer::DontSave,
+                    CloseAnswer::Cancel => OpenAnswer::Cancel,
+                };
+                drawn.intents.push(Intent::AnswerClose(answer));
             }
         }
         if let Some(managing) = self.model.managing().cloned()

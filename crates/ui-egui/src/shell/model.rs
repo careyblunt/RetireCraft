@@ -67,7 +67,7 @@ pub enum Source {
     Stored(String),
 }
 
-/// The answer to "save the changes first?" when another household is opened.
+/// The answer to "save the changes first?" when another household is opened or the window is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenAnswer {
     /// Save the open household, then open the other.
@@ -89,6 +89,9 @@ pub enum Intent {
     Open(Source),
     /// Answer the unsaved-changes question of an open.
     AnswerOpen(OpenAnswer),
+    /// Answer the unsaved-changes question asked when the window is closed (#417): Save and Don't Save let it close,
+    /// Cancel keeps it open.
+    AnswerClose(OpenAnswer),
     /// Make a scenario of the open household the current one.
     SelectScenario(String),
     /// Save what the session holds unsaved: the open household and any figures changed.
@@ -365,6 +368,11 @@ pub struct ShellModel {
     toasts: Vec<ToastMsg>,
     announcements: Vec<String>,
     pending: Option<PendingOpen>,
+    /// The names of the households with unsaved changes, while the question asked when the window is closed waits for
+    /// an answer (#417).
+    closing: Option<String>,
+    /// Whether the answer to that question lets the window close: the app takes it once and closes the window.
+    close_cleared: bool,
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
@@ -494,6 +502,8 @@ impl ShellModel {
             toasts: Vec::new(),
             announcements: Vec::new(),
             pending: None,
+            closing: None,
+            close_cleared: false,
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -849,6 +859,31 @@ impl ShellModel {
     /// The unsaved-changes question waiting for an answer.
     pub fn pending(&self) -> Option<&PendingOpen> {
         self.pending.as_ref()
+    }
+
+    /// The names of the households with unsaved changes while the question asked when the window is closed waits for
+    /// an answer.
+    pub fn closing(&self) -> Option<&str> {
+        self.closing.as_deref()
+    }
+
+    /// Whether the window is asked to close and may: nothing is unsaved. With changes unsaved, it asks the question
+    /// (any question about opening a household is dropped, as the window closing is the later request) and says no
+    /// until [`ShellModel::take_close_cleared`] says the answer lets it close (#417).
+    pub fn ask_close(&mut self) -> bool {
+        if !self.unsaved() {
+            return true;
+        }
+        if self.pending.is_some() {
+            self.answer_open(OpenAnswer::Cancel);
+        }
+        self.closing = Some(self.unsaved_names());
+        false
+    }
+
+    /// Whether the answer to the question asked at close lets the window close, once.
+    pub fn take_close_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.close_cleared)
     }
 
     /// What the session holds unsaved and can undo and redo, through `session_status`.
@@ -1665,6 +1700,7 @@ impl ShellModel {
             ),
             Intent::Open(source) => self.ask_open(source),
             Intent::AnswerOpen(answer) => self.answer_open(answer),
+            Intent::AnswerClose(answer) => self.answer_close(answer),
             Intent::SelectScenario(id) => self.select_scenario(&id),
             Intent::Save => self.save(),
             Intent::Undo => self.replay(history::UNDO),
@@ -1783,6 +1819,21 @@ impl ShellModel {
                     return;
                 }
                 self.open_now(pending.source);
+            }
+        }
+    }
+
+    fn answer_close(&mut self, answer: OpenAnswer) {
+        if self.closing.take().is_none() {
+            return;
+        }
+        match answer {
+            OpenAnswer::Cancel => {}
+            OpenAnswer::DontSave => self.close_cleared = true,
+            OpenAnswer::Save => {
+                self.save_now();
+                // A save that left changes unsaved keeps the window open, with the error toast said.
+                self.close_cleared = !self.unsaved();
             }
         }
     }

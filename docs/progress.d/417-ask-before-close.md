@@ -1,0 +1,1 @@
+- **Closing the window asks about unsaved households (#417).** When any household in the session has unsaved changes, closing the window holds it open and asks Save, Don't Save or Cancel, naming the households, in the same question style as opening another household; Save that fails keeps the window open, and settings are still flushed on close.

@@ -2220,3 +2220,59 @@ fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_corn
         );
     }
 }
+
+#[test]
+fn closing_the_window_with_nothing_unsaved_does_not_ask() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    assert!(model.ask_close(), "no household open and nothing unsaved: the window closes at once");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    assert!(model.ask_close(), "an open household with no change closes at once too");
+    assert!(model.closing().is_none() && !model.take_close_cleared());
+}
+
+#[test]
+fn closing_the_window_with_unsaved_changes_asks_and_each_answer_decides() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+
+    assert!(!model.ask_close(), "the window waits for an answer");
+    assert!(model.closing().is_some_and(|names| !names.is_empty()), "the question names the household");
+    assert!(!model.take_close_cleared(), "and does not close meanwhile");
+
+    model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+    assert_eq!((model.closing().is_none(), model.unsaved()), (true, true), "Cancel keeps the window and the changes");
+    assert!(!model.take_close_cleared());
+
+    assert!(!model.ask_close(), "closing again asks again");
+    model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(model.take_close_cleared(), "Don't Save lets it close");
+    assert!(!model.take_close_cleared(), "once");
+    let kept = Store::new(dir.path()).load("first").expect("the household reads").household;
+    assert_ne!(kept.scenarios[0].name, "Changed", "and wrote nothing");
+
+    assert!(!model.ask_close());
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared(), "Save lets it close once everything is written");
+    assert!(!model.unsaved(), "the change is on disk");
+}
+
+#[test]
+fn closing_the_window_names_every_household_with_unsaved_changes_including_one_renamed_on_start() {
+    use retirecraft_ui::shell::model::{Manage, ManageAnswer};
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    model.apply(Intent::Manage(Manage::Rename, "second".to_owned()));
+    model.apply(Intent::AnswerManage(ManageAnswer::Rename("Renamed on Start".to_owned())));
+
+    assert!(!model.ask_close());
+    let names = model.closing().unwrap_or_default().to_owned();
+    assert!(names.contains("Renamed on Start"), "the household renamed while not open is named: {names}");
+    assert!(names.contains(model.household_name().unwrap_or("?")), "and so is the open one: {names}");
+
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared());
+    let second = Store::new(dir.path()).load("second").expect("the household reads").household;
+    assert_eq!(second.name, "Renamed on Start", "Save wrote the household that was not open");
+}
