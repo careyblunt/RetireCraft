@@ -578,6 +578,10 @@ pub struct EventsModel {
 }
 
 impl EventsModel {
+    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
+    pub fn typed(&self) -> bool {
+        self.task.as_ref().is_some_and(EventTask::changed) || self.over_task.as_ref().is_some_and(OverrideTask::changed)
+    }
     /// Reads the events again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);

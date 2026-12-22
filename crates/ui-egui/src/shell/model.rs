@@ -373,6 +373,8 @@ pub struct ShellModel {
     closing: Option<String>,
     /// Whether the answer to that question lets the window close: the app takes it once and closes the window.
     close_cleared: bool,
+    /// Whether a task open holds something typed that is not confirmed: the view says so each frame (#417).
+    typed: bool,
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
@@ -504,6 +506,7 @@ impl ShellModel {
             pending: None,
             closing: None,
             close_cleared: false,
+            typed: false,
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -871,7 +874,7 @@ impl ShellModel {
     /// (any question about opening a household is dropped, as the window closing is the later request) and says no
     /// until [`ShellModel::take_close_cleared`] says the answer lets it close (#417).
     pub fn ask_close(&mut self) -> bool {
-        if !self.unsaved() {
+        if !self.asks() {
             return true;
         }
         if self.pending.is_some() {
@@ -879,6 +882,30 @@ impl ShellModel {
         }
         self.closing = Some(self.unsaved_names());
         false
+    }
+
+    /// Says whether a task open holds something typed that is not confirmed (the view reads it off its screens).
+    pub fn set_typed(&mut self, typed: bool) {
+        self.typed = typed;
+    }
+
+    /// Whether leaving the household, or closing the window, asks first: something is unsaved, or work that Save does
+    /// not write would be dropped (#417).
+    fn asks(&self) -> bool {
+        self.unsaved() || !self.dropped().is_empty()
+    }
+
+    /// What leaving the household or closing the window drops that Save does not write, each as a line of the
+    /// question: the what-if mode's held edits, and what was typed in a task and not confirmed.
+    pub fn dropped(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.what_if_edits().is_empty() {
+            lines.push(tr("What-if edits are not saved.").to_owned());
+        }
+        if self.typed {
+            lines.push(tr("What was typed in the open task is not saved.").to_owned());
+        }
+        lines
     }
 
     /// Whether the answer to the question asked at close lets the window close, once.
@@ -1783,7 +1810,7 @@ impl ShellModel {
 
     /// Opens `source`, or first asks about the open household's unsaved changes.
     fn ask_open(&mut self, source: Source) {
-        if self.unsaved() {
+        if self.asks() {
             // A household that will not open is said now, not after the question (#164).
             if self.load(&source).is_none() {
                 return;

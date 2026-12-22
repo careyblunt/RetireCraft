@@ -137,6 +137,10 @@ pub struct HouseholdModel {
 }
 
 impl HouseholdModel {
+    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
+    pub fn typed(&self) -> bool {
+        self.task.as_ref().is_some_and(HouseholdTask::changed)
+    }
     /// Reads the household and the pack's person fields again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);

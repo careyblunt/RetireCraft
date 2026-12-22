@@ -2300,3 +2300,36 @@ fn a_save_at_close_that_fails_keeps_the_window_open_and_asks_again() {
     model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
     assert!(model.take_close_cleared());
 }
+
+#[test]
+fn closing_and_opening_say_what_they_drop_that_save_does_not_write() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    assert!(model.dropped().is_empty());
+
+    // Only what-if edits: nothing is unsaved, yet closing asks, and says so.
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.5).expect("the edit is taken");
+    assert!(!model.unsaved(), "the what-if mode's edits are not in the session");
+    assert!(!model.ask_close(), "the window asks");
+    assert_eq!(model.dropped(), vec![tr("What-if edits are not saved.").to_owned()]);
+    model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    assert!(model.pending().is_some(), "opening another household asks too, and drops the same work");
+    model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+    model.apply(Intent::DiscardWhatIf);
+
+    // Only typing that was not confirmed.
+    model.set_typed(true);
+    assert!(!model.unsaved());
+    assert!(!model.ask_close(), "the window asks");
+    assert_eq!(model.dropped(), vec![tr("What was typed in the open task is not saved.").to_owned()]);
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared(), "Save writes the real changes, of which there are none, and lets it close");
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    assert!(model.pending().is_some(), "opening another household asks too");
+    model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+
+    model.set_typed(false);
+    assert!(model.ask_close(), "with nothing typed or held it closes at once");
+}

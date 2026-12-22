@@ -1126,7 +1126,7 @@ impl IncomeModel {
     }
 
     /// Whether a task open holds something typed: another task asked for then opens nothing over it.
-    pub(super) fn typed(&self) -> bool {
+    pub fn typed(&self) -> bool {
         self.task.as_ref().is_some_and(IncomeTask::changed)
             || self.annuity.as_ref().is_some_and(AnnuityTask::changed)
             || self.pension.as_ref().is_some_and(PensionTask::changed)

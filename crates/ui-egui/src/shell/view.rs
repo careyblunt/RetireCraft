@@ -288,6 +288,16 @@ impl Shell {
         self.intents.push(intent);
     }
 
+    /// Whether a task open on any screen holds something typed that is not confirmed.
+    fn typed(&self) -> bool {
+        self.accounts.model.typed()
+            || self.home_debts.model.typed()
+            || self.income.model.typed()
+            || self.spending.model.typed()
+            || self.events.model.typed()
+            || self.household.model.typed()
+    }
+
     /// The app's settings as the user changed them on the Settings screen, once: the app saves and applies them.
     pub fn take_preferences(&mut self) -> Option<Preferences> {
         self.settings.model.take_change()
@@ -295,6 +305,7 @@ impl Shell {
 
     /// Shows the window's shell and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.model.set_typed(self.typed());
         let ctx = ui.ctx().clone();
         // F6 is read before anything is drawn, so no control sees it.
         let step = take_f6(&ctx);
@@ -703,6 +714,7 @@ impl Shell {
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
         let closing = self.model.closing().map(str::to_owned);
+        let dropped = self.model.dropped();
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
         outline::screen_heading(ui, view.heading(), &mut self.keep.focus_screen);
         let mut shown = Stack::new().show(ui, |ui, _| {
@@ -846,9 +858,12 @@ impl Shell {
         }
         if let Some(name) = pending {
             let answer = UnsavedChangesDialog::new(CloseScope::Close, name.clone())
-                .message(trf(
-                    "{household} has unsaved changes. Save them before another household is opened?",
-                    &[("household", &name)],
+                .message(with_dropped(
+                    trf(
+                        "{household} has unsaved changes. Save them before another household is opened?",
+                        &[("household", &name)],
+                    ),
+                    &dropped,
                 ))
                 .show(ui)
                 .answer;
@@ -863,9 +878,12 @@ impl Shell {
         }
         if let Some(name) = closing {
             let answer = UnsavedChangesDialog::new(CloseScope::Quit, name.clone())
-                .message(trf(
-                    "{household} has unsaved changes. Save them before the window closes?",
-                    &[("household", &name)],
+                .message(with_dropped(
+                    trf(
+                        "{household} has unsaved changes. Save them before the window closes?",
+                        &[("household", &name)],
+                    ),
+                    &dropped,
                 ))
                 .show(ui)
                 .answer;
@@ -1774,6 +1792,16 @@ pub fn next_region(available: &[Region], here: Option<Region>, forward: bool) ->
         })
         .filter_map(|index| all.get(index).copied())
         .find(|region| available.contains(region))
+}
+
+/// A question's message with what the answer drops that Save does not write, each on a line of its own.
+fn with_dropped(message: String, dropped: &[String]) -> String {
+    dropped.iter().fold(message, |text, line| {
+        format!(
+            "{text}
+{line}"
+        )
+    })
 }
 
 #[cfg(test)]

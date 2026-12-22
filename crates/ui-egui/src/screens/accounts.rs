@@ -265,6 +265,12 @@ pub struct AccountsModel {
 }
 
 impl AccountsModel {
+    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
+    pub fn typed(&self) -> bool {
+        self.task.as_ref().is_some_and(AccountTask::changed)
+            || self.contributions.as_ref().is_some_and(ContributionsTask::changed)
+            || self.balance_task.as_ref().is_some_and(BalanceTask::changed)
+    }
     /// Reads the household again when the shell has changed since it was last read: another household or scenario, an
     /// edit, an undo or a redo, or a what-if edit.
     pub fn refresh(&mut self, shell: &ShellModel) {

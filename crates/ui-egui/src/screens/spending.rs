@@ -106,6 +106,12 @@ pub struct SpendingModel {
 }
 
 impl SpendingModel {
+    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
+    pub fn typed(&self) -> bool {
+        self.task.as_ref().is_some_and(ExpenseTask::changed)
+            || self.search.as_ref().is_some_and(SearchTask::changed)
+            || self.rule_task.as_ref().is_some_and(RuleTask::changed)
+    }
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.close_search_if_moved(shell);

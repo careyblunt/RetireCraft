@@ -181,6 +181,12 @@ pub struct HomeDebtsModel {
 }
 
 impl HomeDebtsModel {
+    /// Whether a task open holds something typed that is not confirmed: closing the window drops it (#417).
+    pub fn typed(&self) -> bool {
+        self.property_task.as_ref().is_some_and(PropertyTask::changed)
+            || self.debt_task.as_ref().is_some_and(DebtTask::changed)
+            || self.value_task.as_ref().is_some_and(ValueTask::changed)
+    }
     /// Reads the household, and each debt's schedule in the current scenario, again when the shell has changed since
     /// they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
