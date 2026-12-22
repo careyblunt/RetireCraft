@@ -297,7 +297,10 @@ impl ShellApp for App {
     fn close_requested(&mut self) -> CloseDecision {
         // Households with unsaved changes are asked about first: the window stays open, brought forward, while the
         // shell shows the question, and `logic` closes it once the answer allows (#417).
-        if !self.close_cleared && !self.shell.model.ask_close() {
+        // An answer that allowed the close lets one through, and is used up: a close that is refused later is asked
+        // about again. A screenshot run ends by closing the window and has no one to ask.
+        let cleared = std::mem::take(&mut self.close_cleared);
+        if !cleared && self.capture.is_none() && !self.shell.model.ask_close() {
             return CloseDecision::Hold;
         }
         // A failed save leaves the old file as it was; there is no one to ask at close, and nothing else is unsaved.

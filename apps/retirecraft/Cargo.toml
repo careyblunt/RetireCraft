@@ -35,3 +35,6 @@ egui-winit.workspace = true
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
+retirecraft-store.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

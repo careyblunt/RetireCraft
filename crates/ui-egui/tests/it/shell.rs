@@ -2276,3 +2276,27 @@ fn closing_the_window_names_every_household_with_unsaved_changes_including_one_r
     let second = Store::new(dir.path()).load("second").expect("the household reads").household;
     assert_eq!(second.name, "Renamed on Start", "Save wrote the household that was not open");
 }
+
+#[test]
+fn a_save_at_close_that_fails_keeps_the_window_open_and_asks_again() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    // Another program writes the file, so this session's save is refused.
+    let store = Store::new(dir.path());
+    let mut elsewhere = sample::household().expect("the sample");
+    elsewhere.id = "first".to_owned();
+    elsewhere.name = "Changed in another program".to_owned();
+    let hash = store.load("first").expect("reads").hash;
+    store.save(&elsewhere, Some(&hash)).expect("written");
+    model.take_toasts();
+    assert!(!model.ask_close());
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(!model.take_close_cleared(), "a failed save keeps the window open");
+    assert!(model.closing().is_none());
+    assert!(model.take_toasts().iter().any(|t| t.kind == ToastKind::Error), "and the error is shown");
+    assert!(model.unsaved());
+    assert!(!model.ask_close(), "closing again asks again");
+    model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(model.take_close_cleared());
+}

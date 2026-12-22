@@ -5601,8 +5601,11 @@ dependencies = [
  "eframe",
  "egui-winit",
  "retirecraft-ops",
+ "retirecraft-store",
  "retirecraft-ui",
  "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
