@@ -10,13 +10,13 @@
 //!
 //! The pack's checks of an item's `pack` fields (R2) run when the item is written, as part of [`Session::edit`].
 
-use retirecraft_core::Jurisdiction;
 use retirecraft_core::YearMonth;
 use retirecraft_core::model::account::{Account, AccountPolicy, Observation, ObservationSource, Role};
 use retirecraft_core::model::assumptions::AssumptionSource;
 use retirecraft_core::model::dependant::Dependant;
 use retirecraft_core::model::household::{Entitlement, EntitlementPolicy, Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
+use retirecraft_core::{EntitlementSpec, FieldSet, Jurisdiction, KindSpec};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -429,12 +429,32 @@ pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Res
     let OnlyHousehold { household } = parse(args)?;
     let h = session.household(&household)?;
     let pack = packs::find(&h.jurisdiction.pack)?;
+    // A field the household is out of region for is not asked (#626); its `regions` still say where it applies.
+    let regions = h.regions();
+    let in_regions = |set: &FieldSet| set.in_regions(&regions);
+    let account_kinds: Vec<KindSpec> = pack
+        .kinds()
+        .iter()
+        .map(|k| KindSpec { fields: in_regions(&k.fields), policy_fields: in_regions(&k.policy_fields), ..k.clone() })
+        .collect();
+    let entitlement_kinds: Vec<EntitlementSpec> = pack
+        .entitlement_kinds()
+        .iter()
+        .map(|k| EntitlementSpec {
+            fields: in_regions(&k.fields),
+            policy_fields: in_regions(&k.policy_fields),
+            ..k.clone()
+        })
+        .collect();
+    let property_fields = in_regions(&FieldSet { fields: pack.property_schema() }).fields;
     Ok(json!({
         "pack": pack.id(),
-        "account_kinds": pack.kinds(),
-        "entitlement_kinds": pack.entitlement_kinds(),
-        "property_fields": pack.property_schema(),
-        "person_fields": pack.person_fields(),
+        "role_names": crate::describe::role_names_json(pack),
+        "annuity_tax_free_share": pack.annuity_tax_free_share(),
+        "account_kinds": account_kinds,
+        "entitlement_kinds": entitlement_kinds,
+        "property_fields": property_fields,
+        "person_fields": in_regions(pack.person_fields()),
     }))
 }
 

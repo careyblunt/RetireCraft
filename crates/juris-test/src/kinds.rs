@@ -57,6 +57,7 @@ pub fn kind_specs() -> Vec<KindSpec> {
                         help_key: None,
                         unit_key: None,
                         advanced: false,
+                        regions: &[],
                     },
                     FieldSpec {
                         name: crate::data::PAID_TO,
@@ -67,6 +68,7 @@ pub fn kind_specs() -> Vec<KindSpec> {
                         help_key: None,
                         unit_key: None,
                         advanced: false,
+                        regions: &[],
                     },
                 ],
             },
@@ -90,6 +92,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 help_key: None,
                 unit_key: None,
                 advanced: false,
+                regions: &[],
             }],
         },
         policy_fields: FieldSet {
@@ -102,6 +105,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 help_key: Some("Leave empty to start paying from the plan's start."),
                 unit_key: Some("years"),
                 advanced: false,
+                regions: &[],
             }],
         },
     }]
@@ -119,6 +123,7 @@ pub fn scenario_fields() -> FieldSet {
             help_key: Some("The share of each person's taxable income above the zero-rate band paid in tax."),
             unit_key: None,
             advanced: false,
+            regions: &[],
         }],
     }
 }
@@ -134,6 +139,7 @@ pub fn property_schema() -> Vec<FieldSpec> {
         help_key: Some("The share of the gain on selling this property that the flat pack does not tax."),
         unit_key: None,
         advanced: false,
+        regions: &[],
     }]
 }
 

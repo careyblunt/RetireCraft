@@ -565,6 +565,7 @@ fn the_scenario_form_sends_no_value_for_a_field_an_edit_hides() {
         max: None,
         required: false,
         advanced: false,
+        regions: Vec::new(),
         choices: Vec::new(),
         fields: Vec::new(),
         shown_when,

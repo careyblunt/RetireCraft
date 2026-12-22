@@ -155,6 +155,12 @@ impl UsPack {
             }
         };
 
+        // A field the household is out of region for is not read: its stored value stays, ignored (docs/07 §5.6).
+        let regions = plan.regions();
+        let read_in = |set: &FieldSet, data: &retirecraft_core::PackData, path: &str| {
+            read(set, &set.data_in_regions(data, &regions), path)
+        };
+
         // Which pack, and where (us.md §17.2): a state of the verified set or `other`.
         let mut problems = Vec::new();
         if plan.jurisdiction.pack != PACK_ID {
@@ -181,7 +187,7 @@ impl UsPack {
         }
 
         // The filing status (us.md §2.1): joint needs two people.
-        let scenario = collect(read(&self.scenario_fields, &plan.pack, "pack"));
+        let scenario = collect(read_in(&self.scenario_fields, &plan.pack, "pack"));
         let filing = match scenario.as_ref().and_then(|s| s.choice(FILING_STATUS)) {
             Some(MARRIED_FILING_JOINTLY) => {
                 if plan.people.len() != 2 {
@@ -204,7 +210,7 @@ impl UsPack {
         let stub = plan.start.month != FISCAL_YEAR.start_month;
         let mut year_to_date: BTreeMap<String, YearToDate> = BTreeMap::new();
         for (i, p) in plan.people.iter().enumerate() {
-            let person = collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
+            let person = collect(read_in(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
             // us.md §11.1: the Roth catch-up test for the plan's first year.
             if person.as_ref().and_then(|f| f.flag(PRIOR_WAGES_OVER_THRESHOLD)) == Some(true) {
                 facts.prior_wages_over.insert(p.person.id.clone());
@@ -254,11 +260,11 @@ impl UsPack {
             );
         }
         for (i, d) in plan.dependants.iter().enumerate() {
-            collect(read(&self.dependant_fields, &d.pack, &format!("dependants[{i}].pack")));
+            collect(read_in(&self.dependant_fields, &d.pack, &format!("dependants[{i}].pack")));
         }
         let property_fields = FieldSet { fields: self.property_schema() };
         for (i, p) in plan.properties.iter().enumerate() {
-            collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
+            collect(read_in(&property_fields, &p.pack, &format!("properties[{i}].pack")));
         }
         facts.properties = plan.properties.iter().map(|p| (p.id.clone(), p.owners.clone())).collect();
         facts.properties.extend(plan.events.iter().flat_map(|e| &e.effects).filter_map(|effect| match effect {
@@ -266,7 +272,7 @@ impl UsPack {
             _ => None,
         }));
         for (at, pack) in bought_property_facts(plan) {
-            collect(read(&property_fields, pack, &at));
+            collect(read_in(&property_fields, pack, &at));
         }
 
         let mut initial = UsState::default();
@@ -310,9 +316,9 @@ impl UsPack {
                             "The role does not match the account kind".to_owned(),
                         ));
                     }
-                    let found = collect(read(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
+                    let found = collect(read_in(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
                     let policy =
-                        collect(read(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
+                        collect(read_in(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
                     let contributes = !a.policy.contributions.is_empty()
                         || !a.policy.one_time.is_empty()
                         || a.policy.employer.is_some();
@@ -444,8 +450,8 @@ impl UsPack {
                             "A person has one Social Security benefit of their own".to_owned(),
                         ));
                     }
-                    collect(read(&kind.fields, &ent.pack, &format!("entitlements[{i}].entitlement.pack")));
-                    collect(read(&kind.policy_fields, &e.policy.pack, &format!("entitlements[{i}].policy.pack")));
+                    collect(read_in(&kind.fields, &ent.pack, &format!("entitlements[{i}].entitlement.pack")));
+                    collect(read_in(&kind.policy_fields, &e.policy.pack, &format!("entitlements[{i}].policy.pack")));
                 }
             }
         }
@@ -524,6 +530,10 @@ impl Jurisdiction for UsPack {
 
     fn warning_texts(&self) -> &'static [retirecraft_core::WarningText] {
         warning_texts::WARNING_TEXTS
+    }
+
+    fn role_names(&self) -> &'static [(retirecraft_core::model::account::Role, &'static str)] {
+        kinds::ROLE_NAMES
     }
 
     fn regions(&self) -> &[RegionSpec] {

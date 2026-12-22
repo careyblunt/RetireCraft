@@ -553,8 +553,10 @@ fn person_values(out: &mut Out, path: &str, fields: &[FieldSpec], data: &serde_j
 pub fn validate_plan_people(pack: &dyn Jurisdiction, plan: &Plan) -> Vec<Issue> {
     let people: BTreeSet<String> = plan.people.iter().map(|p| p.person.id.clone()).collect();
     let mut found = Vec::new();
+    // A field out of region for the household is ignored; the stored value stays (#626).
+    let regions = plan.regions();
     let mut check = |path: &str, set: &FieldSet, data: &PackData| {
-        found.extend(validate_person_fields(path, set, data, &people));
+        found.extend(validate_person_fields(path, set, &set.data_in_regions(data, &regions), &people));
     };
     check("pack", pack.scenario_fields(), &plan.pack);
     for (i, p) in plan.people.iter().enumerate() {

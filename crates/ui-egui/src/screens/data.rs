@@ -53,6 +53,10 @@ pub struct HouseholdData {
     pub properties: Vec<PropertyItem>,
     /// Its scenarios.
     pub scenarios: Vec<ScenarioItem>,
+    /// The pack's names for its account roles, as `list_kinds` gives them (#595): not part of `get_household`, filled
+    /// in when the screens read the household ([`super::common::read_household`]).
+    #[serde(default)]
+    pub role_names: Vec<RoleName>,
     /// Its shared events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
@@ -68,7 +72,39 @@ pub struct JurisdictionData {
     pub region: Option<String>,
 }
 
+/// The pack's name for one account role, in English: the translation key (#595, #626).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RoleName {
+    /// The role.
+    pub role: Role,
+    /// Its name.
+    pub name: String,
+}
+
+/// What a pack calls accounts of `role`, translated, from its `names`; the interface's own neutral word for a role the
+/// pack does not name (P2: the screens name no country's account types).
+pub fn role_name(names: &[RoleName], role: Role) -> String {
+    use crate::i18n::tr;
+    match names.iter().find(|n| n.role == role) {
+        Some(named) => crate::i18n::tr_text(&named.name),
+        None => match role {
+            Role::PreTaxPension => tr("Pre-tax retirement accounts"),
+            Role::TaxFreeWrapper => tr("Tax-free accounts"),
+            Role::Taxable => tr("Taxable investments"),
+            Role::Cash => tr("Cash"),
+            Role::HealthWrapper => tr("Health accounts"),
+            Role::Other => tr("Other accounts"),
+        }
+        .to_owned(),
+    }
+}
+
 impl HouseholdData {
+    /// What the household's pack calls accounts of `role` ([`role_name`]).
+    pub fn role_name(&self, role: Role) -> String {
+        role_name(&self.role_names, role)
+    }
+
     /// The ids of the property and the loans that events plan to buy and take out, in the household's shared events and
     /// in every scenario's own: a new item must not take one of them.
     pub fn planned_ids(&self) -> (Vec<String>, Vec<String>) {
@@ -1206,6 +1242,9 @@ pub struct EntitlementSpec {
 pub struct Kinds {
     /// The pack's id.
     pub pack: String,
+    /// The pack's names for its account roles (#595).
+    #[serde(default)]
+    pub role_names: Vec<RoleName>,
     /// Its account kinds.
     pub account_kinds: Vec<KindSpec>,
     /// Its entitlement kinds.

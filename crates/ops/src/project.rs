@@ -332,6 +332,10 @@ pub struct FieldOut {
     /// household asks none, and every other form folds them away under "Advanced". Never `true` with `required`.
     #[serde(default)]
     pub advanced: bool,
+    /// The regions the field applies to, by region code (§5.6, #626); empty for every region. A household in none of
+    /// them is not asked the field, and a value already stored for it is kept, not deleted.
+    #[serde(default)]
+    pub regions: Vec<String>,
     /// The options of a choice.
     pub choices: Vec<ChoiceOut>,
     /// The fields of a group.
@@ -832,6 +836,7 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
         max: None,
         required: spec.required,
         advanced: spec.advanced,
+        regions: spec.regions.iter().map(|r| (*r).to_owned()).collect(),
         help: spec.help_key.map(str::to_owned),
         unit: spec.unit_key.map(str::to_owned),
         choices: Vec::new(),

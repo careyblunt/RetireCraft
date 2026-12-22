@@ -100,11 +100,19 @@ pub fn describe_pack(_: &Session, args: Value, _: Option<&RunControl>) -> Result
         "figures_year": year,
         "regions": found.regions(),
         "currency": found.currency(),
+        "role_names": role_names_json(found),
+        "annuity_tax_free_share": found.annuity_tax_free_share(),
         "person_fields": found.person_fields(),
         "scenario_fields": found.scenario_fields(),
         "defaults": defaults,
         "life_expectancy": life,
     }))
+}
+
+/// The pack's names for its account roles, `{role, name}` each, in the pack's order: `role` is the role as the plan
+/// stores it and `name` the English text, the translation key (#595, #626). A role the pack does not name is left out.
+pub(crate) fn role_names_json(pack: &dyn Jurisdiction) -> Value {
+    Value::Array(pack.role_names().iter().map(|(role, name)| json!({ "role": role, "name": name })).collect())
 }
 
 /// The schema of `describe_pack`.

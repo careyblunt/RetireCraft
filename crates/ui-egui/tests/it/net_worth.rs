@@ -603,3 +603,21 @@ fn a_result_whose_household_can_t_be_read_says_so_rather_than_projecting_for_eve
     assert!(!texts.iter().any(|t| t == "Projecting the plan."), "{texts:?}");
     Ok(())
 }
+
+/// #595: the legend's account layers are named in the household's pack's words, as the Accounts chart's groups are.
+#[test]
+fn the_legend_names_the_account_layers_in_the_household_s_packs_words() -> Got<()> {
+    let layers = |id: &str| -> Got<Vec<String>> {
+        let (_dir, mut shell) = crate::accounts::sample_shell(id)?;
+        let (model, _) = model_of(&mut shell)?;
+        Ok(model.series.into_iter().map(|(name, _)| name).collect())
+    };
+    let us = layers(sample::US_ILLINOIS_COUPLE)?;
+    for named in ["Tax-deferred retirement accounts", "Roth accounts"] {
+        assert!(us.iter().any(|n| n == named), "{named} in {us:?}");
+    }
+    assert!(!us.iter().any(|n| n == "Pensions" || n == "Tax-free savings"), "{us:?}");
+    let uk = layers(UK)?;
+    assert!(uk.iter().any(|n| n == "Pensions") && uk.iter().any(|n| n == "Tax-free savings"), "{uk:?}");
+    Ok(())
+}

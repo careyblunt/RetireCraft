@@ -9,7 +9,7 @@
 //! edits before it stay applied.
 
 use super::data::{
-    Boundary, ChangeRow, EventEdge, HouseholdData, HouseholdResult, OfHousehold, WarningItem, Who, args,
+    Boundary, ChangeRow, EventEdge, HouseholdData, HouseholdResult, Kinds, OfHousehold, WarningItem, Who, args,
 };
 use crate::format::{month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -19,6 +19,7 @@ use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
 use crate::shell::{Committed, ShellModel};
+use retirecraft_ops::edit::LIST_KINDS;
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::{OpError, Session};
 use serde_json::Value;
@@ -65,15 +66,26 @@ pub fn read_household(shell: &ShellModel) -> Result<Reading, OpError> {
     };
     let raw = get(shell.session())?;
     if !shell.what_if() {
-        let household: HouseholdResult = read(raw)?;
+        let mut household: HouseholdResult = read(raw)?;
+        household.household.role_names = role_names(shell.session(), id);
         return Ok(Reading { session: shell.session().clone(), household: household.household, what_if: None });
     }
     let copy = Session::without_store();
     let stored = raw.get(HOUSEHOLD_KEY).cloned().unwrap_or(Value::Null);
     copy.hold(serde_json::from_value(stored).map_err(|e| OpError::Internal(e.to_string()))?)?;
     let replayed = replay(&copy, shell.what_if_edits());
-    let household: HouseholdResult = read(get(&copy)?)?;
+    let mut household: HouseholdResult = read(get(&copy)?)?;
+    household.household.role_names = role_names(&copy, id);
     Ok(Reading { session: copy, household: household.household, what_if: Some(replayed) })
+}
+
+/// The pack's names for its account roles, from `list_kinds`; none when they can't be read, so the screens use their
+/// neutral words (the Accounts screen says separately that the pack's kinds could not be read).
+fn role_names(session: &Session, household: &str) -> Vec<super::data::RoleName> {
+    retirecraft_ops::call(session, LIST_KINDS, args(&OfHousehold { household }))
+        .and_then(read::<Kinds>)
+        .map(|kinds| kinds.role_names)
+        .unwrap_or_default()
 }
 
 /// The key of the household in `get_household`'s result.

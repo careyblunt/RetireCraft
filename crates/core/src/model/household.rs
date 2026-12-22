@@ -114,6 +114,15 @@ pub struct Household {
     pub scenarios: Vec<Scenario>,
 }
 
+impl Household {
+    /// The regions the household is in: where it lives and each region any scenario moves it to (§7.7).
+    /// Empty for a pack with no regions. What [`FieldSpec::applies_in`](crate::schema::FieldSpec::applies_in) is asked.
+    pub fn regions(&self) -> Vec<&str> {
+        let moves = self.scenarios.iter().flat_map(|s| s.moves.iter().map(|m| &m.region));
+        self.jurisdiction.region.iter().chain(moves).map(String::as_str).collect()
+    }
+}
+
 /// A scenario's decisions about one person (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]

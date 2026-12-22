@@ -529,15 +529,11 @@ impl AccountsModel {
         self.reading.as_ref().and_then(|r| people_names(&r.household).remove(id)).unwrap_or_else(|| id.to_owned())
     }
 
-    /// A role's name.
-    pub fn role_name(role: Role) -> &'static str {
-        match role {
-            Role::PreTaxPension => tr("Pensions"),
-            Role::TaxFreeWrapper => tr("Tax-free savings"),
-            Role::Taxable => tr("Taxable investments"),
-            Role::Cash => tr("Cash"),
-            Role::HealthWrapper => tr("Health savings"),
-            Role::Other => tr("Other accounts"),
+    /// A role's name: the household's pack's own word for it (#595), or a neutral one.
+    pub fn role_name(&self, role: Role) -> String {
+        match &self.reading {
+            Some(reading) => reading.household.role_name(role),
+            None => super::data::role_name(&[], role),
         }
     }
 
@@ -553,7 +549,7 @@ impl AccountsModel {
                 .iter()
                 .map(|role| {
                     let items = self.accounts().iter().filter(|a| a.role() == *role).map(observed).collect();
-                    (Self::role_name(*role).to_owned(), items)
+                    (self.role_name(*role), items)
                 })
                 .collect(),
             Grouping::Owner => self

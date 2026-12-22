@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::model::account::Role;
 use crate::model::ids::{EntitlementKindId, KindId};
+use crate::pack_data::PackData;
 
 /// A value a condition compares a field with (§5.6).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -127,6 +128,18 @@ pub struct FieldSpec {
     /// advanced field; every other form folds them away under "Advanced". A required field is
     /// never advanced, which [`crate::validation::validate_pack_schemas`] checks.
     pub advanced: bool,
+    /// The regions the field applies to, by region code (§5.6, #626). Empty means every region.
+    /// A household whose region is not listed is not asked the field, and a value already stored
+    /// for it is kept, not deleted. A household with no region is asked every field.
+    pub regions: &'static [&'static str],
+}
+
+impl FieldSpec {
+    /// Whether the field applies to a household in `regions`, its own region and any it moves to:
+    /// the field names no regions, the household has none, or one of them is among those named.
+    pub fn applies_in(&self, regions: &[&str]) -> bool {
+        self.regions.is_empty() || regions.is_empty() || regions.iter().any(|r| self.regions.contains(r))
+    }
 }
 
 /// The fields of one place pack data appears (§5.6).
@@ -134,6 +147,28 @@ pub struct FieldSpec {
 pub struct FieldSet {
     /// The fields, in form order.
     pub fields: Vec<FieldSpec>,
+}
+
+impl FieldSet {
+    /// The fields that apply to a household in `regions` ([`FieldSpec::applies_in`]), in form order.
+    #[must_use]
+    pub fn in_regions(&self, regions: &[&str]) -> FieldSet {
+        FieldSet { fields: self.fields.iter().filter(|f| f.applies_in(regions)).cloned().collect() }
+    }
+
+    /// `data` without the values of the fields that do not apply in `regions`: what a check or a
+    /// run reads, so a field out of region is ignored. The stored data is not changed, so a value
+    /// kept for a field the household is out of region for comes back if the region does.
+    #[must_use]
+    pub fn data_in_regions(&self, data: &PackData, regions: &[&str]) -> PackData {
+        let mut out = data.clone();
+        if let Some(map) = out.0.as_object_mut() {
+            for field in self.fields.iter().filter(|f| !f.applies_in(regions)) {
+                map.remove(field.name);
+            }
+        }
+        out
+    }
 }
 
 /// An account kind a pack offers, with its fields (§5.6, §6.1).

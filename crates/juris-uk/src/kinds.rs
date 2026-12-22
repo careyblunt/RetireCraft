@@ -49,8 +49,27 @@ pub fn regions() -> Vec<RegionSpec> {
     ]
 }
 
+/// The pack's names for its account roles, which the interface groups accounts under (docs/07 §6.1, #595). The UK
+/// has no health account and no kind with the other role, so names neither.
+pub const ROLE_NAMES: &[(Role, &str)] = &[
+    (Role::PreTaxPension, "Pensions"),
+    (Role::TaxFreeWrapper, "Tax-free savings"),
+    (Role::Taxable, "Taxable investments"),
+    (Role::Cash, "Cash"),
+];
+
 fn field(name: &'static str, label_key: &'static str, ty: FieldType, required: bool) -> FieldSpec {
-    FieldSpec { name, label_key, ty, required, shown_when: None, help_key: None, unit_key: None, advanced: false }
+    FieldSpec {
+        name,
+        label_key,
+        ty,
+        required,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions: &[],
+    }
 }
 
 fn money() -> FieldType {
@@ -81,6 +100,7 @@ pub fn person_fields() -> FieldSet {
         fields: vec![
             FieldSpec {
                 advanced: true,
+                regions: &[],
                 help_key: Some(
                     "The tax-free cash you have already taken from pensions since 6 April 2024, which counts against \
                      your lump sum allowance.",
@@ -89,6 +109,7 @@ pub fn person_fields() -> FieldSet {
             },
             FieldSpec {
                 advanced: true,
+                regions: &[],
                 help_key: Some(
                     "Tax-free lump sums already counted against your lump sum and death benefit allowance since 6 \
                      April 2024.",
@@ -102,6 +123,7 @@ pub fn person_fields() -> FieldSet {
             },
             FieldSpec {
                 advanced: true,
+                regions: &[],
                 help_key: Some(
                     "If you took pension benefits before 6 April 2024: the percentage of the lifetime allowance \
                      they used, from your scheme's statements. A quarter of the allowance this used comes off both \
@@ -117,6 +139,7 @@ pub fn person_fields() -> FieldSet {
             },
             FieldSpec {
                 advanced: true,
+                regions: &[],
                 help_key: Some(
                     "The month you first took taxable money flexibly from a pension, if you have. From then on the \
                      money purchase annual allowance applies.",
@@ -135,6 +158,7 @@ pub const RELIEF: &str = "relief";
 fn relief_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some(
             "Your scheme decides this. With relief at source you pay in after tax and the scheme claims basic-rate \
              relief; with net pay your employer takes the contribution before tax. If you don't say, the plan \
@@ -153,6 +177,7 @@ fn relief_field() -> FieldSpec {
 fn crystallised_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some("How much of the balance was already in drawdown on the date of the balance."),
         ..field("crystallised", "Amount already in drawdown", money(), false)
     }
@@ -168,6 +193,7 @@ pub const INTEREST_YIELD: &str = "interest_yield";
 fn dividend_yield_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some(
             "The share of the account's value paid out as dividends each year. Dividends are taxed in the year \
              they are paid, as dividend income.",
@@ -179,6 +205,7 @@ fn dividend_yield_field() -> FieldSpec {
 fn interest_yield_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some(
             "The share of the account's value paid out as interest each year, from bonds or cash held in it. \
              Interest is taxed in the year it is paid, as savings income.",
@@ -195,6 +222,7 @@ pub const ACCESS_METHOD: &str = "access_method";
 fn access_method_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some(
             "With drawdown, tax-free cash comes first and later withdrawals are taxed. With an uncrystallised funds \
              pension lump sum, a quarter of each withdrawal is tax-free. If you don't say, the plan assumes \
@@ -218,6 +246,7 @@ pub const ANNUITY_FALL: &str = "annuity_fall";
 fn annuity_fall_field() -> FieldSpec {
     FieldSpec {
         advanced: true,
+        regions: &[],
         help_key: Some(
             "For an annuity bought from this pension that rises with prices. One whose income can fall by more \
              than the retail prices index starts the money purchase annual allowance. If you don't say, the plan \
@@ -295,6 +324,7 @@ fn growth_fields(name: &'static str, label_key: &'static str, rate_name: &'stati
     [
         FieldSpec {
             advanced: true,
+            regions: &[],
             help_key: Some("If you don't say, the plan assumes it rises with inflation."),
             ..field(
                 name,
@@ -366,6 +396,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                     },
                     FieldSpec {
                         advanced: true,
+                        regions: &[],
                         help_key: Some("Any protected payment shown on your forecast, paid on top of the full rate."),
                         ..field("protected_payment", "Weekly protected payment", money(), false)
                     },
@@ -410,11 +441,13 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                     db_indexation_rate,
                     FieldSpec {
                         advanced: true,
+                        regions: &[],
                         help_key: Some("The share of the pension a surviving partner receives."),
                         ..field("survivor_fraction", "Survivor's pension", rate(), false)
                     },
                     FieldSpec {
                         advanced: true,
+                        regions: &[],
                         help_key: Some("The lump sum the scheme pays for each £1 a year of pension given up."),
                         ..field(
                             "commutation_factor",
@@ -425,6 +458,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                     },
                     FieldSpec {
                         advanced: true,
+                        regions: &[],
                         help_key: Some("A yearly amount paid on top until State Pension age, then stopped."),
                         ..field("bridging_pension", "Bridging pension", money(), false)
                     },
@@ -463,6 +497,7 @@ pub fn scenario_fields() -> FieldSet {
         fields: vec![
             FieldSpec {
                 advanced: true,
+                regions: &[],
                 help_key: Some(
                     "The personal allowance and the basic rate limit are frozen in law until 2030/31. After that the \
                      law indexes them with prices; you can assume instead that they stay frozen.",

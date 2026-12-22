@@ -178,6 +178,7 @@ pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
         if !found.is_empty() {
             return Err(OpError::Invalid(found));
         }
+        check_annuities(&h.jurisdiction.pack, &scenario.annuities)?;
         add(&mut h.scenarios, scenario, |s| &s.id, "scenario")
     })?;
     Ok(added(&id, edited.warnings))
@@ -284,7 +285,10 @@ fn set<T: serde::de::DeserializeOwned>(
     key: &str,
     apply: impl FnOnce(&mut Scenario, T),
 ) -> Result<Value, OpError> {
-    set_in(session, op, args, key, |_, s, v| apply(s, v))
+    set_in(session, op, args, key, |_, s, v| {
+        apply(s, v);
+        Ok(())
+    })
 }
 
 /// As [`set`], for a change that needs the household's pack id.
@@ -293,7 +297,7 @@ fn set_in<T: serde::de::DeserializeOwned>(
     op: &'static str,
     args: Value,
     key: &str,
-    apply: impl FnOnce(&str, &mut Scenario, T),
+    apply: impl FnOnce(&str, &mut Scenario, T) -> Result<(), OpError>,
 ) -> Result<Value, OpError> {
     let Value::Object(mut map) = args else {
         return Err(OpError::BadArgs("the arguments must be an object".to_owned()));
@@ -307,8 +311,7 @@ fn set_in<T: serde::de::DeserializeOwned>(
     }
     let edited = session.edit(op, &household, |h| {
         let pack = h.jurisdiction.pack.clone();
-        apply(&pack, scenario_mut(h, &scenario)?, value);
-        Ok(())
+        apply(&pack, scenario_mut(h, &scenario)?, value)
     })?;
     Ok(added(&scenario, edited.warnings))
 }
@@ -323,6 +326,7 @@ pub fn set_assumptions(session: &Session, args: Value, _: Option<&RunControl>) -
         v.restamp_from(&s.assumptions);
         describe::recite(pack, &s.assumptions, &sent, &mut v);
         s.assumptions = v;
+        Ok(())
     })
 }
 /// `set_drawdown`.
@@ -343,7 +347,29 @@ pub fn set_stress(session: &Session, args: Value, _: Option<&RunControl>) -> Res
 }
 /// `set_annuity_purchases`.
 pub fn set_annuity_purchases(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    set(session, SET_ANNUITY_PURCHASES, args, "annuities", |s, v: Vec<AnnuityEvent>| s.annuities = v)
+    set_in(session, SET_ANNUITY_PURCHASES, args, "annuities", |pack, s, v: Vec<AnnuityEvent>| {
+        check_annuities(pack, &v)?;
+        s.annuities = v;
+        Ok(())
+    })
+}
+
+/// Refuses a purchase that asks for the tax-free share first in a pack that has none ([`Jurisdiction::annuity_tax_free_share`],
+/// #626), rather than leaving the flag to be ignored in silence (rule 15). A pack this build doesn't have is not checked.
+fn check_annuities(pack: &str, purchases: &[AnnuityEvent]) -> Result<(), OpError> {
+    let Some(found) = crate::packs::pack(pack) else { return Ok(()) };
+    if found.annuity_tax_free_share() {
+        return Ok(());
+    }
+    match purchases.iter().enumerate().find(|(_, a)| a.tax_free_first) {
+        Some((n, purchase)) => Err(OpError::BadArgs(format!(
+            "the pack {pack:?} has no tax-free share to take first on an annuity purchase, so `tax_free_first` \
+             must be false (annuity purchase #{} from {:?}); `describe_pack` gives `annuity_tax_free_share`",
+            n + 1,
+            purchase.from
+        ))),
+        None => Ok(()),
+    }
 }
 /// `set_moves`.
 pub fn set_moves(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
@@ -474,7 +500,7 @@ pub fn set_annuity_purchases_schema() -> Value {
     set_schema(
         "annuities",
         json!("array"),
-        "The scenario's whole list of annuity purchases, replacing it; empty for none.",
+        "The scenario's whole list of annuity purchases, replacing it; empty for none. A purchase may set `tax_free_first` only where the pack's `annuity_tax_free_share` (`describe_pack`) is true; for any other pack the call is refused.",
     )
 }
 /// The schema of `set_moves`.
