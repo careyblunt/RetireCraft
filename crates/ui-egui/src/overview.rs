@@ -413,6 +413,10 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
         }
     }
     dates.sort_by_key(|d| d.month);
+    // A date before the plan starts is past: left out, as the rest of the screen speaks of what is ahead.
+    if let Some(start) = output.periods.first().and_then(|p| month_of(&p.start)) {
+        dates.retain(|d| d.month >= start);
+    }
     dates
 }
 

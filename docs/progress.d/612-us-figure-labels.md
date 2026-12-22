@@ -1,0 +1,1 @@
+- **US figures labelled in words (#612).** The US pack now gives its `figure_info` for the `us.`-prefixed names scheduled changes use, so Preferences > Figures labels every US change of law in words, not by id; the figures screen and ops label tests cover a US household.

@@ -52,6 +52,23 @@ fn get_figures_and_check_figures_read_as_the_screens_typed_results() -> Got<()> 
 }
 
 #[test]
+fn the_us_figures_and_changes_of_law_are_labelled_in_words_not_by_id() -> Got<()> {
+    let (_dir, mut shell) = crate::accounts::sample_shell(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    let model = screen(&mut shell);
+    let rows = model.rows();
+    assert!(!rows.is_empty(), "the tax year's figures are shown");
+    assert!(rows.iter().all(|r| r.label != r.id && !r.label.contains('_')), "{rows:?}");
+    let scheduled = model.scheduled();
+    assert!(!scheduled.is_empty(), "the changes of law the pack lists");
+    // Every change of law reads in words: no label is an id, the pack's prefix or a name with underscores.
+    assert!(
+        scheduled.iter().all(|s| !s.label.contains('_') && !s.label.starts_with("us.") && !s.source.is_empty()),
+        "{scheduled:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_edit_round_trips_through_the_ops_and_save_and_back_to_the_built_in_value() -> Got<()> {
     let (dir, mut shell) = uk_shell()?;
     let mut model = screen(&mut shell);

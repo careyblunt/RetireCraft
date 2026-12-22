@@ -43,7 +43,7 @@ pub enum TileStatus {
     Count(String),
     /// Something the task covers stops a run or raises a warning: the reason, in a few words.
     Attention(String),
-    /// The task can't be done yet: what it needs first, as the whole line, such as "Needs a pension pot first". The
+    /// The task can't be done yet: what it needs first, as the whole line, such as "Needs a pension pot or retirement account first". The
     /// tile is still offered, and its task says how to get it (#466 review).
     Needs(String),
 }
