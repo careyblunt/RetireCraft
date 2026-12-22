@@ -417,6 +417,12 @@ impl Anchor {
 }
 
 impl IncomeModel {
+    /// Whether a task open here holds something typed that is not confirmed, and still belongs where the shell is
+    /// now (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        self.place == TaskPlace::of(shell) && self.typed()
+    }
+
     /// Reads the household, the pack's person fields, and the current scenario's timeline again
     /// when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {

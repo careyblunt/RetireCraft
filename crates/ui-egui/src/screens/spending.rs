@@ -106,6 +106,14 @@ pub struct SpendingModel {
 }
 
 impl SpendingModel {
+    /// Whether a task open here holds something typed that is not confirmed, and still belongs where the shell is
+    /// now: a task left on a screen not shown since the household or the mode changed counts for nothing (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        self.place == TaskPlace::of(shell)
+            && (self.task.as_ref().is_some_and(ExpenseTask::changed)
+                || self.search.as_ref().is_some_and(SearchTask::changed)
+                || self.rule_task.as_ref().is_some_and(RuleTask::changed))
+    }
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.close_search_if_moved(shell);

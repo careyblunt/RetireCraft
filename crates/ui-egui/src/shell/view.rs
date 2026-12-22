@@ -49,7 +49,7 @@ use craft::ui::contract::{
     ActivateOn, Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign,
     Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
-use craft::ui::dialog::UnsavedChangesDialog;
+use craft::ui::dialog::{PromptChoice, StandardPrompt, UnsavedChangesDialog};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::form::Field;
@@ -288,6 +288,20 @@ impl Shell {
         self.intents.push(intent);
     }
 
+    /// Whether a task or form open on any screen holds something typed that is not confirmed, and still belongs to
+    /// the household and mode shown now.
+    fn typed(&self) -> bool {
+        let model = &self.model;
+        self.accounts.model.typed_at(model)
+            || self.home_debts.model.typed_at(model)
+            || self.income.model.typed_at(model)
+            || self.spending.model.typed_at(model)
+            || self.events.model.typed_at(model)
+            || self.household.model.typed_at(model)
+            || self.scenarios.model.typed_at(model)
+            || self.withdrawals.model.typed_at(model)
+    }
+
     /// The app's settings as the user changed them on the Settings screen, once: the app saves and applies them.
     pub fn take_preferences(&mut self) -> Option<Preferences> {
         self.settings.model.take_change()
@@ -352,6 +366,7 @@ impl Shell {
         // The unsaved-changes question holds the focus until it is answered: F6 does not take it out of the dialog.
         if let Some(forward) = step
             && self.model.pending().is_none()
+            && self.model.closing().is_none()
             && self.model.managing().is_none()
         {
             self.cycle(&ctx, forward);
@@ -361,6 +376,10 @@ impl Shell {
         }
         self.model.poll();
         self.effects(&ctx);
+        // After the screens are drawn and what they asked for is done, so a task confirmed or closed in this frame
+        // is not counted when the window is closed in the next (#417).
+        self.model.set_typed(self.typed());
+        self.model.set_creating(self.create.typed());
     }
 
     /// Carries out an intent, with what it means for the focus.
@@ -701,6 +720,11 @@ impl Shell {
         let view = self.model.view();
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
+        let closing = self.model.closing().map(str::to_owned);
+        let leaving = self.model.leaving_asked();
+        let dropped_on_open = self.model.dropped();
+        let dropped_on_close = self.model.dropped_on_close();
+        let saves = self.model.unsaved();
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
         outline::screen_heading(ui, view.heading(), &mut self.keep.focus_screen);
         let mut shown = Stack::new().show(ui, |ui, _| {
@@ -843,20 +867,33 @@ impl Shell {
             self.model.ask_form(form);
         }
         if let Some(name) = pending {
-            let answer = UnsavedChangesDialog::new(CloseScope::Close, name.clone())
-                .message(trf(
+            let words = Words {
+                scope: CloseScope::Close,
+                unsaved: trf(
                     "{household} has unsaved changes. Save them before another household is opened?",
                     &[("household", &name)],
-                ))
-                .show(ui)
-                .answer;
-            if let Some(answer) = answer {
-                let answer = match answer.answer {
-                    CloseAnswer::Save => OpenAnswer::Save,
-                    CloseAnswer::DontSave => OpenAnswer::DontSave,
-                    CloseAnswer::Cancel => OpenAnswer::Cancel,
-                };
+                ),
+                title: tr("Open another household").to_owned(),
+                dropping: tr("Opening another household drops work that is not saved:").to_owned(),
+                proceed: tr("Open").to_owned(),
+            };
+            if let Some(answer) = ask_leaving(ui, leaving, &name, &words, &dropped_on_open, saves) {
                 drawn.intents.push(Intent::AnswerOpen(answer));
+            }
+        }
+        if let Some(name) = closing {
+            let words = Words {
+                scope: CloseScope::Quit,
+                unsaved: trf(
+                    "{household} has unsaved changes. Save them before the window closes?",
+                    &[("household", &name)],
+                ),
+                title: tr("Close the window").to_owned(),
+                dropping: tr("Closing the window drops work that is not saved:").to_owned(),
+                proceed: tr("Close").to_owned(),
+            };
+            if let Some(answer) = ask_leaving(ui, leaving, &name, &words, &dropped_on_close, saves) {
+                drawn.intents.push(Intent::AnswerClose(answer));
             }
         }
         if let Some(managing) = self.model.managing().cloned()
@@ -1755,6 +1792,62 @@ pub fn next_region(available: &[Region], here: Option<Region>, forward: bool) ->
         })
         .filter_map(|index| all.get(index).copied())
         .find(|region| available.contains(region))
+}
+
+/// The words of a question asked before the window closes or another household opens.
+struct Words {
+    scope: CloseScope,
+    /// What it says when something is unsaved, before the lines of what else is dropped.
+    unsaved: String,
+    title: String,
+    /// What it says when only work that Save does not write is dropped.
+    dropping: String,
+    /// The button that goes on, in that case.
+    proceed: String,
+}
+
+/// The question before closing the window or opening another household, drawn in the dialog's own words: with
+/// something unsaved, Save, Don't Save and Cancel; with only work dropped that Save does not write, `proceed` and
+/// Cancel, since there is nothing to save. Each thing dropped is a line of its own.
+fn ask_leaving(
+    ui: &mut Ui,
+    serial: u64,
+    name: &str,
+    words: &Words,
+    dropped: &[String],
+    unsaved: bool,
+) -> Option<OpenAnswer> {
+    if !unsaved && !dropped.is_empty() {
+        let prompt = dropped
+            .iter()
+            .fold(StandardPrompt::custom(words.dropping.clone()), |prompt, line| prompt.paragraph(line.clone()));
+        // The prompt keeps whether it is open under its place in the page: each showing gets a place of its own, so it
+        // opens afresh, with the focus, whatever became of the one before.
+        let answer = ui
+            .push_id(("retirecraft.leaving.drops", serial), |ui| {
+                prompt
+                    .title(words.title.clone())
+                    .button(PromptChoice::Proceed, words.proceed.clone())
+                    .button(PromptChoice::Cancel, tr("Cancel"))
+                    // Enter and Escape keep the work: dropping it takes a deliberate choice.
+                    .default_choice(PromptChoice::Cancel)
+                    .show(ui)
+                    .answer
+            })
+            .inner?;
+        return Some(if answer.choice == PromptChoice::Proceed { OpenAnswer::DontSave } else { OpenAnswer::Cancel });
+    }
+    let message = dropped.iter().fold(words.unsaved.clone(), |text, line| format!("{text}\n{line}"));
+    let answer = ui
+        .push_id(("retirecraft.leaving.unsaved", serial), |ui| {
+            UnsavedChangesDialog::new(words.scope, name.to_owned()).message(message).show(ui).answer
+        })
+        .inner?;
+    Some(match answer.answer {
+        CloseAnswer::Save => OpenAnswer::Save,
+        CloseAnswer::DontSave => OpenAnswer::DontSave,
+        CloseAnswer::Cancel => OpenAnswer::Cancel,
+    })
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@ use crate::screenshot::Capture;
 use crate::script::Script;
 use crate::settings::Prefs;
 use craft::behavior::placement::Defaults;
-use craft::egui::{Context, Ui};
+use craft::egui::{Context, Ui, ViewportId};
 use craft::host::{AppInfo, Host};
 use craft::i18n::{CalendarDate, DateTime, Direction, Lang, Region, TimeZone};
 use craft::settings::{LoadReport, SaveStatus, SettingsError, SettingsStore, SharedSettings};
@@ -15,6 +15,7 @@ use craft::theme::{ModeChoice, Rgba};
 use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::RootEnv;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use craft::ui::tabs::TextTabLook;
@@ -53,6 +54,8 @@ pub struct App {
     notes: Vec<String>,
     /// Whether the last save of the settings failed.
     save_failed: bool,
+    /// Whether the answer to the question asked at close let the window close: the close it sends is not asked again.
+    close_cleared: bool,
     mode: ModeChoice,
     /// Whether the charts draw fill patterns (#556): the setting, else what the run chose.
     patterns: bool,
@@ -119,6 +122,7 @@ impl App {
             store,
             notes: crate::settings::problems(report),
             save_failed: false,
+            close_cleared: false,
             mode,
             patterns,
             lang,
@@ -256,6 +260,11 @@ impl ShellApp for App {
     }
 
     fn logic(&mut self, ctx: &Context) {
+        // An answer to the question asked at close that lets the window close: close it through the close path again.
+        if self.shell.model.take_close_cleared() {
+            self.close_cleared = true;
+            WindowHost::of(ctx).act(ViewportId::ROOT, WindowAction::Close);
+        }
         if let Some(script) = &mut self.script {
             script.step(ctx, &self.shell.model);
         }
@@ -286,6 +295,14 @@ impl ShellApp for App {
     }
 
     fn close_requested(&mut self) -> CloseDecision {
+        // Households with unsaved changes are asked about first: the window stays open, brought forward, while the
+        // shell shows the question, and `logic` closes it once the answer allows (#417).
+        // An answer that allowed the close lets one through, and is used up: a close that is refused later is asked
+        // about again. A screenshot run ends by closing the window and has no one to ask.
+        let cleared = std::mem::take(&mut self.close_cleared);
+        if !cleared && self.capture.is_none() && !self.shell.model.ask_close() {
+            return CloseDecision::Hold;
+        }
         // A failed save leaves the old file as it was; there is no one to ask at close, and nothing else is unsaved.
         if let Err(error) = self.flush() {
             eprintln!("{}", trf("Your settings could not be saved: {error}", &[("error", &error.to_string())]));

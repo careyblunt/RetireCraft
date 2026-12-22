@@ -2220,3 +2220,306 @@ fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_corn
         );
     }
 }
+
+#[test]
+fn closing_the_window_with_nothing_unsaved_does_not_ask() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    assert!(model.ask_close(), "no household open and nothing unsaved: the window closes at once");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    assert!(model.ask_close(), "an open household with no change closes at once too");
+    assert!(model.closing().is_none() && !model.take_close_cleared());
+}
+
+#[test]
+fn closing_the_window_with_unsaved_changes_asks_and_each_answer_decides() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+
+    assert!(!model.ask_close(), "the window waits for an answer");
+    assert!(model.closing().is_some_and(|names| !names.is_empty()), "the question names the household");
+    assert!(!model.take_close_cleared(), "and does not close meanwhile");
+
+    model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+    assert_eq!((model.closing().is_none(), model.unsaved()), (true, true), "Cancel keeps the window and the changes");
+    assert!(!model.take_close_cleared());
+
+    assert!(!model.ask_close(), "closing again asks again");
+    model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(model.take_close_cleared(), "Don't Save lets it close");
+    assert!(!model.take_close_cleared(), "once");
+    let kept = Store::new(dir.path()).load("first").expect("the household reads").household;
+    assert_ne!(kept.scenarios[0].name, "Changed", "and wrote nothing");
+
+    assert!(!model.ask_close());
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared(), "Save lets it close once everything is written");
+    assert!(!model.unsaved(), "the change is on disk");
+}
+
+#[test]
+fn closing_the_window_names_every_household_with_unsaved_changes_including_one_renamed_on_start() {
+    use retirecraft_ui::shell::model::{Manage, ManageAnswer};
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    model.apply(Intent::Manage(Manage::Rename, "second".to_owned()));
+    model.apply(Intent::AnswerManage(ManageAnswer::Rename("Renamed on Start".to_owned())));
+
+    assert!(!model.ask_close());
+    let names = model.closing().unwrap_or_default().to_owned();
+    assert!(names.contains("Renamed on Start"), "the household renamed while not open is named: {names}");
+    assert!(names.contains(model.household_name().unwrap_or("?")), "and so is the open one: {names}");
+
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared());
+    let second = Store::new(dir.path()).load("second").expect("the household reads").household;
+    assert_eq!(second.name, "Renamed on Start", "Save wrote the household that was not open");
+}
+
+#[test]
+fn a_save_at_close_that_fails_keeps_the_window_open_and_asks_again() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    // Another program writes the file, so this session's save is refused.
+    let store = Store::new(dir.path());
+    let mut elsewhere = sample::household().expect("the sample");
+    elsewhere.id = "first".to_owned();
+    elsewhere.name = "Changed in another program".to_owned();
+    let hash = store.load("first").expect("reads").hash;
+    store.save(&elsewhere, Some(&hash)).expect("written");
+    model.take_toasts();
+    assert!(!model.ask_close());
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(!model.take_close_cleared(), "a failed save keeps the window open");
+    assert!(model.closing().is_none());
+    assert!(model.take_toasts().iter().any(|t| t.kind == ToastKind::Error), "and the error is shown");
+    assert!(model.unsaved());
+    assert!(!model.ask_close(), "closing again asks again");
+    model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(model.take_close_cleared());
+}
+
+#[test]
+fn closing_and_opening_say_what_they_drop_that_save_does_not_write() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    assert!(model.dropped().is_empty());
+
+    // Only what-if edits: nothing is unsaved, yet closing asks, and says so.
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.5).expect("the edit is taken");
+    assert!(!model.unsaved(), "the what-if mode's edits are not in the session");
+    assert!(!model.ask_close(), "the window asks");
+    assert_eq!(model.dropped(), vec![tr("What-if edits are not saved.").to_owned()]);
+    model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    assert!(model.pending().is_some(), "opening another household asks too, and drops the same work");
+    model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+    model.apply(Intent::DiscardWhatIf);
+
+    // Only typing that was not confirmed.
+    model.set_typed(true);
+    assert!(!model.unsaved());
+    assert!(!model.ask_close(), "the window asks");
+    assert_eq!(model.dropped(), vec![tr("What was typed and not yet confirmed is not saved.").to_owned()]);
+    model.apply(Intent::AnswerClose(OpenAnswer::Save));
+    assert!(model.take_close_cleared(), "Save writes the real changes, of which there are none, and lets it close");
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    assert!(model.pending().is_some(), "opening another household asks too");
+    model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+
+    model.set_typed(false);
+    assert!(model.ask_close(), "with nothing typed or held it closes at once");
+}
+
+/// Whether a node of the window's tree is named `name`.
+fn named(window: &Fixture, name: &str) -> bool {
+    window.tree().update().nodes.iter().any(|(_, node)| node.label() == Some(name))
+}
+
+/// Whether a node of the window's tree has `text` in its name: a question's message, whose lines may share a node.
+fn mentions(window: &Fixture, text: &str) -> bool {
+    window.tree().update().nodes.iter().any(|(_, node)| node.label().is_some_and(|label| label.contains(text)))
+}
+
+/// Whether the question offers to save: its Save and Don't Save, which Windows words as Yes and No.
+fn offers_save(window: &Fixture) -> bool {
+    (named(window, "Save") && named(window, "Don't Save")) || (named(window, "Yes") && named(window, "No"))
+}
+
+type Held = (tempfile::TempDir, Fixture, Rc<RefCell<Shell>>);
+
+/// A household of a data folder with a what-if edit held, in a window, and a real change unsaved when `unsaved`.
+fn held(unsaved: bool) -> Result<Held, Box<dyn std::error::Error>> {
+    let (dir, mut model) = two_households()?;
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    if !unsaved {
+        model.apply(Intent::Save);
+    }
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.5)?;
+    let (window, shell) = window_of(model);
+    Ok((dir, window, shell))
+}
+
+#[test]
+fn the_close_question_offers_save_only_when_something_is_unsaved() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    // A real unsaved change as well: Save, Don't Save and Cancel, and the line.
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(!mentions(&window, "Closing the window drops work that is not saved:"));
+    assert!(offers_save(&window) && named(&window, "Cancel"));
+    assert!(mentions(&window, "What-if edits are not saved."), "the line is there as well");
+    shell.borrow_mut().model.apply(Intent::AnswerClose(OpenAnswer::Cancel));
+
+    // Only the what-if edit is held: nothing to save.
+    let (_dir, mut window, shell) = held(false)?;
+    assert!(!shell.borrow().model.unsaved());
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(mentions(&window, "Closing the window drops work that is not saved:"), "it says what is dropped");
+    assert!(mentions(&window, "What-if edits are not saved."));
+    assert!(named(&window, "Close") && named(&window, "Cancel"), "Close and Cancel");
+    assert!(!offers_save(&window), "there is nothing to save");
+    shell.borrow_mut().model.apply(Intent::AnswerClose(OpenAnswer::DontSave));
+    assert!(shell.borrow_mut().model.take_close_cleared(), "Close goes on");
+    Ok(())
+}
+
+#[test]
+fn the_open_question_offers_open_only_when_nothing_is_unsaved() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    window.idle(4);
+    assert!(offers_save(&window), "unsaved as well: the three answers");
+    assert!(mentions(&window, "What-if edits are not saved."));
+    shell.borrow_mut().model.apply(Intent::AnswerOpen(OpenAnswer::Cancel));
+
+    let (_dir, mut window, shell) = held(false)?;
+    shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    window.idle(4);
+    assert!(mentions(&window, "Opening another household drops work that is not saved:"));
+    assert!(mentions(&window, "What-if edits are not saved."));
+    assert!(named(&window, "Open") && named(&window, "Cancel") && !offers_save(&window));
+    shell.borrow_mut().model.apply(Intent::AnswerOpen(OpenAnswer::DontSave));
+    assert_eq!(shell.borrow().model.household(), Some("second"), "Open goes on");
+    Ok(())
+}
+
+#[test]
+fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typed_in() {
+    use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
+    use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
+    use retirecraft_ui::shell::model::create::{CreateForm, CreateIntent};
+    let mut model = with_sample();
+
+    let mut plans = ScenariosModel::default();
+    plans.refresh(&model);
+    plans.apply(&mut model, ScenariosIntent::OpenClone(sample::SCENARIO.to_owned()));
+    assert!(!plans.typed_at(&model), "a form opened with nothing typed counts for nothing");
+    plans.apply(&mut model, ScenariosIntent::EditClone("A copy".to_owned()));
+    assert!(plans.typed_at(&model), "the copy's name typed");
+
+    let mut withdrawals = WithdrawalsModel::default();
+    withdrawals.refresh(&model);
+    withdrawals.apply(&mut model, WithdrawalsIntent::OpenConversion);
+    assert!(!withdrawals.typed_at(&model));
+    withdrawals.apply(&mut model, WithdrawalsIntent::OpenPhase);
+    assert!(!withdrawals.typed_at(&model), "a phase opened with no name");
+    withdrawals.apply(
+        &mut model,
+        WithdrawalsIntent::EditPhase(retirecraft_ui::screens::withdrawals::PhaseDraft {
+            name: "Early".to_owned(),
+            start: None,
+        }),
+    );
+    assert!(withdrawals.typed_at(&model), "a phase named");
+    // Any field of a draft counts, compared with the draft as it opened: a move to a region, a phase start.
+    withdrawals.apply(&mut model, WithdrawalsIntent::ClosePhase);
+    assert!(!withdrawals.typed_at(&model));
+    plans.apply(&mut model, ScenariosIntent::CloseClone);
+    plans.apply(&mut model, ScenariosIntent::OpenMove);
+    assert!(!plans.typed_at(&model), "a move opened and left as it is");
+    plans.apply(
+        &mut model,
+        ScenariosIntent::EditMove(retirecraft_ui::screens::scenarios::MoveDraft {
+            region: "eng".to_owned(),
+            ..Default::default()
+        }),
+    );
+    assert!(plans.typed_at(&model), "a move whose region was changed");
+
+    let mut form = CreateForm::open(model.session());
+    assert!(!form.typed());
+    form.apply(model.session(), CreateIntent::SetName("New household".to_owned()));
+    assert!(form.typed(), "the new household's name typed");
+
+    // Another household is open now: the forms of the one before count for nothing.
+    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
+    assert!(!plans.typed_at(&model) && !withdrawals.typed_at(&model));
+
+    // The model says each in a line of its own, the new household's apart.
+    model.set_creating(true);
+    assert!(!model.ask_close());
+    assert_eq!(model.dropped_on_close(), vec![tr("The new household being filled in is not created.").to_owned()]);
+    assert!(model.dropped().is_empty(), "opening a household leaves the form for a new one alone");
+}
+
+#[test]
+fn the_drop_only_question_answered_by_keyboard_keeps_the_work_and_opens_again() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_dir, mut window, shell) = held(false)?;
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(focused_name(&window).starts_with("Cancel"), "Cancel takes the focus");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(
+        shell.borrow().model.closing().is_none() && !shell.borrow_mut().model.take_close_cleared(),
+        "Enter keeps the work"
+    );
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(named(&window, "Close") && named(&window, "Cancel"));
+    let again = focused_name(&window);
+    assert!(again.starts_with("Cancel"), "Cancel takes the focus again: {again:?}");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(
+        shell.borrow().model.closing().is_none() && !shell.borrow_mut().model.take_close_cleared(),
+        "Escape keeps the work"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_save_question_answered_cancel_opens_again_with_the_focus() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(shell.borrow().model.closing().is_none());
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(offers_save(&window));
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(shell.borrow().model.closing().is_none(), "Escape answers the second showing too");
+    Ok(())
+}
+
+#[test]
+fn the_open_question_asked_twice_takes_the_focus_and_answers_to_escape_each_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(false)?;
+    for showing in 1..=2 {
+        shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+        window.idle(4);
+        assert!(focused_name(&window).starts_with("Cancel"), "showing {showing}: {}", focused_name(&window));
+        window.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(shell.borrow().model.pending().is_none(), "showing {showing}: Escape answers it");
+        assert_eq!(shell.borrow().model.household(), Some("first"), "and keeps the household open");
+    }
+    Ok(())
+}

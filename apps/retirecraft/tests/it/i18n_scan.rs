@@ -173,6 +173,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.task.heading",
     "retirecraft.task.top",
     "retirecraft.task.discard",
+    "retirecraft.leaving.drops",
+    "retirecraft.leaving.unsaved",
     // The id the Events task "Change a shared event in this plan" keeps its questions under (#507).
     "retirecraft.events.override.ask",
     // The key the Events hub keeps its table's "About this chart" fold under (#510).

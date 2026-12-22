@@ -180,6 +180,8 @@ pub struct WithdrawalsModel {
     /// Why the pack's targets or conversion pairs could not be read.
     lists_error: Option<String>,
     new_phase: Option<PhaseDraft>,
+    /// The phase as its form opened, which what is typed is compared with.
+    phase_opened: Option<PhaseDraft>,
     new_conversion: Option<ConversionDraft>,
     problem: Option<String>,
     warnings: Vec<Said>,
@@ -188,6 +190,13 @@ pub struct WithdrawalsModel {
 }
 
 impl WithdrawalsModel {
+    /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
+        here && (self.new_phase.is_some() && self.new_phase != self.phase_opened
+            || self.new_conversion.as_ref().is_some_and(|draft| *draft != ConversionDraft::default()))
+    }
+
     /// Reads the household and what the pack offers again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);
@@ -411,6 +420,7 @@ impl WithdrawalsModel {
                     !matches!(self.current().map(|s| &s.drawdown), Some(DrawdownData::Phased(p)) if !p.is_empty());
                 let start = first.then_some(PhaseStartData::Boundary(Boundary::PlanStart));
                 self.new_phase = Some(PhaseDraft { name: String::new(), start });
+                self.phase_opened = self.new_phase.clone();
                 self.problem = None;
             }
             WithdrawalsIntent::ClosePhase => {

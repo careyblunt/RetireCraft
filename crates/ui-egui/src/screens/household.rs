@@ -137,6 +137,11 @@ pub struct HouseholdModel {
 }
 
 impl HouseholdModel {
+    /// Whether a task open here holds something typed that is not confirmed, and still belongs where the shell is
+    /// now: a task left on a screen not shown since the household or the mode changed counts for nothing (#417).
+    pub fn typed_at(&self, shell: &ShellModel) -> bool {
+        self.place == TaskPlace::of(shell) && (self.task.as_ref().is_some_and(HouseholdTask::changed))
+    }
     /// Reads the household and the pack's person fields again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);

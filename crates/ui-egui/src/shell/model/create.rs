@@ -407,6 +407,8 @@ pub struct CreateForm {
     packs: Vec<String>,
     described: Result<Described, String>,
     draft: Draft,
+    /// The draft as the form opened, with the pack chosen: what [`CreateForm::typed`] compares with.
+    opened: Draft,
     step: Step,
     /// The life expectancy default of each person, by index: `None` while their year of birth is not known.
     life: Vec<Option<Option<LifeDefault>>>,
@@ -463,6 +465,7 @@ impl CreateForm {
         let mut form = CreateForm {
             packs,
             described: Err(tr("This build offers no country a household can be created in.").to_owned()),
+            opened: draft.clone(),
             draft,
             step: Step::Household,
             life: vec![None],
@@ -475,7 +478,13 @@ impl CreateForm {
         if !pack.is_empty() {
             form.choose_pack(session, pack);
         }
+        form.opened = form.draft.clone();
         form
+    }
+
+    /// Whether anything was typed or chosen since the form opened.
+    pub fn typed(&self) -> bool {
+        self.draft != self.opened
     }
 
     /// The packs offered, by id.

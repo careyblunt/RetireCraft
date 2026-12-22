@@ -67,7 +67,7 @@ pub enum Source {
     Stored(String),
 }
 
-/// The answer to "save the changes first?" when another household is opened.
+/// The answer to "save the changes first?" when another household is opened or the window is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OpenAnswer {
     /// Save the open household, then open the other.
@@ -89,6 +89,9 @@ pub enum Intent {
     Open(Source),
     /// Answer the unsaved-changes question of an open.
     AnswerOpen(OpenAnswer),
+    /// Answer the unsaved-changes question asked when the window is closed (#417): Save and Don't Save let it close,
+    /// Cancel keeps it open.
+    AnswerClose(OpenAnswer),
     /// Make a scenario of the open household the current one.
     SelectScenario(String),
     /// Save what the session holds unsaved: the open household and any figures changed.
@@ -365,6 +368,18 @@ pub struct ShellModel {
     toasts: Vec<ToastMsg>,
     announcements: Vec<String>,
     pending: Option<PendingOpen>,
+    /// The names of the households with unsaved changes, while the question asked when the window is closed waits for
+    /// an answer (#417).
+    closing: Option<String>,
+    /// Whether the answer to that question lets the window close: the app takes it once and closes the window.
+    close_cleared: bool,
+    /// Whether a task open holds something typed that is not confirmed: the view says so each frame (#417).
+    typed: bool,
+    /// Whether Start's form for a new household has something typed in it that is not created.
+    creating: bool,
+    /// How many times a question about leaving was asked, for the window and for opening: each showing is a place of
+    /// its own in the view, so it opens afresh with the focus (rule 21).
+    leaving_asked: u64,
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
@@ -494,6 +509,11 @@ impl ShellModel {
             toasts: Vec::new(),
             announcements: Vec::new(),
             pending: None,
+            closing: None,
+            close_cleared: false,
+            typed: false,
+            creating: false,
+            leaving_asked: 0,
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -849,6 +869,80 @@ impl ShellModel {
     /// The unsaved-changes question waiting for an answer.
     pub fn pending(&self) -> Option<&PendingOpen> {
         self.pending.as_ref()
+    }
+
+    /// The names of the households with unsaved changes while the question asked when the window is closed waits for
+    /// an answer.
+    pub fn closing(&self) -> Option<&str> {
+        self.closing.as_deref()
+    }
+
+    /// Whether the window is asked to close and may: nothing is unsaved. With changes unsaved, it asks the question
+    /// (any question about opening a household is dropped, as the window closing is the later request) and says no
+    /// until [`ShellModel::take_close_cleared`] says the answer lets it close (#417).
+    pub fn ask_close(&mut self) -> bool {
+        if !self.asks(true) {
+            return true;
+        }
+        if self.pending.is_some() {
+            self.answer_open(OpenAnswer::Cancel);
+        }
+        self.closing = Some(self.unsaved_names());
+        self.leaving_asked += 1;
+        false
+    }
+
+    /// Says whether a task open holds something typed that is not confirmed (the view reads it off its screens).
+    pub fn set_typed(&mut self, typed: bool) {
+        self.typed = typed;
+    }
+
+    /// Says whether Start's form for a new household has something typed in it.
+    pub fn set_creating(&mut self, creating: bool) {
+        self.creating = creating;
+    }
+
+    /// Whether leaving the household, or closing the window, asks first: something is unsaved, or work that Save does
+    /// not write would be dropped (#417).
+    fn asks(&self, closing: bool) -> bool {
+        self.unsaved() || !self.dropped_lines(closing).is_empty()
+    }
+
+    /// How many questions about leaving were asked: the showing of the one on the screen is keyed by it.
+    pub fn leaving_asked(&self) -> u64 {
+        self.leaving_asked
+    }
+
+    /// What opening another household drops that Save does not write, each as a line of the question: the what-if
+    /// mode's held edits, and what was typed in a task or form and not confirmed. Start's form for a new household is
+    /// left alone by an open.
+    pub fn dropped(&self) -> Vec<String> {
+        self.dropped_lines(false)
+    }
+
+    /// What closing the window drops that Save does not write: [`ShellModel::dropped`] and the form for a new
+    /// household.
+    pub fn dropped_on_close(&self) -> Vec<String> {
+        self.dropped_lines(true)
+    }
+
+    fn dropped_lines(&self, closing: bool) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.what_if_edits().is_empty() {
+            lines.push(tr("What-if edits are not saved.").to_owned());
+        }
+        if self.typed {
+            lines.push(tr("What was typed and not yet confirmed is not saved.").to_owned());
+        }
+        if closing && self.creating {
+            lines.push(tr("The new household being filled in is not created.").to_owned());
+        }
+        lines
+    }
+
+    /// Whether the answer to the question asked at close lets the window close, once.
+    pub fn take_close_cleared(&mut self) -> bool {
+        std::mem::take(&mut self.close_cleared)
     }
 
     /// What the session holds unsaved and can undo and redo, through `session_status`.
@@ -1665,6 +1759,7 @@ impl ShellModel {
             ),
             Intent::Open(source) => self.ask_open(source),
             Intent::AnswerOpen(answer) => self.answer_open(answer),
+            Intent::AnswerClose(answer) => self.answer_close(answer),
             Intent::SelectScenario(id) => self.select_scenario(&id),
             Intent::Save => self.save(),
             Intent::Undo => self.replay(history::UNDO),
@@ -1747,13 +1842,14 @@ impl ShellModel {
 
     /// Opens `source`, or first asks about the open household's unsaved changes.
     fn ask_open(&mut self, source: Source) {
-        if self.unsaved() {
+        if self.asks(false) {
             // A household that will not open is said now, not after the question (#164).
             if self.load(&source).is_none() {
                 return;
             }
             let name = self.unsaved_names();
             self.pending = Some(PendingOpen { source, name });
+            self.leaving_asked += 1;
         } else {
             self.open_now(source);
         }
@@ -1783,6 +1879,21 @@ impl ShellModel {
                     return;
                 }
                 self.open_now(pending.source);
+            }
+        }
+    }
+
+    fn answer_close(&mut self, answer: OpenAnswer) {
+        if self.closing.take().is_none() {
+            return;
+        }
+        match answer {
+            OpenAnswer::Cancel => {}
+            OpenAnswer::DontSave => self.close_cleared = true,
+            OpenAnswer::Save => {
+                self.save_now();
+                // A save that left changes unsaved keeps the window open, with the error toast said.
+                self.close_cleared = !self.unsaved();
             }
         }
     }
@@ -1922,6 +2033,8 @@ impl ShellModel {
         }
         self.landing = Some(View::Income);
         self.created = Some(name);
+        // The form it was filled in on is spent: opening what it made drops nothing of it.
+        self.creating = false;
         self.ask_open(Source::Stored(id.clone()));
         // Opened, or not opened and said why: only a question still open keeps where it is to land.
         if self.pending.is_none() {
