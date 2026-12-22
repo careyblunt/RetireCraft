@@ -2438,6 +2438,20 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
         }),
     );
     assert!(withdrawals.typed_at(&model), "a phase named");
+    // Any field of a draft counts, compared with the draft as it opened: a move to a region, a phase start.
+    withdrawals.apply(&mut model, WithdrawalsIntent::ClosePhase);
+    assert!(!withdrawals.typed_at(&model));
+    plans.apply(&mut model, ScenariosIntent::CloseClone);
+    plans.apply(&mut model, ScenariosIntent::OpenMove);
+    assert!(!plans.typed_at(&model), "a move opened and left as it is");
+    plans.apply(
+        &mut model,
+        ScenariosIntent::EditMove(retirecraft_ui::screens::scenarios::MoveDraft {
+            region: "eng".to_owned(),
+            ..Default::default()
+        }),
+    );
+    assert!(plans.typed_at(&model), "a move whose region was changed");
 
     let mut form = CreateForm::open(model.session());
     assert!(!form.typed());
@@ -2451,5 +2465,61 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     // The model says each in a line of its own, the new household's apart.
     model.set_creating(true);
     assert!(!model.ask_close());
-    assert_eq!(model.dropped(), vec![tr("The new household being filled in is not created.").to_owned()]);
+    assert_eq!(model.dropped_on_close(), vec![tr("The new household being filled in is not created.").to_owned()]);
+    assert!(model.dropped().is_empty(), "opening a household leaves the form for a new one alone");
+}
+
+#[test]
+fn the_drop_only_question_answered_by_keyboard_keeps_the_work_and_opens_again() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (_dir, mut window, shell) = held(false)?;
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(focused_name(&window).starts_with("Cancel"), "Cancel takes the focus");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(
+        shell.borrow().model.closing().is_none() && !shell.borrow_mut().model.take_close_cleared(),
+        "Enter keeps the work"
+    );
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(named(&window, "Close") && named(&window, "Cancel"));
+    let again = focused_name(&window);
+    assert!(again.starts_with("Cancel"), "Cancel takes the focus again: {again:?}");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(
+        shell.borrow().model.closing().is_none() && !shell.borrow_mut().model.take_close_cleared(),
+        "Escape keeps the work"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_save_question_answered_cancel_opens_again_with_the_focus() -> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(true)?;
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(shell.borrow().model.closing().is_none());
+    assert!(!shell.borrow_mut().model.ask_close());
+    window.idle(4);
+    assert!(offers_save(&window));
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(shell.borrow().model.closing().is_none(), "Escape answers the second showing too");
+    Ok(())
+}
+
+#[test]
+fn the_open_question_asked_twice_takes_the_focus_and_answers_to_escape_each_time()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_dir, mut window, shell) = held(false)?;
+    for showing in 1..=2 {
+        shell.borrow_mut().model.apply(Intent::Open(Source::Stored("second".to_owned())));
+        window.idle(4);
+        assert!(focused_name(&window).starts_with("Cancel"), "showing {showing}: {}", focused_name(&window));
+        window.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(shell.borrow().model.pending().is_none(), "showing {showing}: Escape answers it");
+        assert_eq!(shell.borrow().model.household(), Some("first"), "and keeps the household open");
+    }
+    Ok(())
 }

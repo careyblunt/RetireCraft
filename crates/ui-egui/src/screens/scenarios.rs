@@ -274,7 +274,7 @@ impl ScenariosModel {
             .clone
             .as_ref()
             .is_some_and(|draft| draft.name != trf("{scenario} (copy)", &[("scenario", &self.name_of(&draft.from))]))
-            || self.new_move.as_ref().is_some_and(|draft| draft.from.is_some()))
+            || self.new_move.as_ref().is_some_and(|draft| *draft != MoveDraft::default()))
     }
 
     /// Reads the household again when the shell has changed since it was last read.

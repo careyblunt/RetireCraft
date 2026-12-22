@@ -721,7 +721,9 @@ impl Shell {
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
         let closing = self.model.closing().map(str::to_owned);
-        let dropped = self.model.dropped();
+        let leaving = self.model.leaving_asked();
+        let dropped_on_open = self.model.dropped();
+        let dropped_on_close = self.model.dropped_on_close();
         let saves = self.model.unsaved();
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
         outline::screen_heading(ui, view.heading(), &mut self.keep.focus_screen);
@@ -875,7 +877,7 @@ impl Shell {
                 dropping: tr("Opening another household drops work that is not saved:").to_owned(),
                 proceed: tr("Open").to_owned(),
             };
-            if let Some(answer) = ask_leaving(ui, &name, &words, &dropped, saves) {
+            if let Some(answer) = ask_leaving(ui, leaving, &name, &words, &dropped_on_open, saves) {
                 drawn.intents.push(Intent::AnswerOpen(answer));
             }
         }
@@ -890,7 +892,7 @@ impl Shell {
                 dropping: tr("Closing the window drops work that is not saved:").to_owned(),
                 proceed: tr("Close").to_owned(),
             };
-            if let Some(answer) = ask_leaving(ui, &name, &words, &dropped, saves) {
+            if let Some(answer) = ask_leaving(ui, leaving, &name, &words, &dropped_on_close, saves) {
                 drawn.intents.push(Intent::AnswerClose(answer));
             }
         }
@@ -1807,23 +1809,40 @@ struct Words {
 /// The question before closing the window or opening another household, drawn in the dialog's own words: with
 /// something unsaved, Save, Don't Save and Cancel; with only work dropped that Save does not write, `proceed` and
 /// Cancel, since there is nothing to save. Each thing dropped is a line of its own.
-fn ask_leaving(ui: &mut Ui, name: &str, words: &Words, dropped: &[String], unsaved: bool) -> Option<OpenAnswer> {
+fn ask_leaving(
+    ui: &mut Ui,
+    serial: u64,
+    name: &str,
+    words: &Words,
+    dropped: &[String],
+    unsaved: bool,
+) -> Option<OpenAnswer> {
     if !unsaved && !dropped.is_empty() {
         let prompt = dropped
             .iter()
             .fold(StandardPrompt::custom(words.dropping.clone()), |prompt, line| prompt.paragraph(line.clone()));
-        let answer = prompt
-            .title(words.title.clone())
-            .button(PromptChoice::Proceed, words.proceed.clone())
-            .button(PromptChoice::Cancel, tr("Cancel"))
-            // Enter and Escape keep the work: dropping it takes a deliberate choice.
-            .default_choice(PromptChoice::Cancel)
-            .show(ui)
-            .answer?;
+        // The prompt keeps whether it is open under its place in the page: each showing gets a place of its own, so it
+        // opens afresh, with the focus, whatever became of the one before.
+        let answer = ui
+            .push_id(("retirecraft.leaving.drops", serial), |ui| {
+                prompt
+                    .title(words.title.clone())
+                    .button(PromptChoice::Proceed, words.proceed.clone())
+                    .button(PromptChoice::Cancel, tr("Cancel"))
+                    // Enter and Escape keep the work: dropping it takes a deliberate choice.
+                    .default_choice(PromptChoice::Cancel)
+                    .show(ui)
+                    .answer
+            })
+            .inner?;
         return Some(if answer.choice == PromptChoice::Proceed { OpenAnswer::DontSave } else { OpenAnswer::Cancel });
     }
     let message = dropped.iter().fold(words.unsaved.clone(), |text, line| format!("{text}\n{line}"));
-    let answer = UnsavedChangesDialog::new(words.scope, name.to_owned()).message(message).show(ui).answer?;
+    let answer = ui
+        .push_id(("retirecraft.leaving.unsaved", serial), |ui| {
+            UnsavedChangesDialog::new(words.scope, name.to_owned()).message(message).show(ui).answer
+        })
+        .inner?;
     Some(match answer.answer {
         CloseAnswer::Save => OpenAnswer::Save,
         CloseAnswer::DontSave => OpenAnswer::DontSave,

@@ -377,6 +377,9 @@ pub struct ShellModel {
     typed: bool,
     /// Whether Start's form for a new household has something typed in it that is not created.
     creating: bool,
+    /// How many times a question about leaving was asked, for the window and for opening: each showing is a place of
+    /// its own in the view, so it opens afresh with the focus (rule 21).
+    leaving_asked: u64,
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
@@ -510,6 +513,7 @@ impl ShellModel {
             close_cleared: false,
             typed: false,
             creating: false,
+            leaving_asked: 0,
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -877,13 +881,14 @@ impl ShellModel {
     /// (any question about opening a household is dropped, as the window closing is the later request) and says no
     /// until [`ShellModel::take_close_cleared`] says the answer lets it close (#417).
     pub fn ask_close(&mut self) -> bool {
-        if !self.asks() {
+        if !self.asks(true) {
             return true;
         }
         if self.pending.is_some() {
             self.answer_open(OpenAnswer::Cancel);
         }
         self.closing = Some(self.unsaved_names());
+        self.leaving_asked += 1;
         false
     }
 
@@ -899,13 +904,29 @@ impl ShellModel {
 
     /// Whether leaving the household, or closing the window, asks first: something is unsaved, or work that Save does
     /// not write would be dropped (#417).
-    fn asks(&self) -> bool {
-        self.unsaved() || !self.dropped().is_empty()
+    fn asks(&self, closing: bool) -> bool {
+        self.unsaved() || !self.dropped_lines(closing).is_empty()
     }
 
-    /// What leaving the household or closing the window drops that Save does not write, each as a line of the
-    /// question: the what-if mode's held edits, and what was typed in a task and not confirmed.
+    /// How many questions about leaving were asked: the showing of the one on the screen is keyed by it.
+    pub fn leaving_asked(&self) -> u64 {
+        self.leaving_asked
+    }
+
+    /// What opening another household drops that Save does not write, each as a line of the question: the what-if
+    /// mode's held edits, and what was typed in a task or form and not confirmed. Start's form for a new household is
+    /// left alone by an open.
     pub fn dropped(&self) -> Vec<String> {
+        self.dropped_lines(false)
+    }
+
+    /// What closing the window drops that Save does not write: [`ShellModel::dropped`] and the form for a new
+    /// household.
+    pub fn dropped_on_close(&self) -> Vec<String> {
+        self.dropped_lines(true)
+    }
+
+    fn dropped_lines(&self, closing: bool) -> Vec<String> {
         let mut lines = Vec::new();
         if !self.what_if_edits().is_empty() {
             lines.push(tr("What-if edits are not saved.").to_owned());
@@ -913,7 +934,7 @@ impl ShellModel {
         if self.typed {
             lines.push(tr("What was typed and not yet confirmed is not saved.").to_owned());
         }
-        if self.creating {
+        if closing && self.creating {
             lines.push(tr("The new household being filled in is not created.").to_owned());
         }
         lines
@@ -1821,13 +1842,14 @@ impl ShellModel {
 
     /// Opens `source`, or first asks about the open household's unsaved changes.
     fn ask_open(&mut self, source: Source) {
-        if self.asks() {
+        if self.asks(false) {
             // A household that will not open is said now, not after the question (#164).
             if self.load(&source).is_none() {
                 return;
             }
             let name = self.unsaved_names();
             self.pending = Some(PendingOpen { source, name });
+            self.leaving_asked += 1;
         } else {
             self.open_now(source);
         }
