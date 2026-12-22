@@ -1075,6 +1075,7 @@ dependencies = [
  "craft-keymap",
  "craft-mcp",
  "craft-mcp-server",
+ "craft-menu",
  "craft-pages",
  "craft-png",
  "craft-print",
@@ -1464,6 +1465,24 @@ name = "craft-mcp-server"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=58cc5b81edbfaaea017e72936f219cb3be603657#58cc5b81edbfaaea017e72936f219cb3be603657"
 dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "craft-menu"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=58cc5b81edbfaaea017e72936f219cb3be603657#58cc5b81edbfaaea017e72936f219cb3be603657"
+dependencies = [
+ "craft-behavior",
+ "craft-host",
+ "craft-i18n",
+ "craft-keymap",
+ "craft-quit",
+ "craft-theme",
+ "craft-ui",
+ "craft-window",
+ "egui",
+ "serde",
  "serde_json",
 ]
 
