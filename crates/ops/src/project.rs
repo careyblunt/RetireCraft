@@ -332,6 +332,10 @@ pub struct FieldOut {
     /// household asks none, and every other form folds them away under "Advanced". Never `true` with `required`.
     #[serde(default)]
     pub advanced: bool,
+    /// The regions the field applies to, by region code (§5.6, #626); empty for every region. A household in none of
+    /// them is not asked the field, and a value already stored for it is kept, not deleted.
+    #[serde(default)]
+    pub regions: Vec<String>,
     /// The options of a choice.
     pub choices: Vec<ChoiceOut>,
     /// The fields of a group.
@@ -382,7 +386,8 @@ pub struct Output {
     pub figures: FiguresOut,
     /// The figures' warnings, then the run's (§7.6), in the shape of every ops result.
     pub warnings: Vec<OpWarning>,
-    /// The pack's form for the scenario's decisions.
+    /// The pack's form for the scenario's decisions: the fields that apply in the scenario's regions, where it lives
+    /// and each region it moves to (`regions` on each; #626). `describe_pack` lists every field.
     pub scenario_fields: Vec<FieldOut>,
     /// The scenario's pack decisions this run used.
     pub scenario_pack: Value,
@@ -811,7 +816,14 @@ fn output(
         summary,
         figures: figures_out,
         warnings: Vec::new(),
-        scenario_fields: pack.scenario_fields().fields.iter().map(FieldOut::from).collect(),
+        // A field this scenario's plan is out of region for is not asked, and a stored value for it is kept (#626).
+        scenario_fields: pack
+            .scenario_fields()
+            .in_regions(&household.scenario_regions(scenario))
+            .fields
+            .iter()
+            .map(FieldOut::from)
+            .collect(),
         scenario_pack: scenario.pack.0.clone(),
         disclaimer: disclaimer(),
     })
@@ -832,6 +844,7 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
         max: None,
         required: spec.required,
         advanced: spec.advanced,
+        regions: spec.regions.iter().map(|r| (*r).to_owned()).collect(),
         help: spec.help_key.map(str::to_owned),
         unit: spec.unit_key.map(str::to_owned),
         choices: Vec::new(),

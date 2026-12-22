@@ -29,6 +29,7 @@ mod net_worth;
 mod outline;
 mod override_task;
 mod overview;
+mod pack_regions;
 mod packs;
 mod pension_incomes;
 mod projection;

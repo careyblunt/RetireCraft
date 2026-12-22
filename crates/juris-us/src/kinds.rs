@@ -2,6 +2,7 @@
 //! (docs/07 §5.6, §6.1; us.md §4.1, §11, §12.1, §17.2). Every label and help text is an English
 //! catalogue key (R14).
 
+use crate::state::{NORTH_CAROLINA, USER_RATE_STATES};
 use retirecraft_core::model::account::Role;
 use retirecraft_core::{ChoiceSpec, EntitlementSpec, FieldSet, FieldSpec, FieldType, KindSpec, RegionSpec};
 
@@ -168,6 +169,7 @@ fn field(name: &'static str, label_key: &'static str, ty: FieldType, help_key: &
         help_key: Some(help_key),
         unit_key: None,
         advanced: false,
+        regions: &[],
     }
 }
 
@@ -376,6 +378,7 @@ pub fn person_fields() -> FieldSet {
                 ),
                 unit_key: None,
                 advanced: true,
+                regions: &[],
             },
             field(
                 GOVERNMENT_PENSION,
@@ -386,16 +389,20 @@ pub fn person_fields() -> FieldSet {
                  and a private pension, answer yes only if you accept that all of your defined benefit pension \
                  income is treated as government.",
             ),
-            advanced(
-                BAILEY_VESTED,
-                "Vested in a North Carolina government pension by 12 August 1989",
-                FieldType::Bool,
-                "Whether you had five or more years of creditable service on 12 August 1989 in a defined \
-                 benefit plan of North Carolina, one of its local governments, or the federal government, \
-                 including the military. North Carolina then leaves that pension out of income. It applies only \
-                 if you also say you receive a government pension. Plans of other states and the State's 401(k) \
-                 and 457 plans are not covered here.",
-            ),
+            // Asked only of a household in North Carolina (docs/07 §5.6, #626).
+            FieldSpec {
+                regions: &[NORTH_CAROLINA],
+                ..advanced(
+                    BAILEY_VESTED,
+                    "Vested in a North Carolina government pension by 12 August 1989",
+                    FieldType::Bool,
+                    "Whether you had five or more years of creditable service on 12 August 1989 in a defined \
+                     benefit plan of North Carolina, one of its local governments, or the federal government, \
+                     including the military. North Carolina then leaves that pension out of income. It applies only \
+                     if you also say you receive a government pension. Plans of other states and the State's 401(k) \
+                     and 457 plans are not covered here.",
+                )
+            },
             field(
                 BUYS_MARKETPLACE_COVERAGE,
                 "Buys health coverage on the Marketplace",
@@ -556,18 +563,35 @@ pub fn scenario_fields() -> FieldSet {
                  separately, are not modelled yet.",
                 )
             },
-            advanced(
-                STATE_INCOME_TAX_RATE,
-                "State income tax rate",
-                FieldType::Rate { min: Some(0.0), max: Some(1.0) },
-                "For a state the plan does not work out (Ohio and any state not listed): the flat rate to charge \
-                 on your federal adjusted gross income less the taxable part of Social Security. It is your \
-                 estimate, not the state's law. Leave it empty for no state tax. One rate is used for every such \
-                 state in the plan.",
-            ),
+            // Asked only of a household in a state the plan does not work out (docs/07 §5.6, #626).
+            FieldSpec {
+                regions: USER_RATE_STATES,
+                ..advanced(
+                    STATE_INCOME_TAX_RATE,
+                    "State income tax rate",
+                    FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+                    "For a state the plan does not work out (Ohio and any state not listed): the flat rate to charge \
+                     on your federal adjusted gross income less the taxable part of Social Security. It is your \
+                     estimate, not the state's law. Leave it empty for no state tax. One rate is used for every such \
+                     state in the plan.",
+                )
+            },
         ],
     }
 }
+
+/// The pack's names for its account roles, which the interface groups accounts under (docs/07 §6.1, #595). Each
+/// is true of every US kind with the role: the traditional 401(k) and 403(b), governmental 457(b), traditional,
+/// SEP and SIMPLE IRAs are all taxed when withdrawn; the Roth 401(k) and Roth IRA are the Roth accounts; the HSA is
+/// the only health kind.
+pub const ROLE_NAMES: &[(Role, &str)] = &[
+    (Role::PreTaxPension, "Tax-deferred retirement accounts"),
+    (Role::TaxFreeWrapper, "Roth accounts"),
+    (Role::Taxable, "Taxable investments"),
+    (Role::Cash, "Cash"),
+    (Role::HealthWrapper, "Health savings accounts"),
+    (Role::Other, "Other accounts"),
+];
 
 /// The region for any state outside the verified set: state tax at a rate the user enters
 /// (us.md §17.9).

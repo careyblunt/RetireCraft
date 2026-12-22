@@ -14,7 +14,6 @@
 //!
 //! **The layers.** The accounts by role, as the Accounts hub groups them, then property, then debts, drawn below zero.
 
-use super::accounts::AccountsModel;
 use super::chart_view::{ChartRange, person_names, plan_ranges};
 use super::common::{Group, Recorded, Start, month_places};
 use super::data::{Birth, HouseholdData, PersonRow, Role};
@@ -178,7 +177,7 @@ impl NetWorthModel {
                         (a.name.clone(), amounts.collect())
                     })
                     .collect();
-                (AccountsModel::role_name(*role).to_owned(), items)
+                (household.role_name(*role), items)
             })
             .collect();
         if property {

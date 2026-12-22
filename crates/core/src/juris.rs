@@ -450,6 +450,18 @@ pub trait Jurisdiction: Send + Sync {
     fn warning_texts(&self) -> &'static [WarningText] {
         &[]
     }
+    /// The pack's own English name for each account role, shown where accounts are grouped by
+    /// role (§6.1, #595, #626). Each is an English key for the translation system. A role the
+    /// list leaves out is named by the interface's neutral word. Empty, the default, for none.
+    fn role_names(&self) -> &'static [(Role, &'static str)] {
+        &[]
+    }
+    /// Whether an annuity purchase can take its tax-free share first (§7.11, #626), which
+    /// `Rules::annuity_purchase` is told by its `tax_free_first` flag. False, the default: ops
+    /// refuses a purchase that sets the flag.
+    fn annuity_tax_free_share(&self) -> bool {
+        false
+    }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and
     /// figures only.
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>;

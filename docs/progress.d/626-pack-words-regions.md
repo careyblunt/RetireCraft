@@ -1,0 +1,1 @@
+- Packs name their account roles, fields can apply to some regions only, and a pack says whether an annuity can take a tax-free share first (#626, #595): the Accounts chart and Net worth legend use the pack's group names; ops gives all three and refuses a tax-free share where the pack has none.

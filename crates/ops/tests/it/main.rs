@@ -17,6 +17,8 @@ mod model;
 #[cfg(test)]
 mod net_worth_parts;
 #[cfg(test)]
+mod pack_words;
+#[cfg(test)]
 mod packs;
 #[cfg(test)]
 mod project;

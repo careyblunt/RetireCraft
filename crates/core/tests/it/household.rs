@@ -531,6 +531,7 @@ fn a_pack_field_both_required_and_advanced_is_refused_also_inside_a_group() {
         help_key: None,
         unit_key: None,
         advanced,
+        regions: &[],
     };
     let refused = |set: &FieldSet| -> Vec<String> {
         validate_field_set("person_fields", set)
@@ -562,6 +563,7 @@ fn a_pack_field_that_names_a_person_refuses_an_id_of_no_one_in_the_household_als
         help_key: None,
         unit_key: None,
         advanced: false,
+        regions: &[],
     };
     let set = FieldSet {
         fields: vec![
@@ -1053,4 +1055,54 @@ fn a_source_that_disagrees_with_its_value_is_refused() {
         |source: &str| AssumptionSource::Cited { pack: "pack".into(), source: source.into(), figures_year: 2026 };
     assert_eq!(mismatches(&|a| a.sources.inflation = cited("S1")), 0, "a citation");
     assert_eq!(mismatches(&|a| a.sources.inflation = cited(" ")), 1, "a citation with no source");
+}
+
+#[test]
+fn a_field_out_of_region_is_left_out_and_its_stored_value_is_ignored_not_deleted() {
+    // #626: `regions` names where a field applies; empty is every region, and a household with no region is asked all.
+    let spec = |name, regions| FieldSpec {
+        name,
+        label_key: name,
+        ty: FieldType::Bool,
+        required: false,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions,
+    };
+    let set = FieldSet { fields: vec![spec("everywhere", &[]), spec("north", &["n"]), spec("south", &["s", "t"])] };
+    let names =
+        |regions: &[&str]| -> Vec<&'static str> { set.in_regions(regions).fields.iter().map(|f| f.name).collect() };
+    assert_eq!(names(&["n"]), ["everywhere", "north"]);
+    assert_eq!(names(&["t"]), ["everywhere", "south"]);
+    // A household that moves is asked what either region asks.
+    assert_eq!(names(&["n", "s"]), ["everywhere", "north", "south"]);
+    assert_eq!(names(&[]), ["everywhere", "north", "south"]);
+    // What a check reads leaves the value out; what is stored is the caller's own, untouched.
+    let stored = PackData(serde_json::json!({ "everywhere": true, "north": true }));
+    let read = set.data_in_regions(&stored, &["s"]);
+    assert_eq!(read.0, serde_json::json!({ "everywhere": true }));
+    assert_eq!(stored.0["north"], true);
+    assert_eq!(set.data_in_regions(&stored, &["n"]), stored);
+}
+
+#[test]
+fn a_required_field_limited_to_regions_is_refused() {
+    let field = |required, regions| FieldSpec {
+        name: "f",
+        label_key: "f",
+        ty: FieldType::Bool,
+        required,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions,
+    };
+    let codes = |f| -> Vec<String> {
+        validate_field_set("person_fields", &FieldSet { fields: vec![f] }).into_iter().map(|i| i.code).collect()
+    };
+    assert_eq!(codes(field(true, &["n"])), ["required_in_regions"]);
+    assert!(codes(field(true, &[])).is_empty() && codes(field(false, &["n"])).is_empty());
 }

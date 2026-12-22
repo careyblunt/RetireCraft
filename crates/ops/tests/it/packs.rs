@@ -38,6 +38,7 @@ impl Faulty {
             help_key: None,
             unit_key: None,
             advanced: true,
+            regions: &[],
         };
         Faulty { inner: FlatPack::new(), person: FieldSet { fields: vec![field] } }
     }

@@ -53,6 +53,14 @@ pub struct HouseholdData {
     pub properties: Vec<PropertyItem>,
     /// Its scenarios.
     pub scenarios: Vec<ScenarioItem>,
+    /// The pack's names for its account roles, as `list_kinds` gives them (#595): not part of `get_household`, filled
+    /// in when the screens read the household ([`super::common::read_household`]).
+    #[serde(default)]
+    pub role_names: Vec<RoleName>,
+    /// Whether the pack lets an annuity purchase take its tax-free share first, as `list_kinds` gives it (#626): filled
+    /// in with `role_names`.
+    #[serde(default)]
+    pub annuity_tax_free_share: bool,
     /// Its shared events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
@@ -68,7 +76,45 @@ pub struct JurisdictionData {
     pub region: Option<String>,
 }
 
+/// The pack's name for one account role, in English: the translation key (#595, #626).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RoleName {
+    /// The role.
+    pub role: Role,
+    /// Its name.
+    pub name: String,
+}
+
+/// What a pack calls accounts of `role`, translated, from its `names`; the interface's own neutral word for a role the
+/// pack does not name (P2: the screens name no country's account types).
+pub fn role_name(names: &[RoleName], role: Role) -> String {
+    use crate::i18n::tr;
+    match names.iter().find(|n| n.role == role) {
+        Some(named) => crate::i18n::tr_text(&named.name),
+        None => match role {
+            Role::PreTaxPension => tr("Pre-tax retirement accounts"),
+            Role::TaxFreeWrapper => tr("Tax-free accounts"),
+            Role::Taxable => tr("Taxable investments"),
+            Role::Cash => tr("Cash"),
+            Role::HealthWrapper => tr("Health accounts"),
+            Role::Other => tr("Other accounts"),
+        }
+        .to_owned(),
+    }
+}
+
 impl HouseholdData {
+    /// The regions the household is in: where it lives and each region a scenario moves it to (docs/07 §5.6).
+    pub fn regions(&self) -> Vec<&str> {
+        let moves = self.scenarios.iter().flat_map(|s| s.moves.iter().map(|m| m.region.as_str()));
+        self.jurisdiction.region.iter().map(String::as_str).chain(moves).collect()
+    }
+
+    /// What the household's pack calls accounts of `role` ([`role_name`]).
+    pub fn role_name(&self, role: Role) -> String {
+        role_name(&self.role_names, role)
+    }
+
     /// The ids of the property and the loans that events plan to buy and take out, in the household's shared events and
     /// in every scenario's own: a new item must not take one of them.
     pub fn planned_ids(&self) -> (Vec<String>, Vec<String>) {
@@ -1164,6 +1210,16 @@ pub struct FieldSpec {
     /// Whether it is advanced (docs/07 §11.3): left out of the Create form, and folded under "Advanced" elsewhere.
     #[serde(default)]
     pub advanced: bool,
+    /// The region codes it applies in; empty for every region (#626).
+    #[serde(default)]
+    pub regions: Vec<String>,
+}
+
+impl FieldSpec {
+    /// Whether the field applies to a household in `regions`: it names none, the household has none, or one matches.
+    pub fn applies_in(&self, regions: &[&str]) -> bool {
+        self.regions.is_empty() || regions.is_empty() || regions.iter().any(|r| self.regions.iter().any(|n| n == r))
+    }
 }
 
 /// The fields of one place pack data appears.
@@ -1206,6 +1262,12 @@ pub struct EntitlementSpec {
 pub struct Kinds {
     /// The pack's id.
     pub pack: String,
+    /// The pack's names for its account roles (#595).
+    #[serde(default)]
+    pub role_names: Vec<RoleName>,
+    /// Whether an annuity purchase may take its tax-free share first (#626).
+    #[serde(default)]
+    pub annuity_tax_free_share: bool,
     /// Its account kinds.
     pub account_kinds: Vec<KindSpec>,
     /// Its entitlement kinds.

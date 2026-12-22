@@ -113,6 +113,12 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The regions the plan is in: where the household lives and each region it moves to (§7.7).
+    /// Empty for a pack with no regions. What [`FieldSpec::applies_in`](crate::schema::FieldSpec::applies_in) is asked.
+    pub fn regions(&self) -> Vec<&str> {
+        self.jurisdiction.region.iter().chain(self.moves.iter().map(|m| &m.region)).map(String::as_str).collect()
+    }
+
     /// The risk tiers the plan's accounts are invested at; a fixed rate is none.
     pub fn tiers_used(&self) -> BTreeSet<Tier> {
         self.accounts.iter().filter_map(|a| a.account.allocation.tier()).collect()

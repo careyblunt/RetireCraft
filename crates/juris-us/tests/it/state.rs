@@ -38,8 +38,19 @@ fn near(a: f64, b: f64) -> bool {
 }
 
 fn rules_with(people: &[Who], pack: serde_json::Value, flags: &[(usize, serde_json::Value)]) -> UsRules {
+    rules_living_in("ca", people, pack, flags)
+}
+
+/// [`rules_with`] for a household that lives in `region`: a field that applies only in some regions is read only for a
+/// household in one of them (#626).
+fn rules_living_in(
+    region: &str,
+    people: &[Who],
+    pack: serde_json::Value,
+    flags: &[(usize, serde_json::Value)],
+) -> UsRules {
     let people: Vec<Who> = people.iter().map(|w| Who { ..*w }).collect();
-    let mut h = household(&people, Some("ca"), Vec::new(), pack);
+    let mut h = household(&people, Some(region), Vec::new(), pack);
     for (i, facts) in flags {
         h.people[*i].pack = PackData(facts.clone());
     }
@@ -255,7 +266,7 @@ fn spouses_share_one_washington_deduction_where_two_single_filers_each_have_one(
 #[test]
 fn a_state_on_the_users_rate_charges_it_on_agi_less_taxable_social_security() {
     let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
-    let rules = rules_with(&[person("ann", (1960, 6, 15))], pack, &[]);
+    let rules = rules_living_in("oh", &[person("ann", (1960, 6, 15))], pack, &[]);
     let pension = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
     // §17.9, §9 Q33: 4% × 60,000.
     assert!(near(state_tax(&rules, "oh", &pension), 2_400.0));
@@ -671,9 +682,30 @@ fn north_carolina_taxes_retirement_income_with_no_age_deduction() {
 }
 
 #[test]
+fn a_household_that_moves_to_a_state_on_the_users_rate_reads_the_rate_it_entered() {
+    // #626: the rate applies in the regions a household lives in or moves to, not only where it starts.
+    let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
+    let mut h = household(&[person("ann", (1960, 6, 15))], Some("ca"), Vec::new(), pack);
+    h.scenarios[0].moves.push(retirecraft_core::model::policy::RegionMove {
+        from: retirecraft_core::model::stream::StreamBoundary::PlanStart,
+        region: "oh".to_owned(),
+    });
+    let moving = rules(&plan(&h));
+    let pension = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    assert!(state_tax(&moving, "oh", &pension) > 1_000.0, "the rate is read");
+    // Staying in California, the stored rate is ignored, not read.
+    let staying = rules_with(
+        &[person("ann", (1960, 6, 15))],
+        json!({ "filing_status": "single", "state_income_tax_rate": 0.04 }),
+        &[],
+    );
+    assert!(state_tax(&staying, "oh", &pension).abs() < 1e-9);
+}
+
+#[test]
 fn north_carolina_leaves_out_a_bailey_vested_government_pension() {
     let facts = json!({ "government_pension": true, "nc_bailey_vested": true });
-    let bailey = rules_with(&[person("ann", (1960, 6, 15))], single(), &[(0, facts)]);
+    let bailey = rules_living_in("nc", &[person("ann", (1960, 6, 15))], single(), &[(0, facts)]);
     let government =
         rules_with(&[person("ann", (1960, 6, 15))], single(), &[(0, json!({ "government_pension": true }))]);
     let inc = income(&[("ann", Character::DefinedBenefit, 40_000.0), ("ann", Character::PensionTaxable, 20_000.0)]);

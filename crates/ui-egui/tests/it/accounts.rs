@@ -1624,3 +1624,24 @@ fn the_line_outside_about_contributions_is_said_for_each_kept_yearly_change_and_
     }
     Ok(())
 }
+
+/// #595: the chart's groups are named in the household's pack's words: the US pack's for US accounts, and the UK pack
+/// keeps its own. The screen names none itself.
+#[test]
+fn the_accounts_chart_groups_use_the_household_s_packs_names() -> Got<()> {
+    let series = |id: &str| -> Got<Vec<String>> {
+        let (_dir, shell) = sample_shell(id)?;
+        Ok(screen(&shell).recorded().series.into_iter().map(|(name, _)| name).collect())
+    };
+    let us = series(sample::US_ILLINOIS_COUPLE)?;
+    for named in ["Tax-deferred retirement accounts", "Roth accounts", "Health savings accounts"] {
+        assert!(us.iter().any(|n| n == named), "{named} in {us:?}");
+    }
+    assert!(!us.iter().any(|n| n == "Pensions" || n == "Tax-free savings"), "no UK words for US accounts: {us:?}");
+    let uk = series(UK)?;
+    for named in ["Pensions", "Tax-free savings"] {
+        assert!(uk.iter().any(|n| n == named), "{named} in {uk:?}");
+    }
+    assert!(!uk.iter().any(|n| n == "Roth accounts"), "{uk:?}");
+    Ok(())
+}

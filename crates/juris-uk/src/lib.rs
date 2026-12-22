@@ -606,6 +606,15 @@ impl Jurisdiction for UkPack {
         warning_texts::WARNING_TEXTS
     }
 
+    fn role_names(&self) -> &'static [(retirecraft_core::model::account::Role, &'static str)] {
+        kinds::ROLE_NAMES
+    }
+
+    /// The tax-free share of a pension can be taken first, which `annuity_purchase` is told by `tax_free_first`.
+    fn annuity_tax_free_share(&self) -> bool {
+        true
+    }
+
     fn regions(&self) -> &[RegionSpec] {
         &self.regions
     }

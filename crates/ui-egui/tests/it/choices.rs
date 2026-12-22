@@ -40,6 +40,7 @@ fn person_form_of(people: Vec<(String, String)>, required: bool, sent: Rc<RefCel
             help_key: None,
             unit_key: None,
             advanced: false,
+            regions: Vec::new(),
         }],
     };
     let mut buffers = Buffers::default();

@@ -1857,6 +1857,7 @@ fn growth_form(buffers: Rc<RefCell<retirecraft_ui::screens::fields::Buffers>>) -
         help_key: None,
         unit_key: None,
         advanced,
+        regions: Vec::new(),
     };
     let choice = |code: &str, label: &str| ChoiceSpec { code: code.to_owned(), label_key: label.to_owned() };
     let when = |field: &str, code: &str| {
@@ -2113,4 +2114,72 @@ fn escape_closes_the_task_while_a_warnings_toast_is_shown() -> Got<()> {
         focused_name(&window)
     );
     Ok(())
+}
+
+/// #626: the tax-free share is the pack's: a UK annuity starts with it ticked and shows its option; a US one starts
+/// without it, shows no option, and is added.
+#[test]
+fn the_tax_free_share_is_offered_only_where_the_pack_has_one() -> Got<()> {
+    let drafted = |sample_id: &str| -> Got<(bool, bool, Vec<String>)> {
+        let (_dir, mut shell) = crate::accounts::sample_shell(sample_id)?;
+        let mut model = screen(&mut shell);
+        model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+        let draft = annuity_draft(&model).ok_or("the annuity task opens")?;
+        let before = model.annuities().len();
+        add_purchase(&mut shell, &mut model, |_, _| {})?;
+        let added = model.annuities().len() > before;
+        let (_dir2, mut window, _shell) = {
+            let (dir, mut model) = crate::accounts::sample_shell(sample_id)?;
+            model.apply(Intent::Show(View::Income));
+            let (window, shell) = crate::accounts::window_over(model, View::Income);
+            (dir, window, shell)
+        };
+        open_annuity_task(&mut window);
+        Ok((draft.tax_free_first, added, control_names(&window)))
+    };
+    let (uk_starts, uk_added, uk_names) = drafted(crate::accounts::UK)?;
+    assert!(uk_starts && uk_added);
+    assert!(uk_names.iter().any(|n| n.starts_with("Advanced: tax-free share")), "{uk_names:?}");
+    let (us_starts, us_added, us_names) = drafted(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    assert!(!us_starts && us_added, "a US purchase starts without the share and is added");
+    assert!(!us_names.iter().any(|n| n.starts_with("Advanced: tax-free share")), "{us_names:?}");
+    Ok(())
+}
+
+/// #626: a US purchase saved with the tax-free share (the form always stored it) can still be edited: the form has no
+/// control for the flag, so the draft drops it and the edit saves.
+#[test]
+fn a_stored_us_purchase_with_the_share_set_can_be_edited_on_income() -> Got<()> {
+    set_lang_en();
+    let dir = tempfile::tempdir()?;
+    let mut household = retirecraft_ops::sample::household_of(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    let pension = household.accounts.iter().find(|a| a.kind == "us.trad_401k");
+    let (from, owner) = pension.map(|a| (a.id.clone(), a.owner.clone())).ok_or("a pension")?;
+    if let Some(scenario) = household.scenarios.first_mut() {
+        scenario.annuities.push(serde_json::from_value(json!({
+            "from": from, "when": { "AtRetirement": owner }, "amount": { "Share": 0.5 }, "tax_free_first": true,
+            "rate": 0.06, "escalation": "Level", "survivor": null, "guarantee_years": null,
+        }))?);
+    }
+    let id = household.id.clone();
+    retirecraft_store::Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(retirecraft_store::Store::new(root.clone())));
+    shell.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(id)));
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    assert!(!draft.tax_free_first, "the form cannot show the flag, so the draft drops it");
+    draft.rate = draft.rate.map(|rate| rate * 1.5);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    assert!(model.annuity_task().is_none(), "the edit is saved: {:?} {:?}", model.problem(), annuity_problem(&model));
+    model.refresh(&mut shell);
+    assert!(model.annuities().first().is_some_and(|a| a.rate > 0.06), "{:?}", model.annuities());
+    Ok(())
+}
+
+fn set_lang_en() {
+    retirecraft_ui::i18n::set_lang(craft::i18n::Lang::EN);
 }

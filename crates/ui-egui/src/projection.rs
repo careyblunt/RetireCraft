@@ -1060,6 +1060,7 @@ mod tests {
                 max: Some(max),
                 required: false,
                 advanced: false,
+                regions: Vec::new(),
                 choices: Vec::new(),
                 fields: Vec::new(),
                 shown_when: None,
