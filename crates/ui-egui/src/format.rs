@@ -52,7 +52,8 @@ fn with_dates(write: impl FnOnce(&DateFormat) -> String) -> Option<String> {
 
 /// A calendar date in the region's short form with the whole year, such as `21/09/1970` for en-GB, day first, and
 /// `9/21/1970` for en-US, month first (docs/07 §12.1, C6). A region whose short form writes the year in two digits
-/// (en-US's `9/21/70`) is written with four, so a birth year is never read as another century. ISO `YYYY-MM-DD` when it
+/// (en-US's `9/21/70`) in ASCII digits is written with four, so a birth year is not read as another century; one
+/// written in other digits is left as the region writes it. ISO `YYYY-MM-DD` when it
 /// is no calendar date or the region can't write it.
 pub fn date_text(year: i32, month: u32, day: u32) -> String {
     let iso = || format!("{year:04}-{month:02}-{day:02}");

@@ -541,7 +541,8 @@ fn date_field(
     // How to type it, under the field and in its accessible description (#470). A day is shown in the region's short
     // form and read in it or in ISO, so its tip gives both; a month only in ISO, until #425 (craft-libs CL-28).
     let tip = if precisions.contains(&DatePrecision::Day) {
-        // A fixed day, written as the picker writes a day back: the region's short date.
+        // A fixed day in the region's short date with the whole year. The picker itself still writes a day back with
+        // the region's own year digits (two in en-US) until craft-libs writes four, and reads either.
         let example = date_text(1960, 9, 21);
         if example == "1960-09-21" {
             tr("Type it as YYYY-MM-DD, for example 1960-09-21").to_owned()
