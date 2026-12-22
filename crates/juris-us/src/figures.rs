@@ -939,9 +939,11 @@ impl FiguresSource for UsFigures {
     }
 
     /// From [`FIGURES`] and the state figures: each figure's spec, as [`FigureSpec::info`] reads it
-    /// (#117, #224).
+    /// (#117, #224). A scheduled change names its figure with the pack's prefix (`us.ny_rate_1`), a
+    /// year's data without it: either form is the same figure (#612).
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        spec(id).map(FigureSpec::info)
+        let name = id.strip_prefix(&format!("{PACK_ID}.")).unwrap_or(id);
+        spec(name).map(FigureSpec::info)
     }
 
     /// us.md §20's cited defaults ([`crate::defaults`]).
