@@ -552,7 +552,8 @@ pub fn scenario_fields() -> FieldSet {
                         ChoiceSpec { code: MARRIED_FILING_JOINTLY, label_key: "Married filing jointly" },
                     ]),
                     "How the household files its federal tax return. After a spouse dies, the survivor files single \
-                 from the next tax year.",
+                 from the next tax year. The other filing statuses, head of household and married filing \
+                 separately, are not modelled yet.",
                 )
             },
             advanced(

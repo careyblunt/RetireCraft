@@ -324,6 +324,7 @@ const NOT_TEXT: &[&str] = &[
     "bool",
     // The kind `project` gives a scenario field that names one of the household's people (#434).
     "person",
+    "choice",
     "invalid_plan",
     "household_not_found",
     "scenario_not_found",

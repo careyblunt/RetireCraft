@@ -18,7 +18,7 @@ use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{
-    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, person_field, settled_by,
+    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, choice, holds, number_field_at, person_field, settled_by,
 };
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
@@ -27,7 +27,7 @@ use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
@@ -738,7 +738,7 @@ fn scenario_form(
     if output.scenario_fields.is_empty() {
         return;
     }
-    outline::subheading(ui, tr("The scenario's choices under the pack"));
+    outline::subheading(ui, tr("Choices for this plan"));
     // A choice that names a person offers the household's people by name (#434).
     inputs.offer_people(output.people.iter().map(|p| (p.id.clone(), p.name.clone())));
     let values = values(output, draft);
@@ -808,7 +808,11 @@ fn field_control(
             Number::Percent => (field.min.or(Some(0.0)), field.max.or(Some(1.0))),
             _ => (field.min, field.max),
         };
+        let help = field.help.as_deref().map(tr_text);
         let mut input = NumberInput::new(&label, &field.name, number, kind).range(min, max);
+        if let Some(help) = &help {
+            input = input.help(help);
+        }
         if field.required {
             input = input.required();
         }
@@ -835,6 +839,20 @@ fn field_control(
             if let Some(v) = out.events.committed() {
                 edits.push((field.name.clone(), json!(*v)));
             }
+            if let Some(help) = &field.help {
+                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
+            }
+        }
+        "choice" if !field.choices.is_empty() => {
+            let entries: Vec<Entry<String>> =
+                field.choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label))).collect();
+            let now = value.and_then(Value::as_str).unwrap_or_default().to_owned();
+            if let Some(code) = choice(ui, &label, now, &entries) {
+                edits.push((field.name.clone(), json!(code)));
+            }
+            if let Some(help) = &field.help {
+                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
+            }
         }
         "person" => {
             if let Some(v) =
@@ -847,7 +865,8 @@ fn field_control(
             }
         }
         _ => {
-            // Choices, dates, text and groups have no control here yet: say so rather than hide them (rule 15).
+            // Dates, text, groups and a choice with no options have no control here yet: say so rather than hide them (rule
+            // 15).
             Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
                 .shade(Shade::Muted)
                 .show(ui);
