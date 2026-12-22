@@ -338,12 +338,18 @@ fn pension_tile_description(model: &IncomeModel) -> String {
         .map(|k| k.name)
         .collect();
     if names.is_empty() {
-        return tr("Adds a pension that pays a yearly amount, or changes or removes one.").to_owned();
+        return tr("Adds or changes a pension income that pays a yearly amount.").to_owned();
     }
-    trf(
-        "Adds a pension income that pays a yearly amount, such as {kinds}, or changes or removes one.",
-        &[("kinds", &names.join(", "))],
-    )
+    trf("Adds or changes a pension income that pays a yearly amount: {kinds}.", &[("kinds", &list_of(&names))])
+}
+
+/// `names` as one phrase, such as "A, B or C", written through patterns the catalogue can translate.
+fn list_of(names: &[String]) -> String {
+    let Some((last, rest)) = names.split_last() else { return String::new() };
+    let Some((first, middle)) = rest.split_first() else { return last.clone() };
+    let head =
+        middle.iter().fold(first.clone(), |list, next| trf("{list}, {next}", &[("list", &list), ("next", next)]));
+    trf("{list} or {last}", &[("list", &head), ("last", last)])
 }
 
 /// Whether an annuity takes any tax-free share first, which is advanced (#429 row 42, #432): in a fold titled `title`
@@ -686,7 +692,9 @@ impl IncomeScreen {
         let no_pension = self.model.pension_accounts().is_empty();
         let status = match (annuity_attention, purchases) {
             (Some(why), _) => TileStatus::Attention(why.to_owned()),
-            (None, 0) if no_pension => TileStatus::Needs(tr("Needs a pension pot first").to_owned()),
+            (None, 0) if no_pension => {
+                TileStatus::Needs(tr("Needs a pension pot or retirement account first").to_owned())
+            }
             (None, 0) => TileStatus::Nothing,
             (None, n) => TileStatus::Count(trn(
                 u64::try_from(n).unwrap_or(u64::MAX),
@@ -699,7 +707,7 @@ impl IncomeScreen {
             TaskTile {
                 icon: ANNUITY_ICON,
                 title: tr("Add or change an annuity purchase").to_owned(),
-                description: tr("Buys an income with part of a pension pot, or changes or removes a purchase.")
+                description: tr("Buys an income with part of a pension pot or retirement account, or changes or removes a purchase.")
                     .to_owned(),
                 status,
             },
@@ -828,11 +836,11 @@ impl IncomeScreen {
             if model.pension_accounts().is_empty() {
                 Notice::new(
                     Tone::Warn,
-                    tr("The household has no pension pot to buy an annuity from. Add one on Assets and debts first.")
+                    tr("The household has no pension pot or retirement account to buy an annuity from. Add one on Assets and debts first.")
                         .to_owned(),
                 )
                 .show(ui);
-                let link = flat::icon_button(tr("Add a pension pot on Assets and debts"), flat::ADD)
+                let link = flat::icon_button(tr("Add a pension pot or retirement account on Assets and debts"), flat::ADD)
                     .description(tr("Opens Assets and debts with a new account's form."))
                     .show(ui);
                 to_pensions = link.clicks > 0;
