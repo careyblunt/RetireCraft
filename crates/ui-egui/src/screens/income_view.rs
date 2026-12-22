@@ -24,7 +24,7 @@ use super::income::{
     PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
-use super::pension_task::{PensionDraft, PensionField, PensionIntent, PensionTask};
+use super::pension_task::{PensionDraft, PensionField, PensionIntent, PensionKind, PensionTask};
 use super::pension_task_view;
 use super::spending_view::{RunWords, chart_run_status, said_warnings, source};
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, WhichItem, tile_grid, which_item};
@@ -326,6 +326,30 @@ fn heir_entries(model: &IncomeModel, owner: Option<&str>, current: Option<&str>)
         entries.push(Entry::new(Some(id.to_owned()), model.person_name(id)));
     }
     entries
+}
+
+/// What the pension income tile does: it names, in the pack's words (P2), the kinds of pension income the pack has,
+/// such as its state benefit, so that none reads as something else; with none, a plain line.
+fn pension_tile_description(model: &IncomeModel) -> String {
+    let names: Vec<String> = model
+        .pension_kind_choices()
+        .into_iter()
+        .filter(|k| matches!(k.key, PensionKind::Pack(_)))
+        .map(|k| k.name)
+        .collect();
+    if names.is_empty() {
+        return tr("Adds or changes a pension income that pays a yearly amount.").to_owned();
+    }
+    trf("Adds or changes a pension income that pays a yearly amount: {kinds}.", &[("kinds", &list_of(&names))])
+}
+
+/// `names` as one phrase, such as "A, B or C", written through patterns the catalogue can translate.
+fn list_of(names: &[String]) -> String {
+    let Some((last, rest)) = names.split_last() else { return String::new() };
+    let Some((first, middle)) = rest.split_first() else { return last.clone() };
+    let head =
+        middle.iter().fold(first.clone(), |list, next| trf("{list}, {next}", &[("list", &list), ("next", next)]));
+    trf("{list} or {last}", &[("list", &head), ("last", last)])
 }
 
 /// Whether an annuity takes any tax-free share first, which is advanced (#429 row 42, #432): in a fold titled `title`
@@ -658,7 +682,7 @@ impl IncomeScreen {
             TaskTile {
                 icon: PENSION_ICON,
                 title: tr("Add or change a pension income").to_owned(),
-                description: tr("Adds a pension that pays a yearly amount, or changes or removes one.").to_owned(),
+                description: pension_tile_description(&self.model),
                 status: self.model.pension_tile_status(),
             },
         ));
@@ -668,7 +692,9 @@ impl IncomeScreen {
         let no_pension = self.model.pension_accounts().is_empty();
         let status = match (annuity_attention, purchases) {
             (Some(why), _) => TileStatus::Attention(why.to_owned()),
-            (None, 0) if no_pension => TileStatus::Needs(tr("Needs a pension pot first").to_owned()),
+            (None, 0) if no_pension => {
+                TileStatus::Needs(tr("Needs a pension pot or retirement account first").to_owned())
+            }
             (None, 0) => TileStatus::Nothing,
             (None, n) => TileStatus::Count(trn(
                 u64::try_from(n).unwrap_or(u64::MAX),
@@ -681,7 +707,7 @@ impl IncomeScreen {
             TaskTile {
                 icon: ANNUITY_ICON,
                 title: tr("Add or change an annuity purchase").to_owned(),
-                description: tr("Buys an income with part of a pension pot, or changes or removes a purchase.")
+                description: tr("Buys an income with part of a pension pot or retirement account, or changes or removes a purchase.")
                     .to_owned(),
                 status,
             },
@@ -810,11 +836,11 @@ impl IncomeScreen {
             if model.pension_accounts().is_empty() {
                 Notice::new(
                     Tone::Warn,
-                    tr("The household has no pension pot to buy an annuity from. Add one on Assets and debts first.")
+                    tr("The household has no pension pot or retirement account to buy an annuity from. Add one on Assets and debts first.")
                         .to_owned(),
                 )
                 .show(ui);
-                let link = flat::icon_button(tr("Add a pension pot on Assets and debts"), flat::ADD)
+                let link = flat::icon_button(tr("Add a pension pot or retirement account on Assets and debts"), flat::ADD)
                     .description(tr("Opens Assets and debts with a new account's form."))
                     .show(ui);
                 to_pensions = link.clicks > 0;
@@ -1321,7 +1347,7 @@ fn annuity_fields(
         if let Some(from) = choice(ui, tr("Bought from"), next.from.clone(), &pensions) {
             next.from = from;
         }
-        if let Some(when) = boundary_field(ui, cx, tr("Bought"), &field_key(prefix, 1), &draft.when) {
+        if let Some(when) = boundary_field(ui, cx, tr("When bought"), &field_key(prefix, 1), &draft.when) {
             next.when = when;
         }
         if let Some(share) = choice(ui, tr("Uses"), draft.share, &share_entries()) {

@@ -682,7 +682,7 @@ fn the_annuity_tile_opens_its_task_with_the_owner_and_the_pot_asked_and_cancel_g
     for label in [
         "Belongs to",
         "Bought from",
-        "Bought",
+        "When bought",
         "Uses",
         "Share of the pot",
         "Annuity rate",
@@ -944,7 +944,7 @@ fn a_new_owner_moves_a_purchase_bought_at_the_old_owner_s_retirement_and_drops_t
     open_annuity_task(&mut window);
     let owner = field_value(&window, "Belongs to");
     let other = model.people().iter().map(|p| p.name.clone()).find(|n| *n != owner).ok_or("a partner")?;
-    assert!(field_value(&window, "Bought").starts_with(&owner), "bought at {owner}'s retirement to begin with");
+    assert!(field_value(&window, "When bought").starts_with(&owner), "bought at {owner}'s retirement to begin with");
     // The partner is the survivor, with a share.
     let reached = tab_to(&mut window, "Continues after the owner's death to");
     assert!(focused_name(&window).starts_with("Continues after"), "{reached:?}");
@@ -958,7 +958,7 @@ fn a_new_owner_moves_a_purchase_bought_at_the_old_owner_s_retirement_and_drops_t
     window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert_eq!(field_value(&window, "Belongs to"), other, "the owner changed");
-    assert!(field_value(&window, "Bought").starts_with(&other), "bought at the new owner's retirement");
+    assert!(field_value(&window, "When bought").starts_with(&other), "bought at the new owner's retirement");
     assert_ne!(field_value(&window, "Continues after the owner's death to"), other, "no longer their own survivor");
     assert!(window.by_label("Share that continues").is_none(), "and its share goes with it");
     Ok(())
