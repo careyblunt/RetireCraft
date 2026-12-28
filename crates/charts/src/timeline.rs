@@ -130,7 +130,7 @@ impl TimelineLayout {
 }
 
 /// Where an item's name is drawn.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LabelPlace {
     /// The item, as [`Timeline::entries`] numbers it.
     pub index: usize,
@@ -138,7 +138,15 @@ pub struct LabelPlace {
     pub rect: Rect,
     /// Whether the name is inside its bar, rather than beside the item.
     pub inside: bool,
+    /// What is drawn: the item's name, or, when the whole name had no room, its start and an ellipsis.
+    pub text: String,
+    /// Whether `text` is the name cut short.
+    pub shortened: bool,
 }
+
+/// The least number of characters of a name that is kept, before its ellipsis, for a shortened name to be drawn: less
+/// says too little to tell the item by, and the readout is the fallback.
+const LEAST_KEPT: usize = 3;
 
 /// What a timeline draws.
 #[derive(Clone, Copy, Debug)]
@@ -323,7 +331,11 @@ impl<'a> Timeline<'a> {
         if layout.row_height < height {
             return placed;
         }
-        for entry in &entries {
+        // Whole names first, so a shortened name never takes the room another item's whole name could have had.
+        for (shorten, entry) in entries.iter().map(|e| (false, e)).chain(entries.iter().map(|e| (true, e))) {
+            if placed.iter().any(|p| p.index == entry.index) {
+                continue;
+            }
             let Some(item) = rects.get(entry.index).copied() else { continue };
             let band = layout.row_rect(entry.row);
             let width = painter.layout_no_wrap(entry.label.to_owned(), style.font.clone(), style.text).size().x;
@@ -342,19 +354,73 @@ impl<'a> Timeline<'a> {
             };
             let at = |left: f32| Rect::from_min_size(pos2(left, band.center().y - height / 2.0), plate_size);
             let mut chosen = None;
-            if entry.end.is_some() && item.height() >= height && item.width() >= plate_size.x {
+            if !shorten && entry.end.is_some() && item.height() >= height && item.width() >= plate_size.x {
                 let plate = at(item.left());
                 if free(plate, true) {
                     chosen = Some((plate, true));
                 }
             }
-            if chosen.is_none() {
+            if !shorten && chosen.is_none() {
                 let right = at(item.right() + reach + pad / 2.0);
                 let left = at(item.left() - reach - pad / 2.0 - plate_size.x);
                 chosen = [right, left].into_iter().find(|p| free(*p, false)).map(|p| (p, false));
             }
+            let mut text = entry.label.to_owned();
+            let mut shortened = false;
+            if shorten {
+                // The whole name has no room: the widest room there is, inside the bar or on either side, for its start
+                // and an ellipsis, with the same clearances.
+                let strip = Rect::from_min_size(
+                    pos2(layout.plot.left(), band.center().y - height / 2.0),
+                    vec2(layout.plot.width(), height),
+                );
+                let blockers: Vec<Rect> = rects
+                    .iter()
+                    .map(|r| r.expand(reach))
+                    .chain(placed.iter().map(|p| p.rect.expand(pad / 2.0)))
+                    .filter(|o| o.intersects(strip))
+                    .collect();
+                let from = item.right() + reach + pad / 2.0;
+                let to = item.left() - reach - pad / 2.0;
+                let right_limit = blockers
+                    .iter()
+                    .filter(|o| o.right() > from)
+                    .map(|o| o.left().max(from))
+                    .fold(layout.plot.right(), f32::min);
+                let left_limit = blockers
+                    .iter()
+                    .filter(|o| o.left() < to)
+                    .map(|o| o.right().min(to))
+                    .fold(layout.plot.left(), f32::max);
+                let inside_room = if entry.end.is_some() && item.height() >= height { item.width() } else { 0.0 };
+                // Each: the room, the edge the plate is drawn from, whether that is its right edge, and whether it is
+                // inside the bar.
+                let mut tries: Vec<(f32, f32, bool, bool)> =
+                    vec![(right_limit - from, from, false, false), (to - left_limit, to, true, false)];
+                if inside_room > 0.0 {
+                    tries.push((inside_room, item.left(), false, true));
+                }
+                tries.sort_by(|a, b| b.0.total_cmp(&a.0));
+                for (room, edge, ends_there, inside) in tries {
+                    let short = elide(painter, entry.label, style, (room - pad * 2.0).max(0.0));
+                    let kept = short.chars().count().saturating_sub(1);
+                    if !short.ends_with('\u{2026}') || kept < LEAST_KEPT {
+                        continue;
+                    }
+                    let wide =
+                        painter.layout_no_wrap(short.clone(), style.font.clone(), style.text).size().x + pad * 2.0;
+                    let left = if ends_there { edge - wide } else { edge };
+                    let plate = Rect::from_min_size(pos2(left, band.center().y - height / 2.0), vec2(wide, height));
+                    if plate.width() <= room && free(plate, inside) {
+                        chosen = Some((plate, inside));
+                        text = short;
+                        shortened = true;
+                        break;
+                    }
+                }
+            }
             if let Some((rect, inside)) = chosen {
-                placed.push(LabelPlace { index: entry.index, rect, inside });
+                placed.push(LabelPlace { index: entry.index, rect, inside, text, shortened });
             }
         }
         placed
@@ -418,14 +484,12 @@ impl<'a> Timeline<'a> {
             }
         }
         if self.labels {
-            let names: Vec<&str> = self.entries().iter().map(|e| e.label).collect();
             for place in self.label_places(painter, &layout, style) {
-                let Some(name) = names.get(place.index) else { continue };
                 painter.rect_filled(place.rect, 0.0, style.surface);
                 painter.text(
                     pos2(place.rect.left() + style.gap, place.rect.center().y),
                     Align2::LEFT_CENTER,
-                    *name,
+                    place.text.as_str(),
                     style.font.clone(),
                     style.text,
                 );

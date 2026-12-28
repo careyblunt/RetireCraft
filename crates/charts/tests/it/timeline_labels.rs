@@ -86,7 +86,12 @@ fn a_bar_is_named_inside_when_the_name_fits_and_beside_when_it_does_not_and_a_na
 
         let lone = Timeline::new(&alone).labelled();
         let layout = lone.layout(p, narrow, &style);
-        assert!(lone.label_places(p, &layout, &style).is_empty(), "a name that fits nowhere is skipped");
+        let places = lone.label_places(p, &layout, &style);
+        assert!(places.iter().all(|l| l.shortened), "a name that does not fit whole is shortened: {places:?}");
+        // With no room for even a few characters, the name is left out.
+        let sliver = Rect::from_min_max(pos2(10.0, 20.0), pos2(30.0, 120.0));
+        let layout = lone.layout(p, sliver, &style);
+        assert!(lone.label_places(p, &layout, &style).is_empty(), "a name with no room at all is skipped");
     });
 }
 
@@ -161,6 +166,51 @@ fn no_name_touches_the_frame_or_focus_ring_of_any_item_whichever_has_it() {
                     );
                 }
             }
+        });
+    }
+}
+
+#[test]
+fn a_name_with_no_room_whole_is_shortened_with_an_ellipsis_to_the_room_there_is_and_more_names_are_drawn() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let style = ChartStyle::from_tokens(&tokens(mode));
+        let long = [
+            "State Pension age, reached on a date",
+            "A former employer pension starts",
+            "A workplace pension starts",
+            "Another long name for an entry",
+            "The last long name in the row",
+        ];
+        let items: Vec<Item<'_>> = long
+            .iter()
+            .enumerate()
+            .map(|(i, label)| Item { label, start: 2030.0 + i as f64 * 3.0, end: None })
+            .collect();
+        let rows = [Row { label: "one", items: &items }];
+        let timeline = Timeline::new(&rows).labelled();
+        with_painter(|p| {
+            let layout = timeline.layout(p, rect(), &style);
+            let places = timeline.label_places(p, &layout, &style);
+            let whole = places.iter().filter(|l| !l.shortened).count();
+            assert!(places.len() > whole, "some names are shortened, so more are drawn than whole ones: {places:?}");
+            for (i, a) in places.iter().enumerate() {
+                if a.shortened {
+                    let full = items[a.index].label;
+                    assert!(a.text.ends_with('\u{2026}') && a.text.chars().count() < full.chars().count());
+                    assert!(full.starts_with(a.text.trim_end_matches('\u{2026}')), "a start of the name: {}", a.text);
+                    let at = timeline.item_rect(&layout, &style, a.index).unwrap();
+                    assert!(a.rect.width() < layout.plot.width() - at.width(), "narrower than the room");
+                }
+                assert!(layout.plot.contains_rect(a.rect));
+                for b in &places[i + 1..] {
+                    assert!(!a.rect.intersects(b.rect), "{a:?} overlaps {b:?}");
+                }
+                for e in timeline.entries() {
+                    let item = timeline.item_rect(&layout, &style, e.index).unwrap();
+                    assert!(!a.rect.intersects(item.expand(style.frame_reach())), "{a:?} touches {e:?}");
+                }
+            }
+            timeline.paint(p, rect(), &style, &|v| format!("{v}"), Some(0));
         });
     }
 }
