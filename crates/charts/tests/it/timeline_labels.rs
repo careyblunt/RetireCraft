@@ -1,0 +1,124 @@
+//! A timeline's item names (#141): painted where they fit, never over another name or item, and left out where they do
+//! not fit; the axis can start before the first item.
+
+use egui::{Rect, pos2};
+use retirecraft_charts::{ChartStyle, Item, Row, Timeline};
+
+use crate::series_charts::{tokens, with_painter};
+use craft_theme::Mode;
+
+fn rect() -> Rect {
+    Rect::from_min_max(pos2(10.0, 20.0), pos2(610.0, 320.0))
+}
+
+#[test]
+fn names_never_overlap_each_other_or_an_item_and_stay_inside_the_plot() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    // Crowded: points a month apart, a bar with a long name over a short span, and points inside a bar.
+    let crowded: Vec<Item<'_>> = (0..30)
+        .map(|i| Item { label: "A point with a name", start: 2030.0 + f64::from(i) * 0.05, end: None })
+        .collect();
+    let bars = [
+        Item { label: "Short", start: 2031.0, end: Some(2040.0) },
+        Item { label: "A name far too long for its short bar", start: 2041.0, end: Some(2041.2) },
+        Item { label: "Over the point", start: 2030.0, end: Some(2034.0) },
+    ];
+    let rows = [Row { label: "one", items: &crowded }, Row { label: "two", items: &bars }];
+    let timeline = Timeline::new(&rows).labelled();
+    with_painter(|p| {
+        for style in [style.clone(), ChartStyle::from_tokens(&tokens(Mode::Dark))] {
+            let layout = timeline.layout(p, rect(), &style);
+            let places = timeline.label_places(p, &layout, &style);
+            assert!(!places.is_empty(), "something is named");
+            assert!(places.len() < timeline.entries().len(), "a crowd leaves some unnamed");
+            for (i, a) in places.iter().enumerate() {
+                assert!(layout.plot.contains_rect(a.rect), "{a:?} is inside the plot {:?}", layout.plot);
+                for b in &places[i + 1..] {
+                    assert!(!a.rect.intersects(b.rect), "{a:?} overlaps {b:?}");
+                }
+                for e in timeline.entries() {
+                    let item = timeline.item_rect(&layout, &style, e.index).unwrap();
+                    let own = e.index == a.index;
+                    // A name inside its own bar, or over another bar, is over a bar only: never over a point.
+                    if !own && !(a.inside && e.end.is_some()) {
+                        assert!(!a.rect.intersects(item), "{a:?} covers entry {e:?}");
+                    }
+                }
+            }
+            // Painting with names does not panic.
+            timeline.paint(p, rect(), &style, &|v| format!("{v}"), Some(1));
+        }
+    });
+}
+
+#[test]
+fn a_bar_is_named_inside_when_the_name_fits_and_beside_when_it_does_not_and_a_name_with_no_room_is_left_out() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let items = [
+        Item { label: "Fits", start: 2030.0, end: Some(2045.0) },
+        Item { label: "A name much longer than its narrow bar", start: 2046.0, end: Some(2046.2) },
+        // At the right edge: nothing to its right, so its name goes left, where there is room.
+        Item { label: "Edge", start: 2060.0, end: None },
+    ];
+    let tight = [Item {
+        label: "A name that fills more than the whole plot is wide, so it fits nowhere at all",
+        start: 2030.0,
+        end: None,
+    }];
+    let rows = [Row { label: "r", items: &items }];
+    let timeline = Timeline::new(&rows).labelled();
+    let alone = [Row { label: "r", items: &tight }];
+    let narrow = Rect::from_min_max(pos2(10.0, 20.0), pos2(150.0, 120.0));
+    with_painter(|p| {
+        let layout = timeline.layout(p, rect(), &style);
+        let places = timeline.label_places(p, &layout, &style);
+        let of = |i: usize| places.iter().find(|l| l.index == i);
+        let bar = timeline.item_rect(&layout, &style, 0).unwrap();
+        let inside = of(0).expect("the short name is placed");
+        assert!(inside.inside && bar.contains_rect(inside.rect), "inside its bar: {inside:?} in {bar:?}");
+        let narrow_bar = timeline.item_rect(&layout, &style, 1).unwrap();
+        if let Some(beside) = of(1) {
+            assert!(!beside.inside && !beside.rect.intersects(narrow_bar), "beside, not over: {beside:?}");
+        }
+        let edge = of(2).expect("the point at the edge is named");
+        let point = timeline.item_rect(&layout, &style, 2).unwrap();
+        assert!(edge.rect.right() < point.left(), "its name is to its left: {edge:?} against {point:?}");
+
+        let lone = Timeline::new(&alone).labelled();
+        let layout = lone.layout(p, narrow, &style);
+        assert!(lone.label_places(p, &layout, &style).is_empty(), "a name that fits nowhere is skipped");
+    });
+}
+
+#[test]
+fn an_unlabelled_timeline_names_nothing_by_default_and_the_axis_can_start_earlier() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let items = [Item { label: "later", start: 2035.0, end: None }, Item { label: "end", start: 2050.0, end: None }];
+    let rows = [Row { label: "r", items: &items }];
+    with_painter(|p| {
+        let plain = Timeline::new(&rows).layout(p, rect(), &style);
+        let from_plan = Timeline::new(&rows).with_span(2026.0, 2050.0).layout(p, rect(), &style);
+        assert!(from_plan.low <= 2026.0 && from_plan.low < plain.low, "the axis starts at the span: {from_plan:?}");
+        assert!(from_plan.high >= plain.high, "and does not end sooner");
+        // A span inside the items leaves the axis as it was.
+        let inside = Timeline::new(&rows).with_span(2040.0, 2041.0).layout(p, rect(), &style);
+        assert_eq!((inside.low, inside.high), (plain.low, plain.high));
+        // A span that cannot be drawn is ignored.
+        let bad = Timeline::new(&rows).with_span(f64::NAN, 2050.0).layout(p, rect(), &style);
+        assert_eq!((bad.low, bad.high), (plain.low, plain.high));
+    });
+}
+
+#[test]
+fn an_axis_given_a_span_starts_and_ends_exactly_there_with_ticks_only_within_it() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let items = [Item { label: "a", start: 2030.0, end: None }, Item { label: "b", start: 2060.0, end: None }];
+    let rows = [Row { label: "r", items: &items }];
+    let timeline = Timeline::new(&rows).labelled().with_span(2026.25, 2064.7);
+    with_painter(|p| {
+        let layout = timeline.layout(p, rect(), &style);
+        assert_eq!((layout.low, layout.high), (2026.25, 2064.7), "no round number before or after");
+        assert!(!layout.ticks.is_empty());
+        assert!(layout.ticks.iter().all(|t| *t >= layout.low && *t <= layout.high), "ticks within it");
+    });
+}

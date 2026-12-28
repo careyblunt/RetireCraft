@@ -7,6 +7,12 @@
 //!
 //! Rows differ by marker shape and by pattern as well as colour, and each is named at its left.
 //!
+//! Names are opt-in ([`Timeline::labelled`]): a bar carries its name inside it when the name fits, a point has its name
+//! beside it, and a name that fits in neither place, or would touch another, is left out, so no two names overlap and
+//! none runs over an item or out of the plot ([`Timeline::label_places`]). A name is drawn on a plate of the chart's
+//! surface in the chart's text colour, which holds its contrast on the surface whatever lies behind the plate. What
+//! is left unnamed is still in the readout and the table.
+//!
 //! Like the fan, a timeline paints and lays out only; it has no focus, keys or accessibility node. The items in time
 //! order ([`Timeline::entries`]) are what a keyboard walks; [`Timeline::item_rect`] and [`Timeline::item_at`] place them.
 
@@ -123,16 +129,42 @@ impl TimelineLayout {
     }
 }
 
+/// Where an item's name is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelPlace {
+    /// The item, as [`Timeline::entries`] numbers it.
+    pub index: usize,
+    /// The plate the name is drawn on: no other plate, and no other item, is under it, and it lies within the plot.
+    pub rect: Rect,
+    /// Whether the name is inside its bar, rather than beside the item.
+    pub inside: bool,
+}
+
 /// What a timeline draws.
 #[derive(Clone, Copy, Debug)]
 pub struct Timeline<'a> {
     rows: &'a [Row<'a>],
+    span: Option<(f64, f64)>,
+    labels: bool,
 }
 
 impl<'a> Timeline<'a> {
     /// A timeline of `rows`, the first at the top.
     pub fn new(rows: &'a [Row<'a>]) -> Self {
-        Timeline { rows }
+        Timeline { rows, span: None, labels: false }
+    }
+
+    /// The same timeline with its axis reaching at least from `from` to `to`, so it can start before its first item,
+    /// such as at a plan's start. A span that is not [`drawable`] changes nothing.
+    pub fn with_span(mut self, from: f64, to: f64) -> Self {
+        self.span = (drawable(from) && drawable(to)).then_some((from.min(to), from.max(to)));
+        self
+    }
+
+    /// The same timeline with each item's name drawn where it fits ([`Timeline::label_places`]).
+    pub fn labelled(mut self) -> Self {
+        self.labels = true;
+        self
     }
 
     /// The number of rows.
@@ -211,6 +243,10 @@ impl<'a> Timeline<'a> {
         let entries = self.entries();
         let low = entries.iter().map(|e| e.start).fold(f64::INFINITY, f64::min);
         let high = entries.iter().map(|e| e.end.unwrap_or(e.start)).fold(f64::NEG_INFINITY, f64::max);
+        let (low, high) = match self.span {
+            Some((from, to)) => (low.min(from), high.max(to)),
+            None => (low, high),
+        };
         let (low, high) = if low.is_finite() && high > low {
             (low, high)
         } else if low.is_finite() {
@@ -218,10 +254,17 @@ impl<'a> Timeline<'a> {
         } else {
             (0.0, 1.0)
         };
-        let ticks: Vec<f64> = nice_ticks(low, high, 6);
-        let (low, high) = match (ticks.first(), ticks.last()) {
-            (Some(a), Some(b)) if b > a => (a.min(low), b.max(high)),
-            _ => (low, high),
+        let mut ticks: Vec<f64> = nice_ticks(low, high, 6);
+        let (low, high) = if self.span.is_some() {
+            // The axis starts and ends where it was asked to, not at the round number before or after: only the ticks
+            // that fall within it are drawn.
+            ticks.retain(|t| *t >= low && *t <= high);
+            (low, high)
+        } else {
+            match (ticks.first(), ticks.last()) {
+                (Some(a), Some(b)) if b > a => (a.min(low), b.max(high)),
+                _ => (low, high),
+            }
         };
         let measure = |text: String| painter.layout_no_wrap(text, style.font.clone(), style.text).size();
         let line = measure("0".to_owned()).y;
@@ -258,6 +301,57 @@ impl<'a> Timeline<'a> {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
+    }
+
+    /// Where each item's name is drawn, in the order of [`Timeline::entries`]; an item left out has no place. A bar's
+    /// name goes inside it when the name and a little room fit; otherwise, and for a point, it goes beside the item,
+    /// to its right, or to its left when the right has no room. A place is taken only if its plate lies within the
+    /// plot and touches no other item of its row and no plate already placed; earlier items, in time order, are named
+    /// first. So no two plates overlap and no plate covers an item.
+    pub fn label_places(&self, painter: &Painter, layout: &TimelineLayout, style: &ChartStyle) -> Vec<LabelPlace> {
+        let entries = self.entries();
+        let rects: Vec<Rect> = entries.iter().map(|e| entry_rect(layout, style, e)).collect();
+        let height = painter.layout_no_wrap("0".to_owned(), style.font.clone(), style.text).size().y;
+        let pad = style.gap;
+        let mut placed: Vec<LabelPlace> = Vec::new();
+        if layout.row_height < height {
+            return placed;
+        }
+        for entry in &entries {
+            let Some(item) = rects.get(entry.index).copied() else { continue };
+            let band = layout.row_rect(entry.row);
+            let width = painter.layout_no_wrap(entry.label.to_owned(), style.font.clone(), style.text).size().x;
+            if entry.label.is_empty() || !(width.is_finite() && width > 0.0) {
+                continue;
+            }
+            let plate_size = vec2(width + pad * 2.0, height);
+            let free = |plate: Rect, own_bar: bool| {
+                layout.plot.contains_rect(plate)
+                    && entries.iter().zip(&rects).all(|(other, rect)| {
+                        // Inside its own bar a name may lie over the bar, and over another bar, never over a point.
+                        let skip = other.index == entry.index || (own_bar && other.end.is_some());
+                        skip || !plate.intersects(rect.expand(pad / 2.0))
+                    })
+                    && placed.iter().all(|p| p.index == entry.index || !plate.intersects(p.rect.expand(pad / 2.0)))
+            };
+            let at = |left: f32| Rect::from_min_size(pos2(left, band.center().y - height / 2.0), plate_size);
+            let mut chosen = None;
+            if entry.end.is_some() && item.height() >= height && item.width() >= plate_size.x {
+                let plate = at(item.left());
+                if free(plate, true) {
+                    chosen = Some((plate, true));
+                }
+            }
+            if chosen.is_none() {
+                let right = at(item.right() + pad);
+                let left = at(item.left() - pad - plate_size.x);
+                chosen = [right, left].into_iter().find(|p| free(*p, false)).map(|p| (p, false));
+            }
+            if let Some((rect, inside)) = chosen {
+                placed.push(LabelPlace { index: entry.index, rect, inside });
+            }
+        }
+        placed
     }
 
     /// Paints the timeline into `rect`, with the axis's text written by `time_label`, and a marker around entry
@@ -315,6 +409,20 @@ impl<'a> Timeline<'a> {
                 );
             } else {
                 paint_marker(painter, style.marker_of(entry.row), item.center(), radius, style.edge(entry.row));
+            }
+        }
+        if self.labels {
+            let names: Vec<&str> = self.entries().iter().map(|e| e.label).collect();
+            for place in self.label_places(painter, &layout, style) {
+                let Some(name) = names.get(place.index) else { continue };
+                painter.rect_filled(place.rect, 0.0, style.surface);
+                painter.text(
+                    pos2(place.rect.left() + style.gap, place.rect.center().y),
+                    Align2::LEFT_CENTER,
+                    *name,
+                    style.font.clone(),
+                    style.text,
+                );
             }
         }
         if let Some(item) = selected.and_then(|i| self.item_rect(&layout, style, i)) {

@@ -18,3 +18,5 @@ mod style;
 mod ticks;
 #[cfg(test)]
 mod tiers_and_times;
+#[cfg(test)]
+mod timeline_labels;

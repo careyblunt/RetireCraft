@@ -46,4 +46,4 @@ pub use marks::{AxisRow, Divider, EventMark, MoreMarks, Overlay, Overline, Stage
 pub use stacked::{Slice, StackedArea, StackedBar, column_span, columns, stack_at};
 pub use style::{ChartStyle, Dash, Marker, Palette, Pattern, accent_tones, drawable, fill_backdrops};
 pub use ticks::nice_ticks;
-pub use timeline::{Entry, Item, Row, RowSummary, Timeline, TimelineLayout, TimelineSummary};
+pub use timeline::{Entry, Item, LabelPlace, Row, RowSummary, Timeline, TimelineLayout, TimelineSummary};
