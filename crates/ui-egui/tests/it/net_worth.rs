@@ -142,6 +142,7 @@ fn net_worth_sits_in_check_between_timeline_and_cash_flow_and_the_keyboard_opens
         .with_role(Role::Node(AccessRole::Button))
         .into_iter()
         .filter_map(|k| Some((tree.bounds_of(k)?.top(), tree.name_of(k)?.to_owned())))
+        .filter(|(_, name)| Destination::ALL.iter().any(|d| d.title() == name))
         .collect();
     rows.sort_by(|a, b| a.0.total_cmp(&b.0));
     let at = |d: Destination| rows.iter().position(|(_, name)| name == d.title());

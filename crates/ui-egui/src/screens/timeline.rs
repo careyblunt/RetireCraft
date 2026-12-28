@@ -299,6 +299,10 @@ impl TimelineModel {
                 lane.marks.push(mark);
             }
         }
+        // The household's lane is the last: with nothing in it, it is left off rather than drawn empty.
+        if lanes.last().is_some_and(|lane| lane.who.is_none() && lane.marks.is_empty()) {
+            lanes.pop();
+        }
         self.lanes = lanes;
         self.span = Some((timeline.start, timeline.end));
         self.error = None;
@@ -364,14 +368,38 @@ impl TimelineModel {
         Some((start, end.previous().unwrap_or(end)))
     }
 
+    /// The axis the timeline is drawn on, as times ([`axis_time`]): from the plan's start, or the first entry if that is
+    /// earlier, to the end of the plan, or the last entry if that is later. `None` with nothing to show.
+    pub fn axis(&self) -> Option<(f64, f64)> {
+        let (start, end) = self.span?;
+        let times = self.entries().into_iter().flat_map(|p| [p.mark.start, p.mark.end.unwrap_or(p.mark.start)]);
+        let low = times.clone().map(axis_time).fold(axis_time(start), f64::min);
+        let high = times.map(axis_time).fold(axis_time(end), f64::max);
+        Some((low, high))
+    }
+
+    /// Whose lane an entry is in, with their age then: "Ellis, age 60", or the lane's name alone.
+    fn who(&self, placed: &Placed<'_>) -> String {
+        let lane = self.lanes.get(placed.lane).map(|l| l.name.clone()).unwrap_or_default();
+        match self.age(placed.lane, placed.mark.start) {
+            Some(age) => trf("{name}, age {age}", &[("name", &lane), ("age", &age.to_string())]),
+            None => lane,
+        }
+    }
+
+    /// An entry as a control on the chart is named: what it is first, as the chart paints it, then when and whose.
+    pub fn mark_name(&self, placed: &Placed<'_>) -> String {
+        let mark = placed.mark;
+        trf(
+            "{entry}, {when}, {who}",
+            &[("entry", &mark.label), ("when", &mark.when_text()), ("who", &self.who(placed))],
+        )
+    }
+
     /// An entry in words: when, whose lane with their age then, and what.
     pub fn entry_text(&self, placed: &Placed<'_>) -> String {
         let mark = placed.mark;
-        let lane = self.lanes.get(placed.lane).map(|l| l.name.clone()).unwrap_or_default();
-        let who = match self.age(placed.lane, mark.start) {
-            Some(age) => trf("{name}, age {age}", &[("name", &lane), ("age", &age.to_string())]),
-            None => lane,
-        };
+        let who = self.who(placed);
         let text = trf("{when}, {who}: {entry}", &[("when", &mark.when_text()), ("who", &who), ("entry", &mark.label)]);
         match &mark.source {
             Some(source) => trf("{text} (set by {source})", &[("text", &text), ("source", source)]),

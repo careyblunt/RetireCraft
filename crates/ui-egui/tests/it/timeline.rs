@@ -4,6 +4,7 @@
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
 use crate::events::{SAVE, TILE, add_new, confirm, edit, press, task_on};
 use crate::override_task::{OVER_TILE, over_confirm, over_edit, over_on, run};
+use crate::overview::{expanded, open_fold};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -11,7 +12,7 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, events, queries};
+use retirecraft_ops::{Session, call, events, households, queries};
 use retirecraft_ui::format::month_text;
 use retirecraft_ui::screens::data::{
     Boundary, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult, TimelineResult,
@@ -21,7 +22,7 @@ use retirecraft_ui::screens::event_task::EffectSlot;
 use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::override_task::OverrideIntent;
-use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
+use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel, axis_time};
 use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -359,17 +360,20 @@ fn the_timeline_names_its_chart_reads_out_each_entry_and_opens_an_event_in_the_e
     );
     assert_eq!(no_duplicates(&control_names(&window)), Vec::<String>::new(), "no two controls share a name");
 
-    let reached = tab_to(&mut window, "Entry shown");
-    assert!(focused_name(&window).starts_with("Entry shown"), "Tab reaches the readout: {reached:?}");
-    let value = |window: &Fixture| {
-        let tree = window.tree();
-        tree.value_of(tree.focused_key()).map(str::to_owned)
-    };
-    let first = value(&window);
-    assert!(first.as_deref().is_some_and(|v| v.contains("Course fees")), "the first entry is the event: {first:?}");
-    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
-    assert_ne!(value(&window), first, "a step to the next entry changes what is spoken");
-    window.key(Key::ArrowLeft, Modifiers::NONE).idle(2);
+    // Each entry is a mark the keyboard reaches, named by what it is first; the focus puts the readout on it.
+    let reached = tab_to(&mut window, "Course fees");
+    assert!(focused_name(&window).starts_with("Course fees"), "Tab reaches the first mark: {reached:?}");
+    assert!(label_names(&window).iter().any(|l| l.contains(": Course fees")), "the readout is on it");
+    let before = focused_name(&window);
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(3);
+    assert_ne!(focused_name(&window), before, "an arrow key moves the focus to the next mark");
+    assert!(
+        !label_names(&window).iter().any(|l| l.contains(": Course fees")),
+        "and the readout with it: {:?}",
+        label_names(&window)
+    );
+    window.key(Key::ArrowLeft, Modifiers::NONE).idle(3);
+    assert_eq!(focused_name(&window), before, "and back");
 
     let reached = tab_to(&mut window, "Open Course fees on Events");
     assert!(focused_name(&window).starts_with("Open Course fees"), "Tab reaches Open: {reached:?}");
@@ -381,6 +385,23 @@ fn the_timeline_names_its_chart_reads_out_each_entry_and_opens_an_event_in_the_e
     assert!(headings(&window).iter().any(|h| h == "Course fees"), "with the event chosen: {:?}", headings(&window));
     assert!(window.by_label(SAVE).is_some(), "an event chosen saves its changes");
 }
+
+/// The names of the window's labels: the screen's texts.
+fn label_names(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect()
+}
+
+/// Opens "About this timeline" as a user does, through its disclosure.
+fn open_about(window: &mut Fixture) {
+    open_fold(window, ABOUT);
+}
+
+/// The fold under the timeline.
+const ABOUT: &str = "About this timeline";
 
 /// The names of the window's headings.
 fn headings(window: &Fixture) -> Vec<String> {
@@ -397,14 +418,10 @@ fn the_timeline_opens_the_event_whose_mark_was_chosen_when_there_are_two() -> Go
     let mut gap = spending("gap", 3_000.0);
     gap["name"] = json!("Gap year");
     let (_dir, mut window, shell) = window_of(View::Timeline, &[spending("fees", 9000.0), gap])?;
-    // The readout's Open is for the entry it shows: step it to the second event's.
-    tab_to(&mut window, "Entry shown");
-    for _ in 0..40 {
-        if window.by_label("Open Gap year on Events").is_some() {
-            break;
-        }
-        window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
-    }
+    // The readout's Open is for the entry it shows: put the focus on the second event's mark.
+    tab_to(&mut window, "Course fees");
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(3);
+    assert!(focused_name(&window).starts_with("Gap year"), "an arrow key reaches the second event's mark");
     let reached = tab_to(&mut window, "Open Gap year on Events");
     assert!(focused_name(&window).starts_with("Open Gap year"), "Tab reaches its Open: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
@@ -543,13 +560,9 @@ fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_never_the_cod
     let raised = Raised { code, data: &data, account: None, context: &context };
     let expected = sentence(&raised).ok_or("the pack has a text for it")?;
 
-    let (_dir, window, _shell) = window(View::Timeline)?;
-    let tree = window.tree();
-    let labels: Vec<String> = tree
-        .with_role(Role::Node(AccessRole::Label))
-        .into_iter()
-        .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .collect();
+    let (_dir, mut window, _shell) = window(View::Timeline)?;
+    open_about(&mut window);
+    let labels = label_names(&window);
     let shown = labels.iter().any(|l| l.contains(&expected));
     assert!(shown, "the warning says the catalogue's sentence {expected:?}: {labels:?}");
     assert!(labels.iter().all(|l| !l.contains(code)), "the code is not shown: {labels:?}");
@@ -573,12 +586,8 @@ fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
-    let tree = window.tree();
-    let labels: Vec<String> = tree
-        .with_role(Role::Node(AccessRole::Label))
-        .into_iter()
-        .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .collect();
+    open_about(&mut window);
+    let labels = label_names(&window);
     for warning in &timeline.warnings {
         assert!(
             labels.iter().any(|l| l.contains(&warning.message)),
@@ -631,15 +640,188 @@ fn no_warning_the_us_sample_raises_is_drawn_as_its_code_on_the_overview_or_the_t
         let shown = shell.clone();
         let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
         window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(6);
-        let tree = window.tree();
-        let labels: Vec<String> = tree
-            .with_role(Role::Node(AccessRole::Label))
-            .into_iter()
-            .filter_map(|k| tree.name_of(k).map(str::to_owned))
-            .collect();
+        if view == View::Timeline {
+            open_about(&mut window);
+        }
+        let labels = label_names(&window);
         seen.push(labels.iter().any(|l| l.contains("Roth five-year periods")));
         assert!(labels.iter().all(|l| !l.contains("code us.") && !l.contains(roth)), "{view:?}: {labels:?}");
     }
     assert!(seen.contains(&true), "a warning about the Roth conversion's five-year periods is drawn: {seen:?}");
+    Ok(())
+}
+
+/// Every name in the window, and the top of what bears it.
+fn named_tops(window: &mut Fixture) -> Vec<(String, f32)> {
+    let tree = window.tree();
+    let keys = tree.keys();
+    keys.into_iter()
+        .filter_map(|k| Some((tree.name_of(k)?.to_owned(), k)))
+        .filter_map(|(name, k)| window.target(k).map(|t| (name, t.rect.top())))
+        .collect()
+}
+
+#[test]
+fn the_warnings_sit_under_the_chart_in_a_fold_closed_until_the_user_opens_it_with_their_count_outside() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Timeline)?;
+    let said = label_names(&window).into_iter().find(|l| l.contains("see About this timeline"));
+    let said = said.expect("the England sample's timeline warns of something, and a line counts it");
+    let expected: usize = said.split_whitespace().next().and_then(|n| n.parse().ok()).expect("it starts with a count");
+    assert!(expected > 0, "{said}");
+    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed, though the run warns");
+    let tops = named_tops(&mut window);
+    let top_of = |start: &str| tops.iter().filter(|(n, _)| n.starts_with(start)).map(|(_, y)| *y).reduce(f32::min);
+    let chart = top_of("Timeline of Retire at 60").expect("the chart is on the screen");
+    let count = top_of(&format!("{expected} warning")).expect("a line counts the warnings outside the fold");
+    let fold = top_of(ABOUT).expect("the fold");
+    assert!(chart < count && count <= fold, "chart {chart}, count {count}, fold {fold}");
+    assert!(
+        label_names(&window).iter().any(|l| l.contains("see About this timeline")),
+        "the count points to the fold: {:?}",
+        label_names(&window)
+    );
+    // The warnings themselves are in the fold: not on the screen until it is opened.
+    let sentence = |window: &Fixture| label_names(window).iter().any(|l| l.contains("Gilt") || l.contains("yield"));
+    assert!(!sentence(&window), "while it is closed the warnings are not on the screen");
+    window.idle(8);
+    assert_eq!(expanded(&window, ABOUT), Some(false), "nothing opens it by itself");
+    open_about(&mut window);
+    assert!(sentence(&window), "the warning is said in the fold");
+    // No raw code line.
+    assert!(label_names(&window).iter().all(|l| !l.contains("code uk.")), "{:?}", label_names(&window));
+    Ok(())
+}
+
+/// The number the timeline's count line starts with, if it is on the screen.
+fn warning_count(window: &Fixture) -> Option<usize> {
+    let line = label_names(window).into_iter().find(|l| l.contains("see About this timeline"))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
+#[test]
+fn a_change_in_the_warnings_is_announced_with_the_count_and_never_opens_the_fold() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Timeline)?;
+    let before = warning_count(&window).ok_or("the sample's timeline warns, and a line counts it")?;
+    assert_eq!(expanded(&window, ABOUT), Some(false));
+    take_output(window.ctx());
+    // Leaving inflation out of the plan's assumptions adds a warning to the timeline's.
+    {
+        let model = &mut shell.borrow_mut().model;
+        let got = call(model.session(), households::GET_HOUSEHOLD, json!({ "household": UK }))?;
+        let id = model.scenario().ok_or("a scenario")?.to_owned();
+        let scenarios = got.pointer("/household/scenarios").and_then(Value::as_array).ok_or("scenarios")?;
+        let mut assumptions = scenarios
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .and_then(|s| s.get("assumptions").cloned())
+            .ok_or("the plan's assumptions")?;
+        *assumptions.pointer_mut("/inflation").ok_or("inflation")? = Value::Null;
+        model.command(
+            retirecraft_ops::scenarios::SET_ASSUMPTIONS,
+            json!({ "household": UK, "scenario": id, "assumptions": assumptions }),
+        )?;
+    }
+    let mut said = Vec::new();
+    for _ in 0..6 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    let after = warning_count(&window).ok_or("the count line is still there")?;
+    assert!(after > before, "the warnings changed: {before} then {after}");
+    assert!(
+        said.iter().any(|s| s.contains(&format!("{after} warnings")) && s.contains("About this timeline")),
+        "the count line is announced: {said:?}"
+    );
+    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold stays closed whatever changed");
+    Ok(())
+}
+
+#[test]
+fn the_timeline_has_no_not_built_yet_text_and_one_link_to_events_in_place_of_the_add_button() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Timeline)?;
+    open_about(&mut window);
+    let names: Vec<String> = named_tops(&mut window).into_iter().map(|(n, _)| n).collect();
+    assert!(names.iter().all(|n| !n.contains("not built yet")), "no placeholder: {names:?}");
+    assert!(names.iter().all(|n| !n.contains("Entry shown")), "no slider: {names:?}");
+    assert!(window.by_label("Add an event").is_none(), "the Events hub's job is not repeated");
+    let reached = tab_to(&mut window, "Go to Events");
+    assert!(focused_name(&window).starts_with("Go to Events"), "Tab reaches the link: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(shell.borrow().model.view(), View::Events, "it goes to Events");
+    Ok(())
+}
+
+#[test]
+fn the_lane_text_and_the_dates_before_the_plan_are_in_the_fold_not_above_the_chart() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Timeline)?;
+    let explains =
+        |window: &Fixture| label_names(window).iter().any(|l| l.starts_with("Each person and dependant has a lane"));
+    assert!(!explains(&window), "closed, the fold hides the lane text");
+    open_about(&mut window);
+    assert!(explains(&window), "opened, it says it");
+    Ok(())
+}
+
+#[test]
+fn the_axis_starts_at_the_plan_or_the_first_entry_and_an_empty_household_lane_is_left_off() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let model = timeline_model(&mut shell);
+    let (start, end) = model.span().expect("a span");
+    let (low, high) = model.axis().expect("an axis");
+    let first = model.entries().first().map(|p| axis_time(p.mark.start)).expect("an entry");
+    assert!(low <= axis_time(start) && low <= first, "it reaches back to the plan's start and the first entry");
+    assert!(low == axis_time(start).min(first), "and no further back: it does not start years early");
+    assert!(high >= axis_time(end), "and runs to the plan's end");
+    assert!(
+        model.lanes().iter().all(|l| l.who.is_some() || !l.marks.is_empty()),
+        "no empty household lane: {:?}",
+        model.lanes().iter().map(|l| (&l.name, l.marks.len())).collect::<Vec<_>>()
+    );
+    // With something about no one in particular, the household's lane is there.
+    let mut shared = spending("upkeep", 3000.0);
+    if let Some(about) = shared.get_mut("about") {
+        *about = Value::Null;
+    }
+    shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": shared })).expect("added");
+    let model = timeline_model(&mut shell);
+    assert!(model.lanes().iter().any(|l| l.who.is_none() && !l.marks.is_empty()), "the household's lane is shown");
+}
+
+#[test]
+fn a_mark_chosen_by_the_keyboard_puts_the_readout_on_it_and_says_so() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Timeline)?;
+    let reached = tab_to(&mut window, "Course fees");
+    assert!(focused_name(&window).starts_with("Course fees"), "Tab reaches the marks, one stop: {reached:?}");
+    for _ in 0..4 {
+        if focused_name(&window).starts_with("Retires") {
+            break;
+        }
+        window.key(Key::ArrowRight, Modifiers::NONE).idle(3);
+    }
+    assert!(focused_name(&window).starts_with("Retires"), "the arrow keys walk to a mark by its label");
+    let name = focused_name(&window);
+    assert!(name.contains("Ellis") || name.contains("Bea") || name.contains(", age"), "named with whose: {name}");
+    let tree = window.tree();
+    assert!(tree.expanded_of(tree.focused_key()).is_none());
+    take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert!(said.iter().any(|s| s.contains(": Retires")), "the readout is announced: {said:?}");
+    assert!(label_names(&window).iter().any(|l| l.contains(": Retires")), "and shown");
+    let reached = tab_to(&mut window, "Show as table");
+    assert!(focused_name(&window).starts_with("Show as table"), "Tab leaves the marks, no trap: {reached:?}");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_key_names_the_marker_shapes_of_the_lanes() -> Got<()> {
+    let (_dir, window, _shell) = window(View::Timeline)?;
+    let key = label_names(&window).into_iter().find(|l| l.starts_with("Key:")).expect("a key line");
+    assert!(key.contains("circle") && key.contains("square"), "{key}");
     Ok(())
 }
