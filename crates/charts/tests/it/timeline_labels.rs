@@ -87,6 +87,7 @@ fn a_bar_is_named_inside_when_the_name_fits_and_beside_when_it_does_not_and_a_na
         let lone = Timeline::new(&alone).labelled();
         let layout = lone.layout(p, narrow, &style);
         let places = lone.label_places(p, &layout, &style);
+        assert!(!places.is_empty(), "the name is drawn, shortened");
         assert!(places.iter().all(|l| l.shortened), "a name that does not fit whole is shortened: {places:?}");
         // With no room for even a few characters, the name is left out.
         let sliver = Rect::from_min_max(pos2(10.0, 20.0), pos2(30.0, 120.0));
@@ -211,6 +212,61 @@ fn a_name_with_no_room_whole_is_shortened_with_an_ellipsis_to_the_room_there_is_
                 }
             }
             timeline.paint(p, rect(), &style, &|v| format!("{v}"), Some(0));
+        });
+    }
+}
+
+/// The distance between two rects: nothing when they touch or overlap.
+fn apart(a: Rect, b: Rect) -> f32 {
+    let dx = (a.left() - b.right()).max(b.left() - a.right()).max(0.0);
+    let dy = (a.top() - b.bottom()).max(b.top() - a.bottom()).max(0.0);
+    dx.hypot(dy)
+}
+
+#[test]
+fn a_name_beside_an_item_is_nearer_to_it_than_to_any_other_and_one_marker_position_carries_one_name() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let style = ChartStyle::from_tokens(&tokens(mode));
+        let names = [
+            "Retires",
+            "State Pension age, reached on a date",
+            "A former employer pension starts",
+            "State Pension starts, a long name",
+            "75th birthday, pension tax relief ends",
+            "Death, at the life expectancy set",
+        ];
+        // Two share a month, as a milestone and an entitlement can.
+        let at = [2028.2, 2035.2, 2035.2, 2037.7, 2043.2, 2060.2];
+        let items: Vec<Item<'_>> =
+            names.iter().zip(at).map(|(label, start)| Item { label, start, end: None }).collect();
+        let more: Vec<Item<'_>> = (0..6)
+            .map(|i| Item { label: "Another long name here", start: 2030.0 + f64::from(i) * 2.5, end: None })
+            .collect();
+        let rows = [Row { label: "one", items: &items }, Row { label: "two", items: &more }];
+        let timeline = Timeline::new(&rows).labelled();
+        with_painter(|p| {
+            let layout = timeline.layout(p, rect(), &style);
+            let places = timeline.label_places(p, &layout, &style);
+            assert!(places.len() > 3, "{places:?}");
+            let entries = timeline.entries();
+            let item = |i: usize| timeline.item_rect(&layout, &style, i).unwrap();
+            for place in places.iter().filter(|l| !l.inside) {
+                let own = item(place.index);
+                let row = entries[place.index].row;
+                let to_own = apart(place.rect, own);
+                for e in entries.iter().filter(|e| e.row == row && e.index != place.index) {
+                    let other = item(e.index);
+                    // An item at the same marker position as its own is not another position.
+                    if other.intersects(own) {
+                        continue;
+                    }
+                    assert!(to_own < apart(place.rect, other), "{place:?} is nearer {e:?} than its own item");
+                }
+                // One name at a marker position.
+                for q in places.iter().filter(|q| !q.inside && q.index != place.index) {
+                    assert!(!item(q.index).intersects(own), "{place:?} and {q:?} share a marker position");
+                }
+            }
         });
     }
 }

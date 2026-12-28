@@ -117,10 +117,16 @@ fn mark_targets(
         let name = model.mark_name(placed);
         // Only the chosen entry is a Tab stop; the others are reached by the arrow keys, or by the pointer.
         let sense = if i == selected { Sense::click() } else { Sense::CLICK };
-        // How to move between the entries is said with each, as the entries are one Tab stop (rule 21).
-        let how = tr("The left and right arrow keys move between the entries. Enter shows this one in the readout.");
-        let response = ui.interact(rect, ui.scope_id().with(('#', i)), sense).on_hover_text(how);
+        // The tooltip is the entry's whole name, which the chart may have cut short.
+        let response = ui.interact(rect, ui.scope_id().with(('#', i)), sense).on_hover_text(placed.mark.label.clone());
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, i == selected, &name));
+        // How to move between the entries is said where a screen reader lands, on the Tab stop, in its accessible
+        // description only (rule 21).
+        if i == selected && ui.ctx().has_accesskit_node(response.id) {
+            let how =
+                tr("The left and right arrow keys move between the entries. Enter shows this one in the readout.");
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_description(how));
+        }
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }

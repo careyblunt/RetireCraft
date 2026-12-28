@@ -8,10 +8,12 @@
 //! Rows differ by marker shape and by pattern as well as colour, and each is named at its left.
 //!
 //! Names are opt-in ([`Timeline::labelled`]): a bar carries its name inside it when the name fits, a point has its name
-//! beside it, and a name that fits in neither place, or would touch another, is left out, so no two names overlap and
-//! none runs over an item or out of the plot ([`Timeline::label_places`]). A name is drawn on a plate of the chart's
-//! surface in the chart's text colour, which holds its contrast on the surface whatever lies behind the plate. What
-//! is left unnamed is still in the readout and the table.
+//! beside it, on its right where there is room. A name with no room whole is cut short with an ellipsis; one that
+//! would touch another, or has not room for a few characters, is left out, so no two names overlap and none runs over
+//! an item or out of the plot ([`Timeline::label_places`]). A name beside its item keeps clear of every other item,
+//! so it is plainly that item's, and items at one marker position carry one name between them. A name is drawn on a
+//! plate of the chart's surface in the chart's text colour, which holds its contrast on the surface whatever lies
+//! behind the plate. What is left unnamed is still in the readout and the table.
 //!
 //! Like the fan, a timeline paints and lays out only; it has no focus, keys or accessibility node. The items in time
 //! order ([`Timeline::entries`]) are what a keyboard walks; [`Timeline::item_rect`] and [`Timeline::item_at`] place them.
@@ -315,12 +317,15 @@ impl<'a> Timeline<'a> {
     }
 
     /// Where each item's name is drawn, in the order of [`Timeline::entries`]; an item left out has no place. A bar's
-    /// name goes inside it when the name and a little room fit; otherwise, and for a point, it goes beside the item,
-    /// to its right, or to its left when the right has no room. A place is taken only if its plate lies within the
-    /// plot and keeps clear of every item of its row, its own included, by [`ChartStyle::frame_reach`]: the frame drawn
-    /// round the selected item, and the focus ring an app draws, so neither touches a name whichever item has them. It
-    /// also touches no plate already placed; earlier items, in time order, are named first. So no two plates overlap
-    /// and no plate covers an item or its frame.
+    /// name goes inside it when the name fits; otherwise, and for a point, it goes beside the item, on its right, or on
+    /// its left only where the plate's far end is clearly apart from every other item and name (twice
+    /// [`ChartStyle::frame_reach`]), so a name is nearer its own item than any other. A place is taken only if its plate
+    /// lies within the plot and keeps clear of every item of its row, its own included, by `frame_reach`: the frame
+    /// drawn round the selected item, and the focus ring an app draws. It also touches no plate already placed. Whole
+    /// names are placed first, earlier items first; then a name with no room whole is cut to the room there is and
+    /// ends in an ellipsis, if at least a few of its characters are kept, and is otherwise left out. Items that share a
+    /// marker position get one beside-name between them, the first placed. So no two plates overlap and no plate covers
+    /// an item or its frame.
     pub fn label_places(&self, painter: &Painter, layout: &TimelineLayout, style: &ChartStyle) -> Vec<LabelPlace> {
         let entries = self.entries();
         let rects: Vec<Rect> = entries.iter().map(|e| entry_rect(layout, style, e)).collect();
@@ -342,7 +347,13 @@ impl<'a> Timeline<'a> {
             if entry.label.is_empty() || !(width.is_finite() && width > 0.0) {
                 continue;
             }
-            let plate_size = vec2(width + pad * 2.0, height);
+            // Items that share this one's marker position carry one name between them, never one on each side.
+            let shares = entries.iter().zip(&rects).any(|(other, rect)| {
+                other.index != entry.index
+                    && other.row == entry.row
+                    && rect.intersects(item)
+                    && placed.iter().any(|p| p.index == other.index && !p.inside)
+            });
             let free = |plate: Rect, own_bar: bool| {
                 layout.plot.contains_rect(plate)
                     && entries.iter().zip(&rects).all(|(other, rect)| {
@@ -352,28 +363,50 @@ impl<'a> Timeline<'a> {
                     })
                     && placed.iter().all(|p| p.index == entry.index || !plate.intersects(p.rect.expand(pad / 2.0)))
             };
-            let at = |left: f32| Rect::from_min_size(pos2(left, band.center().y - height / 2.0), plate_size);
+            // A name beside its item is clearly that item's: the far end of its plate keeps twice the frame's reach
+            // from any other item or name, so it is nearer its own item than any other.
+            let apart = |plate: Rect, on_right: bool| {
+                let far = if on_right {
+                    Rect::from_min_max(
+                        pos2(plate.right(), plate.top()),
+                        pos2(plate.right() + reach * 2.0, plate.bottom()),
+                    )
+                } else {
+                    Rect::from_min_max(
+                        pos2(plate.left() - reach * 2.0, plate.top()),
+                        pos2(plate.left(), plate.bottom()),
+                    )
+                };
+                entries.iter().zip(&rects).all(|(other, rect)| other.index == entry.index || !far.intersects(*rect))
+                    && placed.iter().all(|p| p.index == entry.index || !far.intersects(p.rect))
+            };
+            let top = band.center().y - height / 2.0;
             let mut chosen = None;
-            if !shorten && entry.end.is_some() && item.height() >= height && item.width() >= plate_size.x {
-                let plate = at(item.left());
-                if free(plate, true) {
-                    chosen = Some((plate, true));
-                }
-            }
-            if !shorten && chosen.is_none() {
-                let right = at(item.right() + reach + pad / 2.0);
-                let left = at(item.left() - reach - pad / 2.0 - plate_size.x);
-                chosen = [right, left].into_iter().find(|p| free(*p, false)).map(|p| (p, false));
-            }
             let mut text = entry.label.to_owned();
             let mut shortened = false;
-            if shorten {
-                // The whole name has no room: the widest room there is, inside the bar or on either side, for its start
-                // and an ellipsis, with the same clearances.
-                let strip = Rect::from_min_size(
-                    pos2(layout.plot.left(), band.center().y - height / 2.0),
-                    vec2(layout.plot.width(), height),
-                );
+            if !shorten {
+                let plate_size = vec2(width + pad * 2.0, height);
+                if entry.end.is_some() && item.height() >= height && item.width() >= plate_size.x {
+                    let plate = Rect::from_min_size(pos2(item.left(), top), plate_size);
+                    if free(plate, true) {
+                        chosen = Some((plate, true));
+                    }
+                }
+                if chosen.is_none() && !shares {
+                    // On the right, where a name is looked for; on the left only where that is clearly its item's.
+                    let right = Rect::from_min_size(pos2(item.right() + reach + pad / 2.0, top), plate_size);
+                    let left =
+                        Rect::from_min_size(pos2(item.left() - reach - pad / 2.0 - plate_size.x, top), plate_size);
+                    if free(right, false) && apart(right, true) {
+                        chosen = Some((right, false));
+                    } else if free(left, false) && apart(left, false) {
+                        chosen = Some((left, false));
+                    }
+                }
+            } else {
+                // The whole name has no room: its start and an ellipsis, in the room there is inside the bar or
+                // beside the item, right first, with the same clearances.
+                let strip = Rect::from_min_size(pos2(layout.plot.left(), top), vec2(layout.plot.width(), height));
                 let blockers: Vec<Rect> = rects
                     .iter()
                     .map(|r| r.expand(reach))
@@ -392,26 +425,33 @@ impl<'a> Timeline<'a> {
                     .filter(|o| o.left() < to)
                     .map(|o| o.right().min(to))
                     .fold(layout.plot.left(), f32::max);
-                let inside_room = if entry.end.is_some() && item.height() >= height { item.width() } else { 0.0 };
+                // The far margin is kept where something, not the plot's edge, ends the room.
+                let right_room = right_limit - from - if right_limit < layout.plot.right() { reach * 2.0 } else { 0.0 };
+                let left_room = to - left_limit - if left_limit > layout.plot.left() { reach * 2.0 } else { 0.0 };
                 // Each: the room, the edge the plate is drawn from, whether that is its right edge, and whether it is
                 // inside the bar.
-                let mut tries: Vec<(f32, f32, bool, bool)> =
-                    vec![(right_limit - from, from, false, false), (to - left_limit, to, true, false)];
-                if inside_room > 0.0 {
-                    tries.push((inside_room, item.left(), false, true));
+                let mut tries: Vec<(f32, f32, bool, bool)> = Vec::new();
+                if entry.end.is_some() && item.height() >= height {
+                    tries.push((item.width(), item.left(), false, true));
                 }
-                tries.sort_by(|a, b| b.0.total_cmp(&a.0));
+                if !shares {
+                    tries.push((right_room, from, false, false));
+                    tries.push((left_room, to, true, false));
+                }
                 for (room, edge, ends_there, inside) in tries {
                     let short = elide(painter, entry.label, style, (room - pad * 2.0).max(0.0));
-                    let kept = short.chars().count().saturating_sub(1);
-                    if !short.ends_with('\u{2026}') || kept < LEAST_KEPT {
+                    // No whitespace before the ellipsis. Cutting at a grapheme would need a new dependency, so a
+                    // name is cut at a character, which can split a combined one.
+                    let kept = short.trim_end_matches('\u{2026}').trim_end();
+                    if !short.ends_with('\u{2026}') || kept.chars().count() < LEAST_KEPT {
                         continue;
                     }
+                    let short = format!("{kept}\u{2026}");
                     let wide =
                         painter.layout_no_wrap(short.clone(), style.font.clone(), style.text).size().x + pad * 2.0;
                     let left = if ends_there { edge - wide } else { edge };
-                    let plate = Rect::from_min_size(pos2(left, band.center().y - height / 2.0), vec2(wide, height));
-                    if plate.width() <= room && free(plate, inside) {
+                    let plate = Rect::from_min_size(pos2(left, top), vec2(wide, height));
+                    if plate.width() <= room && free(plate, inside) && (inside || apart(plate, !ends_there)) {
                         chosen = Some((plate, inside));
                         text = short;
                         shortened = true;
