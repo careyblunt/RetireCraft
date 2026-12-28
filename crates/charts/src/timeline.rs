@@ -155,7 +155,10 @@ impl<'a> Timeline<'a> {
     }
 
     /// The same timeline with its axis reaching at least from `from` to `to`, so it can start before its first item,
-    /// such as at a plan's start. A span that is not [`drawable`] changes nothing.
+    /// such as at a plan's start. With a span the axis is exact: it starts at the earlier of `from` and the first item
+    /// and ends at the later of `to` and the last, with no round number before or after, and only the ticks that fall
+    /// within it are drawn; without one the axis reaches out to its round ticks. A span that is not [`drawable`]
+    /// changes nothing.
     pub fn with_span(mut self, from: f64, to: f64) -> Self {
         self.span = (drawable(from) && drawable(to)).then_some((from.min(to), from.max(to)));
         self
@@ -306,13 +309,16 @@ impl<'a> Timeline<'a> {
     /// Where each item's name is drawn, in the order of [`Timeline::entries`]; an item left out has no place. A bar's
     /// name goes inside it when the name and a little room fit; otherwise, and for a point, it goes beside the item,
     /// to its right, or to its left when the right has no room. A place is taken only if its plate lies within the
-    /// plot and touches no other item of its row and no plate already placed; earlier items, in time order, are named
-    /// first. So no two plates overlap and no plate covers an item.
+    /// plot and keeps clear of every item of its row, its own included, by [`ChartStyle::frame_reach`]: the frame drawn
+    /// round the selected item, and the focus ring an app draws, so neither touches a name whichever item has them. It
+    /// also touches no plate already placed; earlier items, in time order, are named first. So no two plates overlap
+    /// and no plate covers an item or its frame.
     pub fn label_places(&self, painter: &Painter, layout: &TimelineLayout, style: &ChartStyle) -> Vec<LabelPlace> {
         let entries = self.entries();
         let rects: Vec<Rect> = entries.iter().map(|e| entry_rect(layout, style, e)).collect();
         let height = painter.layout_no_wrap("0".to_owned(), style.font.clone(), style.text).size().y;
         let pad = style.gap;
+        let reach = style.frame_reach();
         let mut placed: Vec<LabelPlace> = Vec::new();
         if layout.row_height < height {
             return placed;
@@ -329,8 +335,8 @@ impl<'a> Timeline<'a> {
                 layout.plot.contains_rect(plate)
                     && entries.iter().zip(&rects).all(|(other, rect)| {
                         // Inside its own bar a name may lie over the bar, and over another bar, never over a point.
-                        let skip = other.index == entry.index || (own_bar && other.end.is_some());
-                        skip || !plate.intersects(rect.expand(pad / 2.0))
+                        let skip = own_bar && (other.index == entry.index || other.end.is_some());
+                        skip || !plate.intersects(rect.expand(reach))
                     })
                     && placed.iter().all(|p| p.index == entry.index || !plate.intersects(p.rect.expand(pad / 2.0)))
             };
@@ -343,8 +349,8 @@ impl<'a> Timeline<'a> {
                 }
             }
             if chosen.is_none() {
-                let right = at(item.right() + pad);
-                let left = at(item.left() - pad - plate_size.x);
+                let right = at(item.right() + reach + pad / 2.0);
+                let left = at(item.left() - reach - pad / 2.0 - plate_size.x);
                 chosen = [right, left].into_iter().find(|p| free(*p, false)).map(|p| (p, false));
             }
             if let Some((rect, inside)) = chosen {
@@ -427,7 +433,7 @@ impl<'a> Timeline<'a> {
         }
         if let Some(item) = selected.and_then(|i| self.item_rect(&layout, style, i)) {
             painter.rect_stroke(
-                item.expand(style.marker_width + style.gap),
+                item.expand(style.frame_reach() - style.marker_width),
                 0.0,
                 Stroke::new(style.marker_width, style.marker),
                 egui::StrokeKind::Outside,

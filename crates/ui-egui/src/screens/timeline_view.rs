@@ -72,7 +72,7 @@ struct Targets {
     focused: Option<usize>,
     /// The entry chosen by a click, Enter or Space.
     chosen: Option<usize>,
-    /// The first mark, the chart's first Tab stop.
+    /// The mark that is the Tab stop (the chosen entry), where F6 puts the focus.
     first: Option<Id>,
 }
 
@@ -117,7 +117,9 @@ fn mark_targets(
         let name = model.mark_name(placed);
         // Only the chosen entry is a Tab stop; the others are reached by the arrow keys, or by the pointer.
         let sense = if i == selected { Sense::click() } else { Sense::CLICK };
-        let response = ui.interact(rect, ui.scope_id().with(('#', i)), sense);
+        // How to move between the entries is said with each, as the entries are one Tab stop (rule 21).
+        let how = tr("The left and right arrow keys move between the entries. Enter shows this one in the readout.");
+        let response = ui.interact(rect, ui.scope_id().with(('#', i)), sense).on_hover_text(how);
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, i == selected, &name));
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -130,7 +132,10 @@ fn mark_targets(
         if response.clicked() {
             out.chosen = Some(i);
         }
-        out.first = out.first.or(Some(response.id));
+        // The Tab stop is the chosen entry, so that is where F6 puts the focus; the first entry if none is.
+        if i == selected || out.first.is_none() {
+            out.first = Some(response.id);
+        }
         ids.push(response.id);
     }
     if let Some(at) = out.focused {

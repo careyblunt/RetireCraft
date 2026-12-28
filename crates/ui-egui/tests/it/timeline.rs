@@ -12,7 +12,7 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, events, queries};
+use retirecraft_ops::{Session, call, events, households, queries};
 use retirecraft_ui::format::month_text;
 use retirecraft_ui::screens::data::{
     Boundary, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult, TimelineResult,
@@ -682,33 +682,57 @@ fn the_warnings_sit_under_the_chart_in_a_fold_closed_until_the_user_opens_it_wit
     );
     // The warnings themselves are in the fold: not on the screen until it is opened.
     let sentence = |window: &Fixture| label_names(window).iter().any(|l| l.contains("Gilt") || l.contains("yield"));
-    let before = sentence(&window);
+    assert!(!sentence(&window), "while it is closed the warnings are not on the screen");
     window.idle(8);
     assert_eq!(expanded(&window, ABOUT), Some(false), "nothing opens it by itself");
     open_about(&mut window);
     assert!(sentence(&window), "the warning is said in the fold");
-    assert!(!before || sentence(&window));
     // No raw code line.
     assert!(label_names(&window).iter().all(|l| !l.contains("code uk.")), "{:?}", label_names(&window));
     Ok(())
 }
 
+/// The number the timeline's count line starts with, if it is on the screen.
+fn warning_count(window: &Fixture) -> Option<usize> {
+    let line = label_names(window).into_iter().find(|l| l.contains("see About this timeline"))?;
+    line.split_whitespace().next()?.parse().ok()
+}
+
 #[test]
-fn a_change_in_the_run_never_opens_the_fold() -> Got<()> {
+fn a_change_in_the_warnings_is_announced_with_the_count_and_never_opens_the_fold() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Timeline)?;
+    let before = warning_count(&window).ok_or("the sample's timeline warns, and a line counts it")?;
     assert_eq!(expanded(&window, ABOUT), Some(false));
     take_output(window.ctx());
-    // An event with no end date and a dated-from-nothing anchor warns: add one through the shell, then redraw.
-    shell.borrow_mut().model.command(
-        events::ADD_EVENT,
-        json!({ "household": UK, "scope": "household", "event": spending("more", 1000.0) }),
-    )?;
+    // Leaving inflation out of the plan's assumptions adds a warning to the timeline's.
+    {
+        let model = &mut shell.borrow_mut().model;
+        let got = call(model.session(), households::GET_HOUSEHOLD, json!({ "household": UK }))?;
+        let id = model.scenario().ok_or("a scenario")?.to_owned();
+        let scenarios = got.pointer("/household/scenarios").and_then(Value::as_array).ok_or("scenarios")?;
+        let mut assumptions = scenarios
+            .iter()
+            .find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .and_then(|s| s.get("assumptions").cloned())
+            .ok_or("the plan's assumptions")?;
+        *assumptions.pointer_mut("/inflation").ok_or("inflation")? = Value::Null;
+        model.command(
+            retirecraft_ops::scenarios::SET_ASSUMPTIONS,
+            json!({ "household": UK, "scenario": id, "assumptions": assumptions }),
+        )?;
+    }
     let mut said = Vec::new();
     for _ in 0..6 {
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
     }
-    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold stays closed whatever changed: {said:?}");
+    let after = warning_count(&window).ok_or("the count line is still there")?;
+    assert!(after > before, "the warnings changed: {before} then {after}");
+    assert!(
+        said.iter().any(|s| s.contains(&format!("{after} warnings")) && s.contains("About this timeline")),
+        "the count line is announced: {said:?}"
+    );
+    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold stays closed whatever changed");
     Ok(())
 }
 

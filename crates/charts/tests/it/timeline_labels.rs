@@ -95,14 +95,18 @@ fn an_unlabelled_timeline_names_nothing_by_default_and_the_axis_can_start_earlie
     let style = ChartStyle::from_tokens(&tokens(Mode::Light));
     let items = [Item { label: "later", start: 2035.0, end: None }, Item { label: "end", start: 2050.0, end: None }];
     let rows = [Row { label: "r", items: &items }];
+    // Items that are not on round numbers: without a span the axis rounds out to its ticks, with one it does not.
+    let odd = [Item { label: "a", start: 2033.3, end: None }, Item { label: "b", start: 2051.7, end: None }];
+    let odd_rows = [Row { label: "r", items: &odd }];
     with_painter(|p| {
+        let rounded = Timeline::new(&odd_rows).layout(p, rect(), &style);
+        assert!(rounded.low < 2033.3 && rounded.high > 2051.7, "rounded out to ticks: {rounded:?}");
+        let exact = Timeline::new(&odd_rows).with_span(2040.0, 2041.0).layout(p, rect(), &style);
+        assert_eq!((exact.low, exact.high), (2033.3, 2051.7), "a span inside the items: exact, not rounded");
         let plain = Timeline::new(&rows).layout(p, rect(), &style);
         let from_plan = Timeline::new(&rows).with_span(2026.0, 2050.0).layout(p, rect(), &style);
         assert!(from_plan.low <= 2026.0 && from_plan.low < plain.low, "the axis starts at the span: {from_plan:?}");
         assert!(from_plan.high >= plain.high, "and does not end sooner");
-        // A span inside the items leaves the axis as it was.
-        let inside = Timeline::new(&rows).with_span(2040.0, 2041.0).layout(p, rect(), &style);
-        assert_eq!((inside.low, inside.high), (plain.low, plain.high));
         // A span that cannot be drawn is ignored.
         let bad = Timeline::new(&rows).with_span(f64::NAN, 2050.0).layout(p, rect(), &style);
         assert_eq!((bad.low, bad.high), (plain.low, plain.high));
@@ -121,4 +125,42 @@ fn an_axis_given_a_span_starts_and_ends_exactly_there_with_ticks_only_within_it(
         assert!(!layout.ticks.is_empty());
         assert!(layout.ticks.iter().all(|t| *t >= layout.low && *t <= layout.high), "ticks within it");
     });
+}
+
+#[test]
+fn no_name_touches_the_frame_or_focus_ring_of_any_item_whichever_has_it() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let style = ChartStyle::from_tokens(&tokens(mode));
+        let points: Vec<Item<'_>> =
+            (0..8).map(|i| Item { label: "A point name", start: 2030.0 + f64::from(i) * 4.0, end: None }).collect();
+        let bars = [
+            Item { label: "Bar", start: 2031.0, end: Some(2050.0) },
+            Item { label: "Tight", start: 2051.0, end: Some(2051.3) },
+        ];
+        let rows = [Row { label: "one", items: &points }, Row { label: "two", items: &bars }];
+        let timeline = Timeline::new(&rows).labelled();
+        with_painter(|p| {
+            let layout = timeline.layout(p, rect(), &style);
+            let places = timeline.label_places(p, &layout, &style);
+            assert!(!places.is_empty());
+            let reach = style.frame_reach();
+            for place in &places {
+                for e in timeline.entries() {
+                    let item = timeline.item_rect(&layout, &style, e.index).unwrap();
+                    // A name inside its own bar is within the bar, which the frame lies outside of.
+                    if place.inside && place.index == e.index {
+                        assert!(item.contains_rect(place.rect));
+                        continue;
+                    }
+                    if place.inside && e.end.is_some() {
+                        continue;
+                    }
+                    assert!(
+                        !place.rect.intersects(item.expand(reach)),
+                        "{place:?} touches the frame of {e:?} ({item:?})"
+                    );
+                }
+            }
+        });
+    }
 }

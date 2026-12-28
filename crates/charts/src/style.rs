@@ -376,6 +376,12 @@ impl ChartStyle {
         self.line_width * 2.0 + self.marker_width / 2.0
     }
 
+    /// How far the frame round a selected timeline item reaches beyond the item: its gap and its stroke, drawn outside.
+    /// An app's focus ring on the same item reaches as far, so a name is kept this far from every item.
+    pub fn frame_reach(&self) -> f32 {
+        self.marker_width * 2.0 + self.gap
+    }
+
     /// The room between the plot and the axes' text.
     pub(crate) fn clearance(&self) -> f32 {
         (self.marker_radius() + self.gap).max(self.gap * 2.0)
