@@ -1,7 +1,6 @@
-//! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
+//! The projection screen: the result it shows, how a field set on it runs again, and what a keyboard and a screen reader reach
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
-use crate::accounts::said_after;
 use crate::overview::open_fold;
 use crate::uk::scrolled;
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
@@ -51,7 +50,7 @@ fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
 }
 
 #[test]
-fn the_chart_is_named_in_words_with_its_bands_and_the_share_of_paths_is_said_as_an_outcome() {
+fn the_chart_is_named_in_words_with_its_bands() {
     let (mut window, _) = window();
     // The sources are one step away, behind the figures' disclosure (R18, #344).
     open_fold(&mut window, "Figures used");
@@ -61,7 +60,6 @@ fn the_chart_is_named_in_words_with_its_bands_and_the_share_of_paths_is_said_as_
         "the chart's name says what it shows: {images:?}"
     );
     let labels = names(&window, AccessRole::Label);
-    assert!(labels.iter().any(|l| l.contains("simulated paths last to the end of the plan")), "{labels:?}");
     assert!(labels.iter().any(|l| l.contains("Dashed line")), "a key says what each mark is, not colour alone");
     assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer is shown (R18)");
     assert!(labels.iter().any(|l| l.contains("test data")), "the figures name their source (R18)");
@@ -74,7 +72,7 @@ fn every_control_has_a_name_and_the_runtime_finds_nothing_wrong() {
 }
 
 #[test]
-fn the_keyboard_reaches_the_form_and_the_year_and_moves_the_focus() {
+fn the_keyboard_reaches_the_year_and_moves_the_focus() {
     let (mut window, _) = window();
     let mut reached = Vec::new();
     for _ in 0..4 {
@@ -83,8 +81,11 @@ fn the_keyboard_reaches_the_form_and_the_year_and_moves_the_focus() {
         let tree = window.tree();
         reached.extend(tree.name_of(tree.focused_key()).map(str::to_owned));
     }
-    assert!(reached.iter().any(|name| name.starts_with("Flat tax rate")), "the pack's field is reached: {reached:?}");
     assert!(reached.iter().any(|name| name.starts_with("Tax year")), "the year slider is reached: {reached:?}");
+    assert!(
+        !reached.iter().any(|name| name.starts_with("Flat tax rate")),
+        "the scenario's choices are on Plans, not here: {reached:?}"
+    );
 }
 
 #[test]
@@ -110,7 +111,7 @@ fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
 }
 
 #[test]
-fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
+fn a_rate_set_on_the_screen_projects_again_and_is_announced() {
     let (mut window, screen) = window();
     let before = total_tax(&screen);
     // A thousand paths from the edit on, so its run is still going when it is checked. The run that asking starts is
@@ -118,14 +119,8 @@ fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
     screen.borrow_mut().set_paths(retirecraft_ops::project::DEFAULT_PATHS);
     screen.borrow_mut().cancel();
     screen.borrow_mut().wait();
-    // The cancelled run leaves the single path without its fan, so the page is drawn again before the form is found.
     window.idle(2);
-    let field = window.by_label("Flat tax rate");
-    assert!(field.is_some(), "the form has the pack's rate field");
-    if let Some(field) = field {
-        window.click(&field);
-    }
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE);
+    screen.borrow_mut().set_field("rate", json!(0.35));
     assert!(screen.borrow().running(), "the edit starts a run off the window's thread");
     // The window keeps drawing while the run goes, and the frame that takes its result announces it.
     let mut said = take_output(window.ctx()).announcements;
@@ -214,30 +209,6 @@ fn a_run_that_lands_while_the_layout_is_measured_is_announced_once() {
 }
 
 #[test]
-fn a_field_typed_in_while_a_run_goes_keeps_what_was_typed_when_the_run_lands() {
-    let (mut window, screen) = window();
-    // A thousand paths from the edit on, so its run is still going while the second value is typed. The run that
-    // asking starts is cancelled at once and taken, so none is going before the edit.
-    screen.borrow_mut().set_paths(retirecraft_ops::project::DEFAULT_PATHS);
-    screen.borrow_mut().cancel();
-    screen.borrow_mut().wait();
-    // The cancelled run leaves the single path without its fan, so the page is drawn again before the form is found.
-    window.idle(2);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE);
-    assert!(screen.borrow().running());
-    // A second value, typed and not yet committed.
-    window.key(Key::A, Modifiers::COMMAND).type_text("42");
-    until_landed(&mut window, &screen);
-    window.idle(2);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
-    let value = window.tree().value_of(field.node).map(str::to_owned);
-    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "the draft being typed is kept: {value:?}");
-    assert_eq!(rate(&screen), Some(json!(0.35)));
-}
-
-#[test]
 fn the_disclaimer_shown_is_the_operation_s_in_english() {
     // The window shows its own translation of the disclaimer it knows by code; in English it must be the operation's
     // own words (R18). How later years get theirs is behind the figures' disclosure (#344).
@@ -258,44 +229,6 @@ fn the_chart_s_name_starts_with_its_visible_heading() {
     assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
 }
 
-#[test]
-fn a_value_typed_and_tabbed_away_from_is_the_one_projected() {
-    // Leaving the field commits what was typed, so the field and the result never disagree.
-    let (mut window, screen) = window();
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("42").key(Key::Tab, Modifiers::NONE);
-    until_landed(&mut window, &screen);
-    window.idle(2);
-    assert_eq!(rate(&screen), Some(json!(0.42)), "the result ran with the value left in the field");
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
-    let value = window.tree().value_of(field.node).map(str::to_owned);
-    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "{value:?}");
-}
-
-/// A rate typed above the pack's range and left with Tab is refused as every other form refuses it: nothing is committed
-/// or run, and the field says why beside it and announces it, once (C9, #327). It used to be held to the range and
-/// committed with no word, so the plan held a rate nobody typed.
-#[test]
-fn a_rate_above_its_range_left_with_tab_is_refused_said_and_announced_once() {
-    let (mut window, screen) = window();
-    let before = rate(&screen);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("150");
-    let said = said_after(&mut window, 6, |window| {
-        window.key(Key::Tab, Modifiers::NONE);
-    });
-    assert!(!screen.borrow().running(), "nothing is committed, so nothing runs");
-    // Bounded: a run, had one started, ends at its few paths.
-    screen.borrow_mut().wait();
-    assert_eq!(rate(&screen), before, "the scenario keeps its rate");
-    let refused: Vec<&String> = said.iter().filter(|s| s.contains("outside what Flat tax rate takes")).collect();
-    assert_eq!(refused.len(), 1, "the refusal is announced, once: {said:?}");
-    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
-    assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
-}
-
 /// Whether the chart's name, the readout of the year slider or any label speaks of where the simulated paths are,
 /// which only a fan has (the progress line names the paths too, and is not that).
 fn speaks_of_simulated_paths(window: &Fixture) -> bool {
@@ -305,7 +238,7 @@ fn speaks_of_simulated_paths(window: &Fixture) -> bool {
     let spoken = names(window, AccessRole::Image).into_iter().chain(names(window, AccessRole::Label)).chain(readouts);
     spoken
         .into_iter()
-        .any(|text| text.contains("percentile") || text.contains("median") || text.contains("paths last to the end"))
+        .any(|text| text.contains("percentile") || text.contains("median") || text.contains("paths that last"))
 }
 
 #[test]
@@ -322,7 +255,7 @@ fn an_edit_draws_its_single_path_at_once_with_no_fan_from_the_old_input_and_the_
     assert!(!speaks_of_simulated_paths(&window), "nothing spoken quotes percentiles of the old input");
     let labels = names(&window, AccessRole::Label);
     assert!(labels.iter().any(|l| l.contains("Running the projection")), "the progress line shows: {labels:?}");
-    assert!(!labels.iter().any(|l| l.contains("simulated paths last to the end")), "no share of paths either");
+    assert!(!labels.iter().any(|l| l.contains("Simulated paths that last")), "no share of paths either");
     // The fan, when it lands, is the new input's.
     screen.borrow_mut().set_paths(200);
     let (said, shown) = until_landed(&mut window, &screen);
@@ -346,7 +279,7 @@ fn an_edit_the_pack_refuses_is_announced_though_no_run_goes() {
 }
 
 #[test]
-fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_when_it_is_refused() {
+fn a_hosted_screen_hands_a_set_rate_to_the_shell_and_does_not_run_it_itself() {
     set_lang(craft::i18n::Lang::EN);
     let session = Session::without_store();
     if let Ok(household) = sample::household() {
@@ -360,42 +293,17 @@ fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     window.window(vec2(1000.0, 1400.0)).idle(4);
     let before = rate(&screen);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    screen.borrow_mut().set_field("rate", json!(0.35));
+    window.idle(2);
     let commits = screen.borrow_mut().take_commits();
     assert_eq!(commits.len(), 1, "one command for the shell, not a draft run");
+    assert_eq!(commits[0].0, "set_scenario_pack");
     assert_eq!(rate(&screen), before, "the screen does not run it itself");
-    // The shell's session refused it: the field shows the value in force, not the refused one.
-    screen.borrow_mut().refused();
-    window.key(Key::Tab, Modifiers::NONE).idle(3);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
-    let value = window.tree().value_of(field.node).map(str::to_owned);
-    assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "{value:?}");
 }
 
-/// What the Flat tax rate field shows.
-fn rate_shown(window: &Fixture) -> Option<String> {
-    let field = window.by_label("Flat tax rate")?;
-    window.tree().value_of(field.node).map(str::to_owned)
-}
-
-/// An optional choice emptied on a hosted screen shows what the run used once it lands, with no value left from before:
-/// the pack has no rate, so the field must not still say 35 % (#327, AGENTS 15).
 #[test]
-fn a_hosted_screen_s_emptied_choice_shows_no_old_value_once_the_run_lands() {
-    set_lang(craft::i18n::Lang::EN);
-    let session = Session::without_store();
-    if let Ok(household) = sample::household() {
-        let _ = session.hold(household);
-    }
-    let mut hosted = ProjectionScreen::hosted(session.clone(), sample::ID, sample::SCENARIO, None);
-    hosted.set_paths(QUICK_PATHS);
-    hosted.wait();
-    let screen = Rc::new(RefCell::new(hosted));
-    let shown = screen.clone();
-    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window.window(vec2(1000.0, 1400.0)).idle(4);
+fn a_hosted_screen_s_emptied_choice_leaves_no_old_value_once_the_run_lands() {
+    let (session, mut window, screen) = hosted_window();
     // What the shell does with the screen's commands: sends them to the session, then has the screen run again.
     let apply = |window: &mut Fixture| {
         let commits = screen.borrow_mut().take_commits();
@@ -404,24 +312,14 @@ fn a_hosted_screen_s_emptied_choice_shows_no_old_value_once_the_run_lands() {
             let done = retirecraft_ops::call(&session, name, args);
             assert!(done.is_ok(), "the session takes the command: {done:?}");
         }
-        screen.borrow_mut().rerun(None);
-        // Bounded: the run is a few paths.
-        screen.borrow_mut().wait();
-        window.idle(3);
+        rerun_landed(window, &screen);
     };
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    screen.borrow_mut().set_field("rate", json!(0.35));
     apply(&mut window);
     assert_eq!(rate(&screen), Some(json!(0.35)));
-    assert!(rate_shown(&window).is_some_and(|v| v.contains("35")), "{:?}", rate_shown(&window));
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(2);
+    screen.borrow_mut().set_field("rate", serde_json::Value::Null);
     apply(&mut window);
     assert_eq!(rate(&screen), None, "the pack has no rate");
-    let value = rate_shown(&window);
-    assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "the field shows no old rate: {value:?}");
 }
 
 /// A hosted screen on the sample, drawn in a window, with the session it reads.
@@ -449,81 +347,27 @@ fn rerun_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) {
     window.idle(3);
 }
 
-/// The rate the field shows for a pack rate, as a whole percent ("20" for 0.2).
-fn percent(rate: Option<serde_json::Value>) -> String {
-    rate.and_then(|r| r.as_f64()).map(|r| (r * 100.0).round().to_string()).unwrap_or_default()
-}
-
-/// After Undo and Redo the rate field shows the value in force, not the one typed before: the field was filled from
-/// the result before the Undo, and must be filled again from the run after it (#340, AGENTS 15).
 #[test]
-fn a_hosted_screen_s_field_shows_the_value_in_force_after_undo_and_redo() {
+fn a_hosted_screen_runs_with_the_value_in_force_after_undo_and_redo() {
     let (session, mut window, screen) = hosted_window();
     let before = rate(&screen);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    screen.borrow_mut().set_field("rate", json!(0.35));
     for (name, args) in screen.borrow_mut().take_commits() {
         let done = retirecraft_ops::call(&session, name, args);
         assert!(done.is_ok(), "the session takes the command: {done:?}");
     }
     rerun_landed(&mut window, &screen);
     assert_eq!(rate(&screen), Some(json!(0.35)));
-    assert!(rate_shown(&window).is_some_and(|v| v.contains("35")), "{:?}", rate_shown(&window));
 
     let undone = retirecraft_ops::call(&session, retirecraft_ops::history::UNDO, serde_json::Value::Null);
     assert!(undone.is_ok(), "the session undoes it: {undone:?}");
     rerun_landed(&mut window, &screen);
     assert_eq!(rate(&screen), before, "the run after Undo has the rate before");
-    let value = rate_shown(&window);
-    assert!(
-        value.as_deref().is_some_and(|v| v.contains(&percent(before.clone())) && !v.contains("35")),
-        "the field shows the rate in force after Undo: {value:?}"
-    );
 
     let redone = retirecraft_ops::call(&session, retirecraft_ops::history::REDO, serde_json::Value::Null);
     assert!(redone.is_ok(), "the session redoes it: {redone:?}");
     rerun_landed(&mut window, &screen);
-    let value = rate_shown(&window);
-    assert!(
-        value.as_deref().is_some_and(|v| v.contains("35")),
-        "the field shows the rate in force after Redo: {value:?}"
-    );
-}
-
-/// A value typed and not yet committed is kept when a run it did not start lands: one the shell starts for a change
-/// made elsewhere does not take it away.
-#[test]
-fn a_value_still_being_typed_is_kept_when_a_rerun_lands() {
-    let (_session, mut window, screen) = hosted_window();
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("42");
-    rerun_landed(&mut window, &screen);
-    assert!(screen.borrow_mut().take_commits().is_empty(), "nothing was committed");
-    let value = rate_shown(&window);
-    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "the value being typed is kept: {value:?}");
-}
-
-/// Why a typed rate was refused stays beside the field when a later run lands, until it is typed in again (C9, #327):
-/// the field, filled again from the run, shows the value in force, and the reason with it (#340).
-#[test]
-fn a_refused_value_s_reason_stays_when_a_later_run_lands() {
-    let (_session, mut window, screen) = hosted_window();
-    let before = rate(&screen);
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(2);
-    assert!(screen.borrow_mut().take_commits().is_empty(), "the refused value is not committed");
-    let refused = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("outside what Flat tax rate takes"));
-    assert!(refused(&window), "the field says why beside it");
-    rerun_landed(&mut window, &screen);
-    assert!(refused(&window), "and still says it once a later run lands");
-    let value = rate_shown(&window);
-    assert!(
-        value.as_deref().is_some_and(|v| v.contains(&percent(before.clone())) && !v.contains("150")),
-        "the field shows the rate in force: {value:?}"
-    );
+    assert_eq!(rate(&screen), Some(json!(0.35)), "the run after Redo has the rate again");
 }
 
 /// The rules of the pack's own check, `holds` in `crates/juris-uk/src/data.rs`, which the form must match or the pack
@@ -552,42 +396,27 @@ fn a_condition_holds_by_the_pack_s_rules() {
     assert!(!holds(&when("mode", CmpOp::Ne, FieldValue::Choice("fixed".to_owned())), &values));
 }
 
-/// No UK or US scenario field has a `shown_when` yet, so the scenario's form is given fields of its own here (#262).
 #[test]
-fn the_scenario_form_sends_no_value_for_a_field_an_edit_hides() {
-    use retirecraft_ops::project::{ConditionOut, FieldOut};
-    use retirecraft_ui::projection::scenario_edits;
-    let field = |name: &str, shown_when: Option<ConditionOut>| FieldOut {
-        name: name.to_owned(),
-        label: name.to_owned(),
-        kind: "rate".to_owned(),
-        min: None,
-        max: None,
-        required: false,
-        advanced: false,
-        regions: Vec::new(),
-        choices: Vec::new(),
-        fields: Vec::new(),
-        shown_when,
-        help: None,
-        unit: None,
-    };
-    let when = |field: &str, op: &str, value: serde_json::Value| {
-        Some(ConditionOut { field: field.to_owned(), op: op.to_owned(), value })
-    };
+fn a_pack_form_sends_no_value_for_a_field_an_edit_hides() {
+    use retirecraft_ui::screens::data::{CmpOp, Condition, FieldValue};
+    use retirecraft_ui::screens::fields::settled_by;
+    let when = |field: &str, op: CmpOp, value: FieldValue| Condition { field: field.to_owned(), op, value };
+    let rise = when("rise", CmpOp::Eq, FieldValue::Number(1.0));
+    let rate = when("rate", CmpOp::Gt, FieldValue::Number(0.0));
+    let absent = when("absent", CmpOp::Ne, FieldValue::Number(1.0));
     let fields = [
-        field("rise", None),
+        ("rise", None),
         // Shown while the rise is fixed; held as an integer, compared with 1.0.
-        field("rate", when("rise", "eq", json!(1.0))),
+        ("rate", Some(&rise)),
         // Shown on the rate, so it goes when the rate does.
-        field("cap", when("rate", "gt", json!(0))),
+        ("cap", Some(&rate)),
         // Shown on a field that has no value: `ne` holds for it no more than the pack's check does.
-        field("other", when("absent", "ne", json!(1))),
+        ("other", Some(&absent)),
     ];
     let values = json!({ "rise": 1, "rate": 0.02, "cap": 0.05 });
     let edit = |edits: Vec<(&str, serde_json::Value)>| {
         let edits = edits.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-        let mut sent = scenario_edits(&fields, &values, edits);
+        let mut sent = settled_by(&fields, &values, edits);
         sent.sort_by(|a, b| a.0.cmp(&b.0));
         sent
     };

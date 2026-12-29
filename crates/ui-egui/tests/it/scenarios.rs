@@ -707,7 +707,7 @@ fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and
 }
 
 /// The current scenario as the session holds it, saved or not, as JSON.
-fn current_scenario(shell: &ShellModel) -> Got<Value> {
+pub fn current_scenario(shell: &ShellModel) -> Got<Value> {
     let open = shell.household().ok_or("a household is open")?;
     let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": open }))?;
     let scenario = shell.scenario().ok_or("a scenario")?;
@@ -822,6 +822,54 @@ fn a_pack_decision_is_changed_on_plans_and_emptied_again() -> Got<()> {
     assert_eq!(values.get("after_freeze"), Some(&json!("held")), "the screen shows the change");
     model.apply(&mut shell, ScenariosIntent::Decisions(vec![("after_freeze".to_owned(), Value::Null)]));
     assert_eq!(current_scenario(&shell)?.pointer("/pack/after_freeze"), None, "emptied, the field is taken out");
+    Ok(())
+}
+
+/// The pack's choices for a plan are made on Plans, which Overview no longer repeats (#561): a US household's filing status
+/// is offered there, and a change goes through the same command the CLI and MCP use.
+#[test]
+fn a_us_household_s_filing_status_is_a_decision_on_plans() -> Got<()> {
+    let (_dir, mut shell) = crate::accounts::sample_shell(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    let mut model = screen(&shell);
+    let (fields, _) = model.decisions().ok_or("the US pack's plan decisions are shown")?;
+    assert!(fields.fields.iter().any(|f| f.name == "filing_status"), "the filing status is one");
+    let chosen = fields
+        .fields
+        .iter()
+        .find(|f| f.name == "filing_status")
+        .and_then(|f| match &f.ty {
+            retirecraft_ui::screens::data::FieldType::Choice(choices) => choices.first().map(|c| c.code.clone()),
+            _ => None,
+        })
+        .ok_or("the filing status offers choices")?;
+    model.apply(&mut shell, ScenariosIntent::Decisions(vec![("filing_status".to_owned(), json!(chosen))]));
+    let (_, values) = model.decisions().ok_or("the decisions are still shown")?;
+    assert_eq!(values.get("filing_status"), Some(&json!(chosen)), "the screen shows the change");
+    Ok(())
+}
+
+/// The state rate's help line, which says which states it is for, is drawn on Plans, where the choice is made (#594, #561).
+#[test]
+fn the_state_rate_s_help_line_is_drawn_on_plans() -> Got<()> {
+    let _region = crate::RegionGuard::set("en-US");
+    // The rate is asked only of a state the plan does not work out, so the household lives in Ohio.
+    let mut household = retirecraft_ops::sample::household_of(retirecraft_ops::sample::US_ILLINOIS_COUPLE)?;
+    household.jurisdiction.region = Some("oh".to_owned());
+    let dir = tempfile::tempdir()?;
+    retirecraft_store::Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || retirecraft_ops::Session::new(retirecraft_store::Store::new(root.clone())));
+    model.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(
+        retirecraft_ops::sample::US_ILLINOIS_COUPLE.to_owned(),
+    )));
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
+    crate::overview::open_fold(&mut window, "Advanced: the country's rules for this plan");
+    let said: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(said.iter().any(|t| t.starts_with("For a state the plan does not work out")), "the rate's help: {said:?}");
     Ok(())
 }
 

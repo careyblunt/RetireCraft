@@ -11,6 +11,7 @@
 //! built: both say so (rule 15). Everything here is outcomes in numbers; nothing ranks or recommends (R17).
 
 use crate::chart::{TableData, TableOptions, table, table_toggle};
+use crate::flat;
 use crate::format::{basis, integer, money, percent};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -31,6 +32,7 @@ use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::primitives::ContentPainterCx;
+use craft::ui::sections::Section;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{ChartStyle, Histogram};
 use retirecraft_money::Style;
@@ -259,7 +261,7 @@ fn period_of(output: &Output, tax_year: i32) -> Option<&PeriodOut> {
 }
 
 /// Each person's age at the start of tax year `tax_year`, as "name age"; empty when the single path has no such year.
-fn ages_of(output: &Output, tax_year: i32) -> String {
+pub(crate) fn ages_of(output: &Output, tax_year: i32) -> String {
     let Some(period) = period_of(output, tax_year) else { return String::new() };
     let ages: Vec<String> = output
         .people
@@ -385,6 +387,30 @@ struct MonteCarloArgs<'a> {
     paths: Option<u32>,
 }
 
+/// `monte_carlo` for `scenario` of `household`, with `paths` paths or the operation's default. The Overview asks it for
+/// when the paths that ran short first did so, which `project` does not say.
+pub(crate) fn run_monte_carlo(
+    session: &Session,
+    household: &str,
+    scenario: &str,
+    paths: Option<u32>,
+    control: Option<&RunControl>,
+) -> Result<MonteCarloOut, OpError> {
+    let request = MonteCarloArgs { household, scenario, paths };
+    let request = serde_json::to_value(request).map_err(|e| OpError::Internal(e.to_string()))?;
+    read(retirecraft_ops::call_with(session, MONTE_CARLO, request, control)?)
+}
+
+/// What `monte_carlo` found of the paths that ran short, for the Overview's key figures.
+pub(crate) fn diagnostics(
+    session: &Session,
+    household: &str,
+    scenario: &str,
+    paths: Option<u32>,
+) -> Result<DiagnosticsOut, OpError> {
+    run_monte_carlo(session, household, scenario, paths, None).map(|mc| mc.result.diagnostics)
+}
+
 /// The run: the single path then `monte_carlo`, or one `what_if` with Monte Carlo.
 fn run(session: &Session, args: &Args, edits: Option<&[Value]>, control: &RunControl) -> Result<Landed, OpError> {
     if let Some(edits) = edits {
@@ -396,9 +422,7 @@ fn run(session: &Session, args: &Args, edits: Option<&[Value]>, control: &RunCon
     let single = Args { method: Some(Method::Deterministic), paths: None, ..args.clone() };
     let output = projection::call(session, &single, None, None)?;
     let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
-    let request = MonteCarloArgs { household: &args.household, scenario: &args.scenario, paths: args.paths };
-    let request = serde_json::to_value(request).map_err(|e| OpError::Internal(e.to_string()))?;
-    let monte_carlo = read(retirecraft_ops::call_with(session, MONTE_CARLO, request, Some(control))?)?;
+    let monte_carlo = run_monte_carlo(session, &args.household, &args.scenario, args.paths, Some(control))?;
     Ok(Landed { output, monte_carlo: Some(monte_carlo), what_if: false, spending_rule })
 }
 
@@ -431,6 +455,8 @@ pub struct UncertaintyScreen {
     needs: Vec<Need>,
     /// The form a button of what the plan still needs asked for, for the shell to open.
     wants_form: Option<AddForm>,
+    /// The link back to the Overview was pressed, for the shell to open it.
+    wants_overview: bool,
 }
 
 impl UncertaintyScreen {
@@ -458,6 +484,7 @@ impl UncertaintyScreen {
             said: None,
             needs: Vec::new(),
             wants_form: None,
+            wants_overview: false,
         };
         screen.start();
         screen
@@ -641,6 +668,12 @@ impl UncertaintyScreen {
         self.wants_form.take()
     }
 
+    /// Whether the link back to the Overview was pressed since the last call, for the shell to open it. The share of
+    /// paths that last is said there, once, and not repeated here.
+    pub fn take_overview_request(&mut self) -> bool {
+        std::mem::take(&mut self.wants_overview)
+    }
+
     /// Shows the screen.
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
@@ -699,12 +732,13 @@ impl UncertaintyScreen {
                 if self.landed.is_some() {
                     Text::new(tr("This result has no simulated paths.")).show(ui);
                 }
-                return form;
+                return (form, false);
             };
+            let mut overview = false;
             // One column: a chart that fills its width is drawn whole only outside a grid's cells.
             Stack::new().gap(Gap::Section).show(ui, |ui, _| {
                 if spending {
-                    overview::show_gauge(ui, Some(&model.gauge), false);
+                    overview = show_overview_link(ui, model);
                     show_depletion(ui, model, &mut self.bin, &mut self.table);
                     show_failures(ui, model);
                 } else {
@@ -718,12 +752,34 @@ impl UncertaintyScreen {
                 None => (&landed.output.figures, &landed.output.disclaimer),
             };
             figures_and_disclaimer(ui, figures, disclaimer);
-            form
+            (form, overview)
         });
         // The body may run twice, measuring and then for real: the real run's press, once.
-        let form = shown.settle(|_, form| form.take()).flatten();
+        let (form, overview) = shown.settle(|_, pressed| std::mem::take(pressed)).unwrap_or_default();
         self.wants_form = self.wants_form.or(form);
+        self.wants_overview |= overview;
     }
+}
+
+/// What stands where the share of paths that last was: a link to the Overview, which says it once, as the first of its key
+/// figures, and, with a spending rule, how often it cut spending among the paths that lasted. Returns whether the link
+/// was pressed.
+fn show_overview_link(ui: &mut Ui, model: &UncertaintyModel) -> bool {
+    let gauge = &model.gauge;
+    if let Some(cut) = gauge.cut_share.filter(|share| gauge.spending_rule || *share > 0.0) {
+        Text::new(trf(
+            "Of the paths that lasted, {share} had the scenario's spending rule cut spending at least once.",
+            &[("share", &percent(cut))],
+        ))
+        .show(ui);
+    }
+    flat::icon_button(tr("See the share of simulated paths that last"), flat::ROW_CLOSED)
+        .description(tr(
+            "Opens Overview, where the share of simulated paths that last to the end of the plan is the first figure.",
+        ))
+        .show(ui)
+        .clicks
+        > 0
 }
 
 /// The histogram's numbers as a sentence, for its accessibility node.
@@ -803,11 +859,6 @@ fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mu
         })
         .extent(PictureSize::Fill)
         .show(ui);
-        Text::new(tr(
-            "Each bar is a tax year, named by the first person's age at its start; its height is how many of the paths that ran short first did so in it.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
     }
     table_toggle(ui, as_table);
     let readout = depletion
@@ -830,6 +881,23 @@ fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mu
         Slider::new(Bind::bound(bin), 0.0..=top).step(1.0).value_text(readout.clone()).show(ui);
     });
     Text::new(readout).show(ui);
+    about_depletion(ui);
+}
+
+/// What the histogram shows and how to read it, in a fold that opens only when the user opens it and starts closed.
+fn about_depletion(ui: &mut Ui) {
+    Section::new(tr("About this chart")).id_salt("about_depletion").initially_open(false).show(ui, |ui, _| {
+        Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            Text::new(tr(
+                "A simulated path ran short in the first tax year in which its spending and tax were not paid in full. Each bar is a tax year, named by the first person's age at its start; its height is how many of the paths that ran short first did so in it.",
+            ))
+            .show(ui);
+            Text::new(tr(
+                "The slider steps along the tax years and says each one's count, and \"Show as table\" gives the same counts with the share of the paths that ran short.",
+            ))
+            .show(ui);
+        });
+    });
 }
 
 /// The early and late failures in words. They are counted from the first retirement, so with nobody retiring within

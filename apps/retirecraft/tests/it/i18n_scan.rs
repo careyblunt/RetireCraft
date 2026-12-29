@@ -156,6 +156,8 @@ const NOT_TEXT: &[&str] = &[
     "figures_used",
     // The id of the contributions task's "About contributions" fold (#480).
     "about_contributions",
+    // The id of Uncertainty's "About this chart" fold (#561).
+    "about_depletion",
     // The id of the rail rows' custom button variant (#386).
     "retirecraft.rail-row",
     // The ids of the hub's tile grid and of a task screen's parts (#455).
@@ -181,6 +183,10 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.events.table",
     // Why the tile grid discards a frame: for egui's debugging, never shown (#465 review).
     "the task tiles' row heights changed",
+    // The key the results screens' key-figure tiles keep their row heights under, and why a frame is discarded when
+    // they change: for egui's debugging, never shown (#561).
+    "key-figure-heights",
+    "the key-figure tiles' row heights changed",
     // The Settings tab's panels (#563): their icons, the key their row heights are kept under, why a frame is
     // discarded when they change, and the id of the agents' fold.
     "globe",
@@ -314,19 +320,9 @@ const NOT_TEXT: &[&str] = &[
     // The start of a removal's operation name, which previews without `confirm`; the id a kept what-if gets.
     "remove_",
     "what-if",
-    "eq",
-    "ne",
-    "lt",
-    "le",
-    "gt",
-    "ge",
     "rate",
-    "money",
-    "integer",
-    "bool",
     // The kind `project` gives a scenario field that names one of the household's people (#434).
     "person",
-    "choice",
     "invalid_plan",
     "household_not_found",
     "scenario_not_found",

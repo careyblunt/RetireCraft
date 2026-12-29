@@ -190,18 +190,129 @@ fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
     let (mut window, _) = window(uk::session(None));
     open_fold(&mut window, "Figures used");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    let images = names(&window, AccessRole::Image);
+    let tiles = names(&window, AccessRole::Group);
     assert!(
-        images.iter().any(|n| n.starts_with("Simulated paths that last: ") && n.contains('%')),
-        "the gauge's name starts with its visible heading and says its share: {images:?}"
+        tiles.iter().any(|n| n.starts_with("Simulated paths that last: ") && n.contains('%')),
+        "the first tile's name starts with its visible label and says its share: {tiles:?}"
+    );
+    assert!(
+        tiles.iter().any(|n| n.starts_with("Median net worth at the plan's end: ")),
+        "the second tile's name starts with its visible label: {tiles:?}"
     );
     let headings = names(&window, AccessRole::Heading);
-    for heading in ["Simulated paths that last", "Key ages and dates", "Top warnings", "Assumptions used"] {
+    for heading in ["Key ages and dates", "Top warnings", "Assumptions used"] {
         assert!(headings.iter().any(|l| l == heading), "{heading}: {headings:?}");
     }
     let labels = names(&window, AccessRole::Label);
     assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R17, R18)");
     assert!(labels.iter().any(|l| l.contains("Income Tax Act")), "the UK figures name their source");
+}
+
+// The key-figure tiles (#561).
+
+/// The names of the Overview's key-figure tiles: the groups whose name starts with a tile's label.
+fn tile_names(window: &Fixture) -> Vec<String> {
+    names(window, AccessRole::Group)
+        .into_iter()
+        .filter(|n| n.starts_with("Simulated paths that last") || n.starts_with("Median net worth at the plan's end"))
+        .collect()
+}
+
+#[test]
+fn the_overview_has_no_input_field() {
+    let (window, _) = window(uk::session(None));
+    for role in [
+        AccessRole::TextInput,
+        AccessRole::MultilineTextInput,
+        AccessRole::SearchInput,
+        AccessRole::PasswordInput,
+        AccessRole::SpinButton,
+        AccessRole::ComboBox,
+        AccessRole::CheckBox,
+        AccessRole::RadioButton,
+    ] {
+        assert!(names(&window, role).is_empty(), "no {role:?} on the Overview: {:?}", names(&window, role));
+    }
+}
+
+#[test]
+fn the_tiles_show_the_run_s_share_of_paths_that_last_and_its_median_net_worth_at_the_end() {
+    use retirecraft_money::Style;
+    use retirecraft_ui::format::{integer, money, percent};
+    let session = uk::session(Some(48_000.0));
+    let (window, screen) = window(session.clone());
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": QUICK_PATHS });
+    let op = retirecraft_ops::call(&session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok();
+    let Some(op) = op else { panic!("monte_carlo runs") };
+    let tiles = tile_names(&window);
+    assert_eq!(tiles.len(), 2, "two tiles: {tiles:?}");
+
+    let share = percent(op.result.success_rate);
+    let first = tiles.iter().find(|n| n.starts_with("Simulated paths that last")).cloned().unwrap_or_default();
+    assert!(first.starts_with(&format!("Simulated paths that last: {share}. ")), "the share is monte_carlo's: {first}");
+    let short = op.result.paths - op.result.succeeded;
+    assert!(short > 0, "the stretched household has paths that ran short");
+    let ran =
+        format!("{} of {} simulated paths ran short", integer(u64::from(short)), integer(u64::from(op.result.paths)));
+    assert!(first.contains(&ran), "how many paths ran short: {first}");
+    let diagnostics = &op.result.diagnostics;
+    assert_eq!(diagnostics.depletion_by_tax_year.iter().map(|b| b.paths).sum::<u32>(), short);
+    assert!(first.contains(" first did so at age "), "and the median age they first did: {first}");
+
+    let end = op.result.bands.last().map(|b| money(&op.currency, b.band.p50, Style::NoMinor)).unwrap_or_default();
+    let second = tiles.iter().find(|n| n.starts_with("Median net worth")).cloned().unwrap_or_default();
+    assert!(
+        second.starts_with(&format!("Median net worth at the plan's end: {end}. ")),
+        "monte_carlo's median: {second}"
+    );
+    // The model says the same, and the figures are whole units.
+    let model = screen.borrow().overview();
+    let Some(median) = model.and_then(|m| m.median_end) else { panic!("the model has the median") };
+    assert_eq!(money(&median.currency, median.amount, Style::NoMinor), end);
+}
+
+#[test]
+fn the_median_age_the_paths_first_ran_short_is_a_bin_of_the_histogram_the_paths_fall_in() {
+    // The median of the paths that ran short is the age of the bin the middle one falls in, from the diagnostics.
+    let session = uk::session(Some(48_000.0));
+    let (_window, screen) = window(session.clone());
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": QUICK_PATHS });
+    let Some(op) = retirecraft_ops::call(&session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok() else {
+        panic!("monte_carlo runs")
+    };
+    let bins = &op.result.diagnostics.depletion_by_tax_year;
+    let failed: u32 = bins.iter().map(|b| b.paths).sum();
+    let middle = failed.div_ceil(2);
+    let mut seen = 0;
+    let at = bins.iter().find(|b| {
+        seen += b.paths;
+        seen >= middle
+    });
+    let Some(at) = at else { panic!("some paths ran short") };
+    let output = screen.borrow().output().cloned();
+    let age = output
+        .and_then(|o| o.periods.into_iter().find(|p| p.tax_year == at.tax_year))
+        .and_then(|p| p.ages.first().copied());
+    let model = screen.borrow().overview();
+    assert_eq!(model.and_then(|m| m.median_short_at), age.map(|a| format!("age {a}")));
+}
+
+#[test]
+fn the_share_of_paths_that_last_is_said_once_on_the_overview_as_a_figure_and_not_as_a_bar_or_a_sentence() {
+    use retirecraft_ui::format::percent;
+    let (window, screen) = window(uk::session(None));
+    let rate = screen.borrow().overview().and_then(|m| m.gauge).map(|g| g.success_rate);
+    let Some(rate) = rate else { panic!("a result with paths") };
+    let share = percent(rate);
+    assert_eq!(tile_names(&window).iter().filter(|n| n.starts_with("Simulated paths that last")).count(), 1);
+    let said: Vec<String> = [AccessRole::Label, AccessRole::Heading, AccessRole::Image, AccessRole::Group]
+        .into_iter()
+        .flat_map(|role| names(&window, role))
+        .filter(|n| n.contains("paths last to the end of the plan") || n.starts_with("Simulated paths that last"))
+        .collect();
+    assert_eq!(said.len(), 1, "once, in the tile's name: {said:?}");
+    let drawn = window.texts().iter().filter(|t| t.text == share).count();
+    assert_eq!(drawn, 1, "the figure is drawn once: {share}");
 }
 
 #[test]
@@ -390,7 +501,7 @@ fn behind(
 }
 
 #[test]
-fn the_gauge_and_the_fan_draw_in_the_accent_and_hold_3_to_1_on_the_surface_behind_them_in_light_and_dark()
+fn the_fan_draws_in_the_accent_and_holds_3_to_1_on_the_surface_behind_it_in_light_and_dark()
 -> Result<(), Box<dyn std::error::Error>> {
     use craft::theme::{Mode, Rgba, contrast_ratio};
     use craft::ui::runtime::env::{Env, RootEnv};
@@ -412,13 +523,10 @@ fn the_gauge_and_the_fan_draw_in_the_accent_and_hold_3_to_1_on_the_surface_behin
         let charts: Vec<_> = tree
             .with_role(Role::Node(AccessRole::Image))
             .into_iter()
-            .filter(|key| {
-                tree.name_of(*key)
-                    .is_some_and(|n| n.starts_with("Simulated paths that last") || n.starts_with("Net worth"))
-            })
+            .filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("Net worth")))
             .filter_map(|key| tree.bounds_of(key))
             .collect();
-        assert_eq!(charts.len(), 2, "{mode:?}: the gauge and the fan are shown");
+        assert_eq!(charts.len(), 1, "{mode:?}: the fan is shown, and no bar of the share of paths beside it");
         let tokens = (*Env::of_root(window.ctx()).tokens).clone();
         let accent = tokens.color.accent.solid;
         let shapes = window.frame_shapes();
@@ -502,31 +610,13 @@ fn texts(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn a_us_household_can_choose_its_filing_status_here_and_the_choices_are_headed_in_the_user_s_words() -> Got<()> {
+fn a_us_household_s_choices_are_on_plans_and_not_repeated_on_overview() -> Got<()> {
     let _region = crate::RegionGuard::set("en-US");
     let (fixture, _screen) = us_window()?;
     let said = texts(&fixture);
-    assert!(fixture.by_label("Filing status").is_some(), "the choice is drawn: {said:?}");
+    assert!(fixture.by_label("Filing status").is_none(), "the choice is made on Plans: {said:?}");
+    assert!(!said.iter().any(|t| t == "Choices for this plan"), "{said:?}");
     assert!(!said.iter().any(|t| t.contains("can't be changed on this screen yet")), "{said:?}");
-    assert!(said.iter().any(|t| t == "Choices for this plan"), "{said:?}");
-    assert!(!said.iter().any(|t| t.contains("scenario's choices") || t.contains("pack")), "{said:?}");
-    assert!(
-        said.iter().any(|t| t.contains("are not modelled yet")),
-        "the other statuses are said not to exist: {said:?}"
-    );
-    Ok(())
-}
-
-#[test]
-fn the_state_rate_s_help_line_is_drawn() -> Got<()> {
-    let _region = crate::RegionGuard::set("en-US");
-    // The rate is asked only of a state the plan does not work out, so the household lives in Ohio.
-    let (mut fixture, _screen) = us_window_in("oh")?;
-    let advanced = fixture.by_label("Advanced").ok_or("the Advanced fold is drawn")?;
-    fixture.click(&advanced);
-    fixture.idle(4);
-    let said = texts(&fixture);
-    assert!(said.iter().any(|t| t.starts_with("For a state the plan does not work out")), "the rate's help: {said:?}");
     Ok(())
 }
 

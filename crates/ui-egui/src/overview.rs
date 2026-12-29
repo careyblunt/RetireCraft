@@ -10,7 +10,7 @@
 
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
-use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
+use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
 use crate::panel::Panel;
@@ -20,8 +20,10 @@ use crate::screens::data::{
 };
 use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
+use crate::tile::{KeyFigure, key_figures};
+use crate::uncertainty::{DiagnosticsOut, ages_of};
 use craft::egui::Ui;
-use craft::theme::{Rgba, TypeRole};
+use craft::theme::Rgba;
 use craft::ui::contract::{Bind, Gap, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
@@ -32,7 +34,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
 use craft::ui::style::StyleCx;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Palette, Tier};
+use retirecraft_charts::{Band, ChartStyle, Fan, FanColours, FanReadout, Palette};
 use retirecraft_money::Style;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
 use retirecraft_ops::project::{Method, Output, PeriodOut};
@@ -193,6 +195,19 @@ pub struct Gauge {
     pub spending_rule: bool,
 }
 
+/// The median of the simulated paths' net worth at the plan's end: the figure of a key-figure tile.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MedianEnd {
+    /// The median, in the result's money.
+    pub amount: f64,
+    /// The label of the plan's last tax year.
+    pub tax_year: String,
+    /// The currency's ISO 4217 code.
+    pub currency: String,
+    /// Whether the amount is in today's money.
+    pub real: bool,
+}
+
 /// One key age or date.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyDate {
@@ -209,6 +224,11 @@ pub struct KeyDate {
 pub struct OverviewModel {
     /// The share of paths that last; `None` until Monte Carlo has landed.
     pub gauge: Option<Gauge>,
+    /// The median net worth at the plan's end, across the simulated paths; `None` until Monte Carlo has landed.
+    pub median_end: Option<MedianEnd>,
+    /// When the median of the paths that ran short first did so, as "age 79" or each person's age; `None` when no path
+    /// ran short or `monte_carlo`'s diagnostics are not part of this result (a what-if, an edited draft, a run not landed).
+    pub median_short_at: Option<String>,
     /// Whether the result is a what-if's: a copy of the household with the held edits.
     pub what_if: bool,
     /// Key ages and dates, in date order.
@@ -264,11 +284,45 @@ fn period_ages(output: &Output, period: &PeriodOut) -> String {
     ages.join(", ")
 }
 
+/// When the median of the paths that ran short first did so: the age, at the start of the tax year, of the path in the
+/// middle of those that ran short, ordered by when they did. With an even number of them, the earlier of the two in the
+/// middle. A household of one is given "age 79"; of more, each person's age ([`ages_of`]). `None` when no path ran short.
+fn median_first_short(output: &Output, diagnostics: &DiagnosticsOut) -> Option<String> {
+    let failed: u64 = diagnostics.depletion_by_tax_year.iter().map(|bin| u64::from(bin.paths)).sum();
+    if failed == 0 {
+        return None;
+    }
+    // The middle path's place among them, counted from 1.
+    let middle = failed.div_ceil(2);
+    let mut seen = 0_u64;
+    let bin = diagnostics.depletion_by_tax_year.iter().find(|bin| {
+        seen += u64::from(bin.paths);
+        seen >= middle
+    })?;
+    if output.people.len() > 1 {
+        let ages = ages_of(output, bin.tax_year);
+        return (!ages.is_empty()).then(|| trf("ages {ages}", &[("ages", &ages)]));
+    }
+    let period = output.periods.iter().find(|p| p.tax_year == bin.tax_year)?;
+    period.ages.first().map(|age| trf("age {age}", &[("age", &age.to_string())]))
+}
+
 impl OverviewModel {
     /// The Overview of `output`. `facts` add the timeline's dates and the assumptions, or say why they could not be
     /// read; `edited` says the result is not of the household as saved (a what-if, or a draft), so the timeline's
     /// dates, which are, are left out.
     pub fn of(output: &Output, facts: Option<&Result<Facts, String>>, edited: bool) -> OverviewModel {
+        OverviewModel::with_diagnostics(output, facts, edited, None)
+    }
+
+    /// [`OverviewModel::of`], with `monte_carlo`'s diagnostics of the same run, which say when the paths that ran short
+    /// first did. They are left out for a result that is not of the household as saved, whose run has none.
+    pub fn with_diagnostics(
+        output: &Output,
+        facts: Option<&Result<Facts, String>>,
+        edited: bool,
+        diagnostics: Option<&DiagnosticsOut>,
+    ) -> OverviewModel {
         let (facts, unread) = match facts {
             Some(Ok(facts)) => (Some(facts), facts.unread.clone()),
             Some(Err(error)) => {
@@ -286,6 +340,16 @@ impl OverviewModel {
             }),
             _ => None,
         };
+        let median_end = match (&output.method, &output.monte_carlo) {
+            (Method::MonteCarlo, Some(mc)) => mc.bands.last().map(|band| MedianEnd {
+                amount: band.p50,
+                tax_year: band.label.clone(),
+                currency: output.currency.clone(),
+                real: output.real,
+            }),
+            _ => None,
+        };
+        let median_short_at = diagnostics.and_then(|d| median_first_short(output, d));
         let mut context = Context::of_output(output);
         if let Some(facts) = facts {
             context.add_names(&facts.household);
@@ -296,6 +360,8 @@ impl OverviewModel {
         let facts = facts.filter(|f| f.scenario == output.scenario.id);
         OverviewModel {
             gauge,
+            median_end,
+            median_short_at,
             what_if: edited,
             key_dates: key_dates(output, facts, edited),
             timeline_left_out: edited || facts.is_none(),
@@ -561,12 +627,6 @@ pub fn gauge_text(gauge: &Gauge) -> String {
     text
 }
 
-/// The gauge: a bar filled as far as the share of paths that last, with the share in words beside it. Colour is not the
-/// only signal: the share is written out and the bar has a scale.
-pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
-    Panel::new(tr("Simulated paths that last")).show(ui, |ui| gauge_body(ui, gauge, running));
-}
-
 /// The colour of the surface `ui`'s content is drawn on, which a chart's colours are picked against. Since #403 that is
 /// the content's chrome surface, not the window's background (craft-libs CL-21); a panel has no fill of its own, so the
 /// page's surface shows through it. Read from the env, so it follows wherever the chart is shown.
@@ -576,9 +636,51 @@ pub fn page_surface(ui: &Ui) -> Rgba {
     Rgba::from(StyleCx::of_env(ui.ctx(), &env).surface(kind).fill)
 }
 
-/// What the gauge's panel holds under its title.
-fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
-    let Some(gauge) = gauge else {
+/// The key-figure tiles of the Overview (#561): the share of simulated paths that last, and the median net worth at the
+/// plan's end. Each is a figure with one line saying what it means, and neither says whether it is enough (R17).
+/// `spending`: whether the plan has spending, without which the share of paths that last is not given (#392).
+pub fn key_figure_tiles(model: &OverviewModel, spending: bool) -> Vec<KeyFigure> {
+    let mut tiles = Vec::new();
+    if let (Some(gauge), true) = (&model.gauge, spending) {
+        // The paths that ran short are counted from the share, which is the paths that lasted over the paths that ran.
+        let lasted = (gauge.success_rate * f64::from(gauge.paths)).round().clamp(0.0, f64::from(gauge.paths));
+        let short = u64::from(gauge.paths).saturating_sub(lasted as u64);
+        let (short_text, paths) = (integer(short), integer(u64::from(gauge.paths)));
+        let line = if short == 0 {
+            trf("None of the {paths} simulated paths ran short.", &[("paths", &paths)])
+        } else {
+            match &model.median_short_at {
+                Some(at) => trf(
+                    "{short} of {paths} simulated paths ran short; the median of them first did so at {at}.",
+                    &[("short", &short_text), ("paths", &paths), ("at", at)],
+                ),
+                None => trf(
+                    "{short} of {paths} simulated paths ran short. When they first did so is not shown for this result.",
+                    &[("short", &short_text), ("paths", &paths)],
+                ),
+            }
+        };
+        tiles.push(KeyFigure::new(tr("Simulated paths that last"), percent(gauge.success_rate), line));
+    }
+    if let Some(end) = &model.median_end {
+        let line = trf(
+            "Half of the simulated paths end tax year {year} with more than this and half with less, {basis}.",
+            &[("year", &end.tax_year), ("basis", basis(end.real))],
+        );
+        tiles.push(KeyFigure::new(
+            tr("Median net worth at the plan's end"),
+            money(&end.currency, end.amount, Style::NoMinor),
+            line,
+        ));
+    }
+    tiles
+}
+
+/// The row of key figures at the top of the Overview, or what stands in its place while the simulated paths run or when
+/// the result has none (rule 15). Paths that last are said here once; the fan below does not repeat them.
+pub fn show_key_figures(ui: &mut Ui, model: &OverviewModel, spending: bool, running: bool) {
+    let tiles = key_figure_tiles(model, spending);
+    if tiles.is_empty() {
         let text = if running {
             tr("The simulated paths are still running.")
         } else {
@@ -586,29 +688,8 @@ fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
         };
         Text::new(text).shade(Shade::Muted).show(ui);
         return;
-    };
-    let text = gauge_text(gauge);
-    let label = tr("Paths that last");
-    let surface = page_surface(ui);
-    let share = gauge.success_rate * 100.0;
-    // The accent palette keeps its patterns whatever the setting (#556); read here as every chart reads it.
-    let patterns = crate::chart::patterns(ui);
-    Picture::painter(
-        // The name starts with the heading the reader sees above it (rule 21), then the share.
-        trf("Simulated paths that last: {text}", &[("text", &text)]),
-        ThumbAspect::new(10, 1),
-        move |cx: &ContentPainterCx<'_>, rect| {
-            // In the accent's purple, as the net worth fan is (#411), picked to hold 3:1 on the surface behind it.
-            let style =
-                ChartStyle::on_surface_in(cx.style_cx().tokens, surface, Palette::Accent).with_patterns(patterns);
-            let tiers = [Tier { label, from: 0.0, to: 100.0 }];
-            let axis = |v: f64| rate_trimmed(v / 100.0, 0);
-            BandBar::new(&tiers, share).paint(&cx.painter, rect, &style, &axis, None);
-        },
-    )
-    .extent(PictureSize::Fill)
-    .show(ui);
-    Text::new(text).role(TypeRole::BodyStrong).show(ui);
+    }
+    key_figures(ui, "overview", &tiles);
 }
 
 /// What a screen reader hears for one period, and what the year slider says: the single path's figures, then where

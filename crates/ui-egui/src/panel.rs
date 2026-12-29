@@ -53,6 +53,8 @@ pub struct Panel {
     description: Option<Label>,
     /// The least height of the panel, edge to edge.
     least_height: Option<f32>,
+    /// The name of a panel that has no title, which says it as a whole ([`Panel::named`]).
+    named: Option<Label>,
 }
 
 impl Panel {
@@ -63,7 +65,13 @@ impl Panel {
 
     /// A panel titled `title` in heading type at outline `level`: inside a section, a level below it.
     pub fn at(title: impl Into<Label>, level: usize) -> Panel {
-        Panel { title: Some((title.into(), level, Look::Heading)), icon: None, description: None, least_height: None }
+        Panel {
+            title: Some((title.into(), level, Look::Heading)),
+            icon: None,
+            description: None,
+            least_height: None,
+            named: None,
+        }
     }
 
     /// A panel titled `title` in strong body type at outline `level`, where the screen showed the chart's or table's
@@ -74,13 +82,22 @@ impl Panel {
             icon: None,
             description: None,
             least_height: None,
+            named: None,
         }
     }
 
     /// A panel with no title of its own: a table whose section heading also covers what is around it, which the table
     /// is named for.
     pub fn untitled() -> Panel {
-        Panel { title: None, icon: None, description: None, least_height: None }
+        Panel { title: None, icon: None, description: None, least_height: None, named: None }
+    }
+
+    /// The panel named `name` as a whole, for a panel with no title of its own: a group a screen reader reads as `name`,
+    /// whose parts the body leaves out of the tree, as a key-figure tile does ([`crate::tile`]). A titled panel is named
+    /// by its title and ignores this.
+    pub fn named(mut self, name: impl Into<Label>) -> Panel {
+        self.named = Some(name.into());
+        self
     }
 
     /// The panel with `icon` in an accent tile before its title, as a card of a home screen has it (#424). The icon is
@@ -114,7 +131,7 @@ impl Panel {
     pub fn show_measured<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui) -> R) -> (Option<R>, f32) {
         let pad = Env::of(ui).tokens.space.pad.regular;
         let mut natural = 0.0;
-        let named = self.title.as_ref().map(|(title, _, _)| title.clone());
+        let named = self.title.as_ref().map(|(title, _, _)| title.clone()).or_else(|| self.named.clone());
         let stack = || {
             let stack = Stack::new().pad(Pad::Regular).gap(Gap::Stack);
             match named.clone() {

@@ -4,16 +4,18 @@
 use crate::QUICK_PATHS;
 use crate::accounts::{Got, add_form_takes_the_focus, uk_shell};
 use crate::events::{offered_by, pick, value_shown};
+use crate::scenarios::current_scenario;
 use crate::uk::{measured_window, scrolled};
 use craft::egui::vec2;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, sample};
+use retirecraft_store::Store;
 use retirecraft_ui::ProjectionScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::data::{FieldSet, FieldSpec, FieldType};
 use retirecraft_ui::screens::fields::{Buffers, pack_form};
 use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
-use retirecraft_ui::shell::key_overrides;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::Path;
@@ -83,35 +85,63 @@ fn a_required_person_field_with_no_value_asks_for_a_person_rather_than_naming_so
 
 /// The England couple's sample as its file is saved, with the first plan's Marriage Allowance transferred by `from`:
 /// read as the store reads a file, so a household saved before the field was a choice loads as it is (R7).
-fn saved_with_giver(from: &str) -> Got<Session> {
+fn saved_with_giver(from: &str) -> Got<String> {
     let file = include_str!("../../../../fixtures/households/uk-england-couple.yaml");
     let before = "  pack: {}\n  display:";
     if !file.contains(before) {
         return Err("the sample's first plan has empty pack decisions".into());
     }
     let text = file.replacen(before, &format!("  pack:\n    marriage_allowance_from: {from}\n  display:"), 1);
-    let household = retirecraft_store::format::decode(&text, Path::new("uk-england-couple.yaml"))?.household;
-    let session = Session::without_store();
-    session.hold(household)?;
-    Ok(session)
+    Ok(text)
 }
 
+/// The household a file holds, as the store reads it.
+macro_rules! household_of {
+    ($text:expr) => {
+        retirecraft_store::format::decode(&$text, Path::new("uk-england-couple.yaml"))?.household
+    };
+}
+
+/// The choices of a plan are Plans' (#561): a household saved with a person's id shows that person there, and Overview, which
+/// has no field for it, still runs with the stored id.
 #[test]
-fn a_household_saved_with_a_person_s_id_shows_that_person_and_a_choice_stores_the_other_s_id() -> Got<()> {
+fn a_household_saved_with_a_person_s_id_shows_that_person_on_plans_and_a_choice_stores_the_other_s_id() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
-    let session = saved_with_giver("morgan")?;
+    let household = household_of!(saved_with_giver("morgan")?);
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    model.apply(Intent::Open(Source::Stored(sample::UK_ENGLAND_COUPLE.to_owned())));
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
+    assert_eq!(value_shown(&window, MARRIAGE)?, "Morgan (sample)", "the stored id shows as its person");
+    pick(&mut window, MARRIAGE, "Ellis (sample)")?;
+    window.idle(4);
+    let pack = current_scenario(&shell.borrow().model)?.get("pack").cloned().unwrap_or(Value::Null);
+    assert_eq!(pack.get("marriage_allowance_from"), Some(&json!("ellis")), "the id is stored: {pack}");
+    Ok(())
+}
+
+/// Overview has no field for a plan's choices, and runs with the id stored in the household.
+#[test]
+fn overview_runs_with_the_stored_person_s_id_and_offers_no_field_for_it() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let session = Session::without_store();
+    session.hold(household_of!(saved_with_giver("morgan")?))?;
     let mut screen = ProjectionScreen::new(session, sample::UK_ENGLAND_COUPLE, "retire-at-60");
     screen.set_paths(QUICK_PATHS);
     screen.wait();
+    let used = screen.output().and_then(|o| o.scenario_pack.get("marriage_allowance_from").cloned());
+    assert_eq!(used, Some(json!("morgan")), "the run takes the stored person's id");
     let screen = Rc::new(RefCell::new(screen));
     let shown = screen.clone();
     let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
     window.overrides(key_overrides()).window(vec2(1280.0, 1400.0)).idle(4);
-    assert_eq!(value_shown(&window, MARRIAGE)?, "Morgan (sample)", "the stored id shows as its person");
-    pick(&mut window, MARRIAGE, "Ellis (sample)")?;
-    screen.borrow_mut().wait();
-    let used = screen.borrow().output().and_then(|o| o.scenario_pack.get("marriage_allowance_from").cloned());
-    assert_eq!(used, Some(json!("ellis")), "the run takes the chosen person's id");
+    assert!(window.by_label(MARRIAGE).is_none(), "the choice is made on Plans");
     Ok(())
 }
 
