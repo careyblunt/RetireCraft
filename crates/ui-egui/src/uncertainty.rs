@@ -186,7 +186,7 @@ struct RuleGotOut {
 
 /// Whether `scenario` of `household` has a spending rule: `monte_carlo` reports how often spending was cut but not
 /// whether a rule could cut it.
-fn spending_rule(session: &Session, household: &str, scenario: &str) -> Result<bool, OpError> {
+pub(crate) fn spending_rule(session: &Session, household: &str, scenario: &str) -> Result<bool, OpError> {
     let got: RuleGotOut =
         read(retirecraft_ops::call(session, households::GET_HOUSEHOLD, json!({ "household": household }))?)?;
     let rule = got.household.scenarios.into_iter().find(|s| s.id == scenario).map(|s| s.spending_rule);
@@ -399,16 +399,6 @@ pub(crate) fn run_monte_carlo(
     let request = MonteCarloArgs { household, scenario, paths };
     let request = serde_json::to_value(request).map_err(|e| OpError::Internal(e.to_string()))?;
     read(retirecraft_ops::call_with(session, MONTE_CARLO, request, control)?)
-}
-
-/// What `monte_carlo` found of the paths that ran short, for the Overview's key figures.
-pub(crate) fn diagnostics(
-    session: &Session,
-    household: &str,
-    scenario: &str,
-    paths: Option<u32>,
-) -> Result<DiagnosticsOut, OpError> {
-    run_monte_carlo(session, household, scenario, paths, None).map(|mc| mc.result.diagnostics)
 }
 
 /// The run: the single path then `monte_carlo`, or one `what_if` with Monte Carlo.

@@ -21,7 +21,7 @@ use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
-use crate::uncertainty::{DiagnosticsOut, diagnostics};
+use crate::uncertainty::{DiagnosticsOut, run_monte_carlo, spending_rule};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
@@ -31,8 +31,8 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::sections::Section;
 use retirecraft_ops::project::{
-    Args, DEFAULT_PATHS, DISCLAIMER_CODE, FiguresOut, LaterYears, Method, Output, PeriodOut, RunControl, TaxYear,
-    TextOut,
+    Args, DEFAULT_PATHS, DISCLAIMER_CODE, FiguresOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut, RunControl,
+    TaxYear, TextOut,
 };
 use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
@@ -96,6 +96,25 @@ type Edits = Option<Vec<Value>>;
 
 /// What a run on its own thread gives: its result, and `monte_carlo`'s diagnostics of the same run when it has them.
 type Ran = (Output, Option<DiagnosticsOut>);
+
+/// The single path `single` with the fan of `monte_carlo`, as `project` gives it, and `monte_carlo`'s diagnostics: the
+/// Monte Carlo runs once, through the operation the CLI and MCP call, and the bands, the share of paths that last and the
+/// seed are its own.
+fn with_monte_carlo(session: &Session, args: &Args, single: Output, control: &RunControl) -> Result<Ran, OpError> {
+    let run = run_monte_carlo(session, &args.household, &args.scenario, args.paths, Some(control))?.result;
+    let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
+    let mut output = single;
+    output.method = Method::MonteCarlo;
+    output.monte_carlo = Some(MonteCarloOut {
+        paths: run.paths,
+        seed: run.seed,
+        success_rate: run.success_rate,
+        cut_share: run.cut_share,
+        spending_rule,
+        bands: run.bands.iter().map(|b| b.band.clone()).collect(),
+    });
+    Ok((output, Some(run.diagnostics)))
+}
 
 /// A run of `project` on its own thread.
 struct Job {
@@ -420,8 +439,11 @@ impl ProjectionScreen {
             seed: None,
         };
         // The single path first. If it fails, so would Monte Carlo: the failure is shown, and the last result stays.
-        match call(&self.session, &args, edits.as_deref(), None) {
-            Ok(single) => self.take(single, what_if, None),
+        let single = match call(&self.session, &args, edits.as_deref(), None) {
+            Ok(single) => {
+                self.take(single.clone(), what_if, None);
+                single
+            }
             Err(error) => {
                 self.failure = Some(Failure::of(&error));
                 self.announce_failure = announce;
@@ -429,21 +451,20 @@ impl ProjectionScreen {
                 self.runs += 1;
                 return;
             }
-        }
+        };
         let args = Args { method: Some(Method::MonteCarlo), paths: self.paths, ..args };
         let paths = args.paths.unwrap_or(DEFAULT_PATHS);
         let control = CancelOnDrop::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.share());
-        // Monte Carlo again for its diagnostics, of the household as saved only: `monte_carlo` takes no what-if edits and
-        // no draft of the pack. It runs the same paths from the same seed, so it is the same run (R6).
+        // The household as saved runs `monte_carlo` itself, which says when the paths that ran short first did, as the
+        // Uncertainty screen's run does. A what-if or an edited draft runs through `project` or `what_if`, which give no
+        // such diagnostics: `monte_carlo` takes no edits and no draft of the pack.
         let diagnose = edits.is_none() && args.scenario_pack.is_none();
         let handle = std::thread::spawn(move || {
-            let output = call(&session, &args, edits.as_deref(), Some(&shared))?;
-            // A run cancelled meanwhile is dropped when it lands: no diagnostics are worked out for it.
-            let diagnostics = (diagnose && !shared.cancel.load(Ordering::Relaxed))
-                .then(|| diagnostics(&session, &args.household, &args.scenario, args.paths))
-                .and_then(Result::ok);
-            Ok((output, diagnostics))
+            if diagnose {
+                return with_monte_carlo(&session, &args, single, &shared);
+            }
+            call(&session, &args, edits.as_deref(), Some(&shared)).map(|output| (output, None))
         });
         self.job = Some(Job { handle, control, paths, announce, what_if });
     }
