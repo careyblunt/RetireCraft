@@ -157,7 +157,7 @@ fn the_move_form_offers_the_pack_s_regions_by_name_and_stores_the_code() -> Got<
     let mut window = measured_window(shell, move |ui, shell| shown.borrow_mut().show(ui, shell));
     // Tall enough for the open list of regions to show below the form, at the foot of the screen.
     window.window(vec2(1280.0, 2400.0)).idle(4);
-    add_form_takes_the_focus(&mut window, "Moves between regions", "Plans: moves between regions");
+    add_form_takes_the_focus(&mut window, "Moves between regions", "Your plans: moves between regions");
     let offered = offered_by(&mut window, "Region moved to")?;
     assert!(offered.iter().any(|o| o == "Scotland"), "the regions by name: {offered:?}");
     assert!(!offered.iter().any(|o| o == "sct" || o == "eng"), "no code is offered: {offered:?}");

@@ -7,7 +7,7 @@
 //!
 //! | Task | Commands |
 //! |---|---|
-//! | Add, copy or rename a plan | `rename_scenario`, `clone_scenario`; Delete asks `delete_scenario` first |
+//! | Copy, rename or delete a plan | `rename_scenario`, `clone_scenario`; Delete asks `delete_scenario` first |
 //! | Retirement and life expectancy | `set_policy`, `set_assumptions` (the survivor share) |
 //! | Inflation and returns | `set_assumptions` |
 //! | Country rules for this plan | `set_scenario_pack` |
@@ -30,7 +30,7 @@ use serde_json::Value;
 /// A task of the Plans hub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanTaskKind {
-    /// Add, copy or rename a plan; delete one.
+    /// Copy, rename or delete a plan; delete one.
     Manage,
     /// Each person's retirement month and life expectancy, and the spending after a death.
     Dates,
@@ -58,7 +58,7 @@ impl PlanTaskKind {
     /// The task, as its tile and its button name it.
     pub fn title(self) -> &'static str {
         match self {
-            PlanTaskKind::Manage => tr("Add, copy or rename a plan"),
+            PlanTaskKind::Manage => tr("Copy, rename or delete a plan"),
             PlanTaskKind::Dates => tr("Retirement and life expectancy"),
             PlanTaskKind::Figures => tr("Inflation and returns"),
             PlanTaskKind::Rules => tr("Country rules for this plan"),
@@ -70,7 +70,7 @@ impl PlanTaskKind {
     /// One sentence saying what the task does.
     pub fn description(self) -> &'static str {
         match self {
-            PlanTaskKind::Manage => tr("Makes a copy of a plan, renames one, or deletes one."),
+            PlanTaskKind::Manage => tr("Copies a plan, renames one, or deletes one."),
             PlanTaskKind::Dates => tr("Sets when each person retires and the age the plan assumes they live to."),
             PlanTaskKind::Figures => tr("Sets the yearly inflation and the returns this plan assumes."),
             PlanTaskKind::Rules => tr("Sets the choices this country's rules ask of the plan."),
@@ -80,7 +80,7 @@ impl PlanTaskKind {
     }
 }
 
-/// What "Add, copy or rename a plan" holds: which plan, whether it is copied or renamed, and the name.
+/// What "Copy, rename or delete a plan" holds: which plan, whether it is copied or renamed, and the name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ManageDraft {
     /// The id of the plan chosen.
@@ -139,7 +139,7 @@ pub struct TryDraft {
 /// What an open task's fields hold.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlanDraft {
-    /// "Add, copy or rename a plan".
+    /// "Copy, rename or delete a plan".
     Manage(ManageDraft),
     /// "Retirement and life expectancy".
     Dates(DatesDraft),

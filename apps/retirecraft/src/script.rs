@@ -75,7 +75,7 @@ pub enum Form {
     Guardrail,
     /// Spending: the "Change the sustainable spending search" task, on the run's settings (#503).
     Search,
-    /// Plans: the "Add, copy or rename a plan" task, on the current plan (#558).
+    /// Plans: the "Copy, rename or delete a plan" task, on the current plan (#558).
     PlanCopy,
     /// Plans: the "Retirement and life expectancy" task (#558).
     PlanDates,
@@ -247,7 +247,7 @@ impl Form {
             Form::Expense => tr("Add or change an expense"),
             Form::Rule | Form::Guardrail => tr("Set the spending rule"),
             Form::Search => tr("Change the sustainable spending search"),
-            Form::PlanCopy => tr("Add, copy or rename a plan"),
+            Form::PlanCopy => tr("Copy, rename or delete a plan"),
             Form::PlanDates => tr("Retirement and life expectancy"),
             Form::PlanFigures => tr("Inflation and returns"),
             Form::PlanRules => tr("Country rules for this plan"),

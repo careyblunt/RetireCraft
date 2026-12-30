@@ -277,7 +277,7 @@ impl ScenariosScreen {
         let mut out = Output::default();
         if self.model.ask().is_none() {
             Text::new(tr(
-                "Plans are set side by side once there are two. Make a copy of this one in Add, copy or rename a plan, change the copy, and the two are compared here.",
+                "Plans are set side by side once there are two. Make a copy of this one in Copy, rename or delete a plan, change the copy, and the two are compared here.",
             ))
             .show(ui);
             return out;
@@ -403,7 +403,18 @@ impl ScenariosScreen {
         .show(ui);
         let heading = trf("Key results, {basis}", &[("basis", basis(comparison.real))]);
         outline::subheading(ui, heading.clone());
-        let shown = compare_table(ui, &heading, tr("Result"), &comparison, &comparison.results, Some(TABLE_ROWS));
+        // With the simulated paths on, their two share rows are among the rows shown, right after net worth; the rest
+        // scroll in the table.
+        let mut lines = comparison.results.clone();
+        if comparison.paths {
+            let shares = [result_name("success_rate"), result_name("cut_share")];
+            let (mut first, rest): (Vec<_>, Vec<_>) = lines.into_iter().partition(|l| shares.contains(&l.label));
+            let mut ordered: Vec<_> = rest;
+            let at = 1.min(ordered.len());
+            ordered.splice(at..at, first.drain(..));
+            lines = ordered;
+        }
+        let shown = compare_table(ui, &heading, tr("Result"), &comparison, &lines, Some(TABLE_ROWS));
         if !comparison.paths {
             Text::new(tr("Shares of simulated paths are not shown: tick Run simulated paths too to add them."))
                 .shade(Shade::Muted)

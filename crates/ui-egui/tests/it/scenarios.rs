@@ -48,7 +48,7 @@ pub fn through_task(
     model.apply(shell, ScenariosIntent::ConfirmTask);
 }
 
-/// [`through_task`] for "Add, copy or rename a plan", copying `from` under `name`.
+/// [`through_task`] for "Copy, rename or delete a plan", copying `from` under `name`.
 pub fn copy_through_task(model: &mut ScenariosModel, shell: &mut ShellModel, from: &str, name: &str) {
     let named = model.name_of(from);
     through_task(model, shell, PlanTaskKind::Manage, |draft| {
@@ -359,12 +359,12 @@ fn a_warning_an_edit_brings_is_still_said_by_the_next_comparison() -> Got<()> {
 /// The heading of a task's screen: the hub's name, then the task in lower case.
 fn task_heading(kind: PlanTaskKind) -> &'static str {
     match kind {
-        PlanTaskKind::Manage => "Plans: add, copy or rename a plan",
-        PlanTaskKind::Dates => "Plans: retirement and life expectancy",
-        PlanTaskKind::Figures => "Plans: inflation and returns",
-        PlanTaskKind::Rules => "Plans: country rules for this plan",
-        PlanTaskKind::Moves => "Plans: moves between regions",
-        PlanTaskKind::Try => "Plans: try a change",
+        PlanTaskKind::Manage => "Your plans: copy, rename or delete a plan",
+        PlanTaskKind::Dates => "Your plans: retirement and life expectancy",
+        PlanTaskKind::Figures => "Your plans: inflation and returns",
+        PlanTaskKind::Rules => "Your plans: country rules for this plan",
+        PlanTaskKind::Moves => "Your plans: moves between regions",
+        PlanTaskKind::Try => "Your plans: try a change",
     }
 }
 
@@ -1576,5 +1576,27 @@ fn typing_inflation_leaves_the_advanced_fold_closed_and_announces_nothing() -> G
     }
     assert_eq!(shown(&window), before, "the fold stayed as it was");
     assert!(said.iter().all(|s| !s.contains("is open")), "no fold is announced as open: {said:?}");
+    Ok(())
+}
+
+/// Turning "Run simulated paths too" on brings the two share rows into the rows the table shows at once.
+#[test]
+fn turning_the_simulated_paths_on_brings_their_share_rows_into_view() -> Got<()> {
+    use retirecraft_ui::screens::compare::result_name;
+    let (_dir, mut window, shell) = window()?;
+    let shares = [result_name("success_rate"), result_name("cut_share")];
+    let shown = |window: &Fixture| window.texts().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert!(shares.iter().all(|s| !shown(&window).contains(s)), "no share row without the paths");
+    press(&mut window, "Run simulated paths too")?;
+    let landed = wait_until(RUN_TIMEOUT, || {
+        window.idle(1);
+        shell.borrow().model.compare_run().is_some_and(|r| r.landed().is_some_and(|l| l.ask.paths))
+    });
+    assert!(landed, "the comparison with paths landed");
+    window.idle(3);
+    let texts = shown(&window);
+    for share in &shares {
+        assert!(texts.contains(share), "{share} is among the rows shown: {texts:?}");
+    }
     Ok(())
 }

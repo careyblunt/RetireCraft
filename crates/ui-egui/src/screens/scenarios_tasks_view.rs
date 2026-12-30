@@ -1,5 +1,5 @@
 //! The task screens of the Plans hub (docs/ui-style-guide.md §4, docs/07 §11.2 "Plans", #558), each in the hub's place,
-//! inside the shared [`TaskFrame`]: "Add, copy or rename a plan", "Retirement and life expectancy", "Inflation and
+//! inside the shared [`TaskFrame`]: "Copy, rename or delete a plan", "Retirement and life expectancy", "Inflation and
 //! returns", "Country rules for this plan", "Moves between regions" and "Try a change". Each draws the fields of its
 //! draft and says what changed in it as a [`ScenariosIntent::EditTask`]; the confirm is the frame's. It reads the
 //! [`ScenariosModel`] and changes nothing itself.
@@ -68,12 +68,12 @@ struct Fields {
 /// The words of a task screen's frame.
 fn words(kind: PlanTaskKind, draft: &PlanDraft) -> TaskWords {
     let heading = match kind {
-        PlanTaskKind::Manage => tr("Plans: add, copy or rename a plan"),
-        PlanTaskKind::Dates => tr("Plans: retirement and life expectancy"),
-        PlanTaskKind::Figures => tr("Plans: inflation and returns"),
-        PlanTaskKind::Rules => tr("Plans: country rules for this plan"),
-        PlanTaskKind::Moves => tr("Plans: moves between regions"),
-        PlanTaskKind::Try => tr("Plans: try a change"),
+        PlanTaskKind::Manage => tr("Your plans: copy, rename or delete a plan"),
+        PlanTaskKind::Dates => tr("Your plans: retirement and life expectancy"),
+        PlanTaskKind::Figures => tr("Your plans: inflation and returns"),
+        PlanTaskKind::Rules => tr("Your plans: country rules for this plan"),
+        PlanTaskKind::Moves => tr("Your plans: moves between regions"),
+        PlanTaskKind::Try => tr("Your plans: try a change"),
     };
     let confirm = match (kind, draft) {
         (PlanTaskKind::Manage, PlanDraft::Manage(manage)) if manage.copy => tr("Make the copy"),
@@ -84,7 +84,7 @@ fn words(kind: PlanTaskKind, draft: &PlanDraft) -> TaskWords {
     };
     TaskWords {
         heading: heading.to_owned(),
-        back: trf("Back to {hub}", &[("hub", tr("Compare plans"))]),
+        back: trf("Back to {hub}", &[("hub", tr("Your plans"))]),
         confirm: confirm.to_owned(),
     }
 }
@@ -188,7 +188,7 @@ fn source_lines(item: &PlanAssumption) -> (String, String) {
     }
 }
 
-/// "Add, copy or rename a plan": which plan, whether it is renamed or copied, and the name; and Delete for the plan.
+/// "Copy, rename or delete a plan": which plan, whether it is renamed or copied, and the name; and Delete for the plan.
 fn manage(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &str, draft: &ManageDraft) -> Fields {
     let buffers = &mut state.buffers;
     form(ui, SUBSECTION_LEVEL, tr("The plan"), |ui| {
