@@ -94,7 +94,8 @@ pub struct DiagnosticsOut {
 pub struct GroupOut {
     /// The paths in the group.
     pub paths: u32,
-    /// The yearly return over the first years of retirement, as a fraction; `None` when no path has a full year of it.
+    /// The return compounded over the first years of retirement, in all, as a fraction (0.31 is 31% over the whole window);
+    /// `None` when no path has a figure.
     #[serde(default)]
     pub early_retirement_return: Option<SpreadOut>,
     /// The withdrawal rate in the first full year of retirement, as a fraction; `None` when no path has one.
@@ -858,7 +859,9 @@ fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mu
     };
     if depletion.failed == 0 {
         Text::new(tr("No simulated path ran short, so there is no age to show.")).show(ui);
-        show_contrast(ui, model.contrast.as_ref());
+        if let Some(c) = &model.contrast {
+            show_contrast(ui, c);
+        }
         return;
     }
     let counts: Vec<f64> = depletion.bins.iter().map(|b| f64::from(b.paths)).collect();
@@ -924,7 +927,9 @@ fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mu
     });
     Text::new(readout).show(ui);
     about_depletion(ui);
-    show_contrast(ui, model.contrast.as_ref());
+    if let Some(c) = &model.contrast {
+        show_contrast(ui, c);
+    }
 }
 
 /// What the histogram shows and how to read it, in a fold that opens only when the user opens it and starts closed.
@@ -943,39 +948,58 @@ fn about_depletion(ui: &mut Ui) {
     });
 }
 
+/// A fraction as a percentage with one decimal; a figure that rounds to nothing is 0.0%, never "-0.0%".
+fn figure_rate(value: f64) -> String {
+    rate(if (value * 1000.0).round() == 0.0 { 0.0 } else { value })
+}
+
 /// A group's tile for the figure `spread` gives (a fraction, as a percentage with one decimal), with the 10th to 90th
-/// percentile in its line.
-fn group_tile(label: &'static str, group: &GroupOut, spread: Option<&SpreadOut>) -> KeyFigure {
-    let paths = trn(u64::from(group.paths), "{n} path", "{n} paths");
-    match spread {
-        Some(s) => {
-            let line = trf(
-                "Of {paths}. 10th to 90th percentile: {low} to {high}.",
-                &[("paths", &paths), ("low", &rate(s.p10)), ("high", &rate(s.p90))],
-            );
-            KeyFigure::new(tr(label), rate(s.p50), line)
-        }
-        None => KeyFigure::new(
-            tr(label),
-            tr("No figure"),
-            trf("Of {paths}. None of them has a full year of retirement to measure.", &[("paths", &paths)]),
+/// percentile in its line. `label` and `measure` are already in the user's language; the tile is named with the comparison it is in.
+fn group_tile(label: &'static str, measure: &'static str, group: &GroupOut, spread: Option<&SpreadOut>) -> KeyFigure {
+    let (figure, line) = match spread {
+        Some(s) => (
+            figure_rate(s.p50),
+            trf(
+                "10th to 90th percentile: {low} to {high}. The group has {paths}.",
+                &[
+                    ("low", &figure_rate(s.p10)),
+                    ("high", &figure_rate(s.p90)),
+                    ("paths", &trn(u64::from(group.paths), "{n} path", "{n} paths")),
+                ],
+            ),
         ),
-    }
+        None => (tr("No figure").to_owned(), tr("No path in this group gives this figure.").to_owned()),
+    };
+    let name = trf(
+        "{label}: {figure}. {measure}. {line}",
+        &[("label", label), ("figure", &figure), ("measure", measure), ("line", &line)],
+    );
+    KeyFigure::new(label, figure, line).named(name)
 }
 
-/// One comparison: a heading, a line saying what it measures, and the groups' tiles, each named by its words so colour
-/// is never what tells them apart.
-fn show_comparison(ui: &mut Ui, heading: &'static str, what: String, tiles: Vec<KeyFigure>) {
-    outline::subheading(ui, heading);
-    Text::new(what).shade(Shade::Muted).show(ui);
-    key_figures(ui, heading, &tiles);
+/// One comparison: a heading, a line saying what it measures, and the tiles, each named by its words so colour is
+/// never what tells them apart.
+fn show_comparison(ui: &mut Ui, heading: &'static str, what: String, tiles: &[KeyFigure]) {
+    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        outline::subheading_at(ui, heading, outline::SUBSECTION_LEVEL + 1);
+        Text::new(what.clone()).shade(Shade::Muted).show(ui);
+        key_figures(ui, heading, tiles);
+    });
 }
 
-/// How the paths that ran short differed from the ones that lasted: the median yearly return early in retirement and
-/// the withdrawal rate in the first full year of it, for each group (docs/07 §7.7). Figures only (R17).
-fn show_contrast(ui: &mut Ui, contrast: Option<&Contrast>) {
-    let Some(c) = contrast else { return };
-    outline::heading(ui, tr("How the paths that ran short differed from the ones that lasted"));
+/// How the paths that ran short differed from the ones that lasted: the return early in retirement, in all, and the
+/// withdrawal rate in the first full year of it, for each group (docs/07 §7.7). Figures only (R17).
+pub fn show_contrast(ui: &mut Ui, c: &Contrast) {
+    outline::inner_heading(ui, tr("How the paths that ran short differed from the ones that lasted"));
+    Stack::new().gap(Gap::Section).show(ui, |ui, _| show_contrast_body(ui, c));
+}
+
+fn show_contrast_body(ui: &mut Ui, c: &Contrast) {
+    let present: Vec<(&'static str, &GroupOut)> =
+        [(tr("Paths that ran short"), c.failed.as_ref()), (tr("Paths that lasted"), c.lasting.as_ref())]
+            .into_iter()
+            .filter_map(|(label, group)| group.map(|g| (label, g)))
+            .collect();
     match (&c.failed, &c.lasting) {
         (None, None) => {
             Text::new(tr("No simulated path ran, so there is nothing to compare.")).show(ui);
@@ -995,36 +1019,44 @@ fn show_contrast(ui: &mut Ui, contrast: Option<&Contrast>) {
         }
         (Some(_), Some(_)) => {}
     }
-    let groups: Vec<(&'static str, &GroupOut)> =
-        [(tr("Paths that ran short"), c.failed.as_ref()), (tr("Paths that lasted"), c.lasting.as_ref())]
-            .into_iter()
-            .filter_map(|(label, group)| group.map(|g| (label, g)))
-            .collect();
+    let none =
+        present.iter().all(|(_, g)| g.early_retirement_return.is_none() && g.withdrawal_rate_at_retirement.is_none())
+            && c.median_rate.is_none();
+    if none {
+        Text::new(tr(
+            "No path gives these figures: nobody retires within the plan, or no path has a full year of retirement to measure.",
+        ))
+        .show(ui);
+        about_contrast(ui, c);
+        return;
+    }
     let years = trn(u64::from(c.window_years), "{n} year", "{n} years");
-    let tiles = |pick: fn(&GroupOut) -> Option<&SpreadOut>| -> Vec<KeyFigure> {
-        groups.iter().map(|(label, g)| group_tile(label, g, pick(g))).collect()
+    let tiles = |measure: &'static str, pick: fn(&GroupOut) -> Option<&SpreadOut>| -> Vec<KeyFigure> {
+        present.iter().map(|(label, g)| group_tile(label, measure, g, pick(g))).collect()
     };
+    let returns = tr("Returns early in retirement");
     show_comparison(
         ui,
-        tr("Returns early in retirement"),
-        trf("The median of each path's yearly return over the first {years} of retirement.", &[("years", &years)]),
-        tiles(|g| g.early_retirement_return.as_ref()),
+        returns,
+        trf(
+            "The return of each path over the first {years} of retirement, in all. The figure is the median.",
+            &[("years", &years)],
+        ),
+        &tiles(returns, |g| g.early_retirement_return.as_ref()),
     );
-    let mut rates = Vec::new();
+    let rates = tr("Withdrawal rate in the first full year of retirement");
+    let mut what = tr(
+        "What the path took out that year, as a share of its net worth at the start of it. The figure is the median.",
+    )
+    .to_owned();
     if let Some(median) = c.median_rate {
-        rates.push(KeyFigure::new(
-            tr("All paths"),
-            rate(median),
-            tr("The median across every simulated path that ran."),
+        what.push(' ');
+        what.push_str(&trf(
+            "Across all the paths that have the figure, the median is {median}.",
+            &[("median", &figure_rate(median))],
         ));
     }
-    rates.extend(tiles(|g| g.withdrawal_rate_at_retirement.as_ref()));
-    show_comparison(
-        ui,
-        tr("Withdrawal rate in the first full year of retirement"),
-        tr("What the path took out that year, as a share of its net worth at the start of it.").to_owned(),
-        rates,
-    );
+    show_comparison(ui, rates, what, &tiles(rates, |g| g.withdrawal_rate_at_retirement.as_ref()));
     about_contrast(ui, c);
 }
 
@@ -1038,7 +1070,7 @@ fn about_contrast(ui: &mut Ui, c: &Contrast) {
             ))
             .show(ui);
             Text::new(trf(
-                "\"Early\" means the first {years} from the first retirement. A path's early return is its yearly return over that time, counted only over years in which it had something left to grow.",
+                "\"Early\" means the first {years} from the first retirement. A path's early return is its return compounded over that whole time, not a yearly rate; a year with nothing left to grow counts as no change.",
                 &[("years", &trn(u64::from(c.window_years), "{n} year", "{n} years"))],
             ))
             .show(ui);
@@ -1089,14 +1121,6 @@ fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
         return;
     };
     Text::new(failures_text(d)).show(ui);
-    if d.failed == 0 {
-        return;
-    }
-    Text::new(tr(
-        "Each year's returns are drawn on their own, so a run of bad years in a row is rarer here than in history; a back-test replays the years that happened.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
 }
 
 /// Net worth across the paths at the key ages, as a table.
