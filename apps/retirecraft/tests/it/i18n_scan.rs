@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// The literals that are not text for people. Adding one is a claim a reviewer can check.
 const NOT_TEXT: &[&str] = &[
+    // The id of the event "Stop saving from" holds (crates/ui-egui/src/screens/stop_saving.rs, #558).
+    "stop-saving",
     // The app's name and its ids.
     "RetireCraft",
     "retirecraft",

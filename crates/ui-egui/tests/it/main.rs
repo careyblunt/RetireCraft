@@ -44,6 +44,7 @@ mod settings;
 mod shell;
 mod spending;
 mod start;
+mod stop_saving;
 mod task;
 mod timeline;
 mod uk;
