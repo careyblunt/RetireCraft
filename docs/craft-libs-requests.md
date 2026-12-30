@@ -53,7 +53,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-32 | craft-ui `ui-widgets`: list row trailing parts | A trailing part the app can give the focus to, by an id the row reports for it | When a task opened from a row's trailing part closes, the focus goes back to the row, not to the part (Households' "Change", #457) | Low |
 | CL-33 | craft-ui `ui-widgets`: `DatePicker` | Open an empty field's calendar on a month the app gives, other than today | None; an empty retirement month's calendar opens on today (#470) | Visible gap |
 | CL-34 | craft-i18n `Region` | A list of the regions it can format, each with its tag and a name | Preferences takes the region as a tag in a box, with clearer help (#563) | Visible gap |
-| CL-35 | craft-ui `ui-widgets`: display parts | A key-figure card: a large figure, a label over it and a line under it, one accessible group named by all three | An app tile in `crates/ui-egui/src/tile.rs`, on the app's panel (#561) | Low |
+| CL-38 | craft-ui `ui-widgets`: display parts | A key-figure card: a large figure, a label over it and a line under it, one accessible group named by all three | An app tile in `crates/ui-egui/src/tile.rs`, on the app's panel (#561) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -414,12 +414,12 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Workaround (#563):** the Region box on Preferences still takes a tag, with clearer help ("A region code such as en-GB or en-US, or auto to follow the system (…)"), and applies when Enter is pressed or the box loses the focus (`language_and_region` in `crates/ui-egui/src/screens/settings_view.rs`). `docs/gaps.d/563-region-list.md` tracks it.
 - **Undo:** replace the box with a list of the regions by name, "Follow the system (…)" first, and "Other…", which still takes a tag; remove the gap entry.
 
-### CL-35: no key-figure card
+### CL-38: no key-figure card
 
 - **Part:** craft-ui `ui-widgets` display parts (`Text`, `Badge`, `Picture`), at rev 58cc5b8.
 - **Problem:** the results screens open on a row of key figures, each a large figure with a short label over it and one line under it (#561, #639, #640, #641). craft-ui has a framed container (`GroupBox`, with the heading-level gap of CL-1) and text roles, but nothing that makes one accessible group named by the label, the figure and the line together, whose parts a screen reader skips, and that lines up equal-height cards in a row.
 - **We ask for:** a key-figure card: a label, a large figure and a line, drawn as one group whose accessible name starts with the label and carries the figure and the line, with a row that shares the width and the height of its tallest card. Sizes, gaps and colours from tokens; no colour that says good or bad.
-- **Workaround (#561):** `KeyFigure` and `key_figures` in `crates/ui-egui/src/tile.rs`, on `Panel::untitled().named(..)`: the three texts are `Text` in the label, title and body roles, each left out of the tree with `set_hidden`, and the row is a `Grid` of fill columns whose row heights are kept between passes, as `tile_grid` does.
+- **Workaround (#561):** `KeyFigure` and `key_figures` in `crates/ui-egui/src/tile.rs`, on `Panel::untitled().named(..)`: the three texts are `Text` in the label, display and body roles, each left out of the tree with `set_hidden`, and the row is a `Grid` of fill columns whose row heights are kept between passes, as `tile_grid` does.
 - **Undo:** show craft-ui's card in `key_figures` and delete `tile.rs`; keep `Panel::named` only if something else uses it.
 
 ## Smaller notes

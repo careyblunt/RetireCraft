@@ -351,11 +351,14 @@ fn rerun_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) {
 fn a_hosted_screen_runs_with_the_value_in_force_after_undo_and_redo() {
     let (session, mut window, screen) = hosted_window();
     let before = rate(&screen);
-    screen.borrow_mut().set_field("rate", json!(0.35));
-    for (name, args) in screen.borrow_mut().take_commits() {
-        let done = retirecraft_ops::call(&session, name, args);
-        assert!(done.is_ok(), "the session takes the command: {done:?}");
+    // The route a rate takes now that Overview has no field for it: `set_scenario_pack`, as Plans and the CLI send it.
+    let mut pack = screen.borrow().output().map(|o| o.scenario_pack.clone()).unwrap_or_default();
+    if let Some(fields) = pack.as_object_mut() {
+        fields.insert("rate".to_owned(), json!(0.35));
     }
+    let args = json!({ "household": sample::ID, "scenario": sample::SCENARIO, "pack": pack });
+    let done = retirecraft_ops::call(&session, retirecraft_ops::scenarios::SET_SCENARIO_PACK, args);
+    assert!(done.is_ok(), "the session takes the command: {done:?}");
     rerun_landed(&mut window, &screen);
     assert_eq!(rate(&screen), Some(json!(0.35)));
 

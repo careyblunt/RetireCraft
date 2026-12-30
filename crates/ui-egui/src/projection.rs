@@ -105,6 +105,8 @@ fn with_monte_carlo(session: &Session, args: &Args, single: Output, control: &Ru
     let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
     let mut output = single;
     output.method = Method::MonteCarlo;
+    // The bands' basis, real or nominal, is the one the paths ran with: the figures they give are in it.
+    output.real = run.real;
     output.monte_carlo = Some(MonteCarloOut {
         paths: run.paths,
         seed: run.seed,
