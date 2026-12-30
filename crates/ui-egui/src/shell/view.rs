@@ -608,7 +608,7 @@ impl Shell {
                     if what_if {
                         select = select
                             .enabled(false)
-                            .description(tr("Finish or discard the what-if edits to change plan."));
+                            .description(tr("Finish or discard the what-if edits to choose another plan."));
                     }
                     let picked = select.show(ui);
                     // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
@@ -695,7 +695,7 @@ impl Shell {
                 let banner = Notice::new(Tone::Info, message)
                     .title(tr("What-if: not saved"))
                     .lines([tr(
-                        "Keep as new plan copies this plan with the edits, and also makes any plan the edits create. Edits to the household itself, such as its people and accounts, then apply to every plan.",
+                        "\"Keep as new plan\" copies this plan with the edits, and also makes any other plan the edits create. Edits to the household itself, such as its people and accounts, then apply to every plan.",
                     )])
                     .action(NoticeAction::new(tr("Keep as new plan")).enabled(held > 0))
                     .action(NoticeAction::new(tr("Discard")))

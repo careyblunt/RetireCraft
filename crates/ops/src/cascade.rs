@@ -255,7 +255,7 @@ fn no_month(scenario: &str) -> Issue {
     Issue {
         code: "scenario_not_found".to_owned(),
         path: String::new(),
-        message: format!("There is no scenario \"{scenario}\" to work the date out in."),
+        message: format!("There is no plan \"{scenario}\" to work the date out in."),
         citation: None,
     }
 }

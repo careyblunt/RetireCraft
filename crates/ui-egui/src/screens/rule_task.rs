@@ -479,7 +479,7 @@ impl SpendingModel {
             }
             SpendingRuleItem::Guardrail { .. } => match draft.dropped_until() {
                 Some(until) => trf(
-                    "Saved the spending rule of {scenario}. It no longer stops applying at {when}: measured against the plan, it applies to the end of the plan.",
+                    "Saved the spending rule of {scenario}. It no longer stops applying at {when}: it now applies until the plan ends.",
                     &[("scenario", &name), ("when", &self.boundary_text(until))],
                 ),
                 None => trf("Saved the spending rule of {scenario}.", &[("scenario", &name)]),

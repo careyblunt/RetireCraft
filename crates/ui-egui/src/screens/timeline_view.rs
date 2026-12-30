@@ -201,7 +201,7 @@ impl TimelineScreen {
         let (start, last) = self.model.months()?;
         let scenario = self.model.scenario_name();
         let heading = trf(
-            "Timeline of {scenario}, from {start} to {last}, the last month of the plan",
+            "Timeline of {scenario}, from {start} to {last}, when the plan ends",
             &[("scenario", &scenario), ("start", &month_text(start)), ("last", &month_text(last))],
         );
         Panel::new(heading.clone()).show(ui, |ui| self.chart(ui, start, &heading)).flatten()

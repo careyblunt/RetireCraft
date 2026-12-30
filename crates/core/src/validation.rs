@@ -710,7 +710,7 @@ pub(crate) fn missing_policies(h: &Household, s: &Scenario, base: &str) -> Vec<I
     let issue = |what: &str, key: &str, id: &str| Issue {
         code: "missing_policy".to_string(),
         path: format!("{base}.{key}.{id}"),
-        message: format!("The scenario has no policy for {what} \"{id}\"."),
+        message: format!("The plan has no policy for {what} \"{id}\"."),
         citation: None,
     };
     let people = h.people.iter().filter(|p| !s.people.contains_key(&p.id)).map(|p| issue("person", "people", &p.id));
@@ -792,7 +792,7 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids, s: &Scenario, base: &s
                     out.add(
                         "unknown_reference",
                         &format!("events[{i}].effects[{j}].stream"),
-                        format!("There is no stream \"{stream}\" in scenario \"{}\".", s.id),
+                        format!("There is no stream \"{stream}\" in plan \"{}\".", s.id),
                     );
                 }
             }

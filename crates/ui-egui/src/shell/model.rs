@@ -2046,7 +2046,7 @@ impl ShellModel {
         }
         // The mode works on one scenario: its edits and Keep are of that one (the view disables the selector).
         if self.what_if.is_some() {
-            let text = tr("Finish or discard the what-if edits to change plan.");
+            let text = tr("Finish or discard the what-if edits to choose another plan.");
             self.toast(text.to_owned(), ToastKind::Error);
             return;
         }

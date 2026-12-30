@@ -99,7 +99,8 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
     }
     let at = |start: &str| visited.iter().position(|name| name.starts_with(start));
     // The content's first stop is the view tabs: one stop, on the tab shown, which opens on Overview.
-    let (top, status, rail, content) = (at("Plan"), at("Figures:"), at("Households"), at("Overview"));
+    let (top, status, rail, content) =
+        (visited.iter().position(|name| name == "Plan"), at("Figures:"), at("Households"), at("Overview"));
     assert!([top, status, rail, content].iter().all(Option::is_some), "Tab reaches every region: {visited:?}");
     // Not the reading order C9 asks for (rail, top bar, content, panel, status bar): craft-ui's AppShell draws its
     // slots top, bottom, start, end and then the body, and Tab follows the drawing. The departure is recorded in the
@@ -512,7 +513,7 @@ fn no_text_on_the_main_screens_says_scenario() {
         let (root, host) = (app.root(), app.host());
         let mut window = Fixture::new(move |ui| app.ui(ui));
         window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
-        wait_until(RUN_TIMEOUT, || {
+        let loaded = wait_until(RUN_TIMEOUT, || {
             let tree = window.tree();
             let named = tree
                 .with_role(Role::Node(AccessRole::Heading))
@@ -524,9 +525,11 @@ fn no_text_on_the_main_screens_says_scenario() {
             window.idle(1);
             false
         });
+        assert!(loaded, "{view:?} did not load");
         window.idle(20);
         let read = retirecraft::screenshot::describe(window.tree());
-        assert!(read.contains("Plan"), "{view:?}: the top bar's plan picker is in the tree");
+        let picker = read.lines().any(|line| line.trim_start().starts_with("ComboBox \"Plan\""));
+        assert!(picker, "{view:?}: the top bar's plan picker is in the tree");
         let found: Vec<&str> = read.lines().filter(|line| line.to_lowercase().contains("scenario")).collect();
         assert!(found.is_empty(), "{view:?} still says scenario: {found:?}");
     }

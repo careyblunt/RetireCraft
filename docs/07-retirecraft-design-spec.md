@@ -1243,7 +1243,7 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 
 ### 11.1 Shell
 - `craft-ui` shell: a sidebar of screens, the content area and a status bar. The status bar shows the household, the plan, the figures' tax year, how old the balances are, and update notices.
-- The scenario selector is always visible. A "Compare with…" toggle adds a second scenario to every chart.
+- The plan selector is always visible. A "Compare with…" toggle adds a second plan to every chart.
 - **Layout (decided by the lead in M3 planning).** The `craft-ui` shell is used wherever it provides these parts.
   - **Left rail.** It reads top to bottom in the order a plan is built (decided by the lead for M4, #332, #345):
     - **The banner:** the app icon and the name, "Retire" in ink and "Craft" in the accent. It is decoration and the app's name: one label, "RetireCraft", and no tab stop.
@@ -1368,9 +1368,9 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
 - **Switching scenario** (top bar) invalidates every screen's cached results. Each screen re-requests lazily, when it is next shown.
 - **Edits** are ops calls, so they enter the ops journal. Undo and Redo in the top bar call the `undo` / `redo` ops; screens don't keep their own undo. Save calls `save`. A partial save is shown as its `failed` data in an error toast.
 - **What-if is an app-wide mode** (§11.1). In the mode, edits go to `what_if` (a list of edits on a copy, #114). They are never saved, and every results screen shows the what-if result.
-  - A persistent banner in the top bar shows "What-if: not saved", with "Keep as new scenario" and "Discard". Keeping it calls the ops that clone and apply.
+  - A persistent banner in the top bar shows "What-if: not saved", with "Keep as new plan" and "Discard". Keeping it calls the ops that clone and apply.
   - The banner is not colour-only and is announced when the mode turns on or off.
-- **Compare with…** (§11.1) is a shell toggle that adds a second scenario to every chart. Its runs follow C3. `compare` never ranks (R17).
+- **Compare with…** (§11.1) is a shell toggle that adds a second plan to every chart. Its runs follow C3. `compare` never ranks (R17).
 
 #### C5. Forms
 - Forms for kinds, entitlements, pack facts and scenario pack values are generated from the pack's schemas (§11.3), as Plans does for a scenario's pack values. A hand-written form exists only where §11.2 needs something richer, such as the event editor or the drawdown phase editor.
@@ -1401,7 +1401,7 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
   - focus moves with `request_focus`;
   - Esc closes the panel and dialogs and returns focus to the opener;
   - no focus trap.
-- **Live regions** announce: run finished, new warnings, toasts, what-if on/off, scenario switched.
+- **Live regions** announce: run finished, new warnings, toasts, what-if on/off, plan switched.
 - **Text contrast is 4.5:1 and controls 3:1**, from tokens. Colour is not the only signal, but for chart fills while "Patterns on charts" is off (§11.2, §11.4).
 
 #### C10. i18n (R14, AGENTS rule 16)

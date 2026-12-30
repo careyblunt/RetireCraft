@@ -699,7 +699,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let CompareArgs { household, scenarios, real, method, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
     if scenarios.len() < 2 {
-        return Err(OpError::BadArgs("`scenarios` needs at least two scenario ids to compare".to_owned()));
+        return Err(OpError::BadArgs("`scenarios` needs at least two plan ids to compare".to_owned()));
     }
     let snapshot = Snapshot::take(session, &household)?;
     let h = &snapshot.household;
