@@ -1478,6 +1478,11 @@ fn a_rate_set_through_the_command_is_journalled_and_undo_and_redo_take_it_back_a
     assert_eq!(rate(), original, "undo reverts it");
     shell.borrow_mut().model.apply(Intent::Redo);
     assert_eq!(rate(), Some(json!(0.35)), "redo makes it again");
+    // The same value again journals nothing, so one Undo still takes the rate back.
+    let again = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(again.is_ok(), "{again:?}");
+    shell.borrow_mut().model.apply(Intent::Undo);
+    assert_eq!(rate(), original, "the unchanged value added no step to undo");
 }
 
 /// The flat tax rate the Overview's shown result ran with.
