@@ -1,0 +1,1 @@
+- **Word for users is "plan" (#558, part).** Every user-visible English string in the window, the CLI's help and tables and the operations' error texts that said "scenario" now says "plan"; identifiers, op and command names, and argument and field names stay as they are (R22).

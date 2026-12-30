@@ -763,7 +763,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
         "seed": seed,
         "compared_with": scenarios.first(),
         "scenarios": rows,
-        "note": "Differences are from the first scenario listed. They describe what each scenario's assumptions give; they do not say which to choose. Success rates are shares of simulated paths, not forecasts.",
+        "note": "Differences are from the first plan listed. They describe what each plan's assumptions give; they do not say which to choose. Success rates are shares of simulated paths, not forecasts.",
         "figures": figures,
         "disclaimer": disclaimer(),
     });

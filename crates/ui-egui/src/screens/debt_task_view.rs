@@ -332,7 +332,7 @@ fn schedule(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task: &D
             return;
         }
         None => {
-            Text::new(tr("The household has no scenario, so no schedule can be worked out.")).show(ui);
+            Text::new(tr("The household has no plan, so no schedule can be worked out.")).show(ui);
             return;
         }
     };

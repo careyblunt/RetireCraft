@@ -99,7 +99,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
     }
     let at = |start: &str| visited.iter().position(|name| name.starts_with(start));
     // The content's first stop is the view tabs: one stop, on the tab shown, which opens on Overview.
-    let (top, status, rail, content) = (at("Scenario"), at("Figures:"), at("Households"), at("Overview"));
+    let (top, status, rail, content) = (at("Plan"), at("Figures:"), at("Households"), at("Overview"));
     assert!([top, status, rail, content].iter().all(Option::is_some), "Tab reaches every region: {visited:?}");
     // Not the reading order C9 asks for (rail, top bar, content, panel, status bar): craft-ui's AppShell draws its
     // slots top, bottom, start, end and then the body, and Tab follows the drawing. The departure is recorded in the
@@ -491,4 +491,43 @@ fn an_empty_month_field_s_calendar_opens_on_the_app_s_today_not_on_1970() {
     assert!(!cells.is_empty(), "the calendar is open");
     let year = today.year.to_string();
     assert!(cells.iter().all(|cell| cell.contains(&year) && !cell.contains("1970")), "on today's year: {cells:?}");
+}
+
+/// The word for users is "plan" (#558): nothing a screen reader reaches on a main screen, or in the top bar's plan
+/// picker, says "scenario". The screens are read from the accessibility tree, so a name, a heading, a note, a
+/// description and a value are all covered, and only the absence of the old word is asserted.
+#[test]
+fn no_text_on_the_main_screens_says_scenario() {
+    let _region = region_guard();
+    for view in [View::Overview, View::Uncertainty, View::CashFlow] {
+        let (store, report) = open(false);
+        let launch = Launch {
+            view,
+            sample: Some("uk-england-couple".to_owned()),
+            language: Some("en-US".to_owned()),
+            region: Some("en-US".to_owned()),
+            ..Launch::default()
+        };
+        let mut app = App::new(store, &report, &launch);
+        let (root, host) = (app.root(), app.host());
+        let mut window = Fixture::new(move |ui| app.ui(ui));
+        window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+        wait_until(RUN_TIMEOUT, || {
+            let tree = window.tree();
+            let named = tree
+                .with_role(Role::Node(AccessRole::Heading))
+                .iter()
+                .any(|key| tree.name_of(*key) == Some(view.title()));
+            if named {
+                return true;
+            }
+            window.idle(1);
+            false
+        });
+        window.idle(20);
+        let read = retirecraft::screenshot::describe(window.tree());
+        assert!(read.contains("Plan"), "{view:?}: the top bar's plan picker is in the tree");
+        let found: Vec<&str> = read.lines().filter(|line| line.to_lowercase().contains("scenario")).collect();
+        assert!(found.is_empty(), "{view:?} still says scenario: {found:?}");
+    }
 }

@@ -556,7 +556,7 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
         reached.push(focused_name(&window));
     }
     // The content's first stop is the view tabs, where the focus lands on the tab shown, as in any tab list.
-    let starts = ["Households", "Scenario", "Uncertainty", "Close warnings", "Figures", "Households"];
+    let starts = ["Households", "Plan", "Uncertainty", "Close warnings", "Figures", "Households"];
     for (name, start) in reached.iter().zip(starts) {
         assert!(name.starts_with(start), "F6 order {reached:?}");
     }
@@ -654,7 +654,7 @@ fn a_destination_of_one_view_has_no_tab_and_f6_still_reaches_its_first_control()
             window.key(Key::F6, Modifiers::NONE).idle(2);
             reached.push(focused_name(&window));
         }
-        assert!(reached[0].starts_with("Households") && reached[1].starts_with("Scenario"), "F6 order {reached:?}");
+        assert!(reached[0].starts_with("Households") && reached[1].starts_with("Plan"), "F6 order {reached:?}");
         assert!(!reached[2].is_empty(), "F6 puts the focus on a named control of the content: {reached:?}");
         // Tab runs rail, then content, with the panel closed: the content's first stop comes straight after the
         // rail's last.
@@ -909,12 +909,12 @@ fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_an
         window.tree().update().nodes.iter().filter_map(|(_, node)| node.label().map(|l| l.to_string())).collect();
     assert!(names.iter().any(|n| n.contains("What-if: not saved")), "{names:?}");
     assert!(names.iter().any(|n| n.contains("1 edit is held")), "{names:?}");
-    for action in ["Keep as new scenario", "Discard"] {
+    for action in ["Keep as new plan", "Discard"] {
         assert!(window.by_label(action).is_some(), "the banner offers {action}");
     }
     assert!(window.by_label("What-if warnings: not run yet").is_some(), "the count says it is the what-if run's");
     // The scenario selector waits for the mode to end, and says why.
-    let selector = window.by_label("Scenario");
+    let selector = window.by_label("Plan");
     let why = selector.and_then(|s| window.tree().description_of(s.node).map(str::to_owned));
     assert!(why.as_deref().is_some_and(|d| d.contains("Finish or discard")), "{why:?}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
@@ -944,7 +944,7 @@ fn the_keyboard_reaches_keep_and_discard_and_discard_gives_the_focus_back_to_the
         }
     }
     let at = |start: &str| reached.iter().position(|name| name.starts_with(start));
-    assert!(at("Keep as new scenario").is_some() && at("Keep as new scenario") < at("Discard"), "{reached:?}");
+    assert!(at("Keep as new plan").is_some() && at("Keep as new plan") < at("Discard"), "{reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     take_output(window.ctx());
     assert!(!shell.borrow().model.what_if(), "Discard, taken from the keyboard, ends the mode");
@@ -1573,7 +1573,7 @@ fn the_what_if_switch_with_no_scenario_says_why_it_does_nothing() {
     assert!(!model.what_if());
     let errors: Vec<String> =
         model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
-    assert!(errors.iter().any(|t| t.contains("Add a scenario")), "{errors:?}");
+    assert!(errors.iter().any(|t| t.contains("Add a plan")), "{errors:?}");
 }
 
 // Edit warnings on every path an edit takes to the household (C8, #263).

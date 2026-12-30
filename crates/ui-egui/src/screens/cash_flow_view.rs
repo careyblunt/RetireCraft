@@ -158,7 +158,7 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         } else if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
-        Text::new(tr("One path at the scenario's own assumptions: it shows no spread and no chance of any outcome."))
+        Text::new(tr("One path at the plan's own assumptions: it shows no spread and no chance of any outcome."))
             .shade(Shade::Muted)
             .show(ui);
         if let Some(line) = crate::overview::pay_tax_line(&output.warnings) {

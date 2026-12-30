@@ -197,7 +197,7 @@ impl WithdrawalsScreen {
             Notice::new(Tone::Warn, error.to_owned()).show(ui);
         }
         let Some(scenario) = self.model.current().cloned() else {
-            Text::new(tr("The household has no scenario, so there is no drawdown policy to show.")).show(ui);
+            Text::new(tr("The household has no plan, so there is no drawdown policy to show.")).show(ui);
             return;
         };
         let drawn = run.and_then(|run| run.landed().map(|landed| DrawnModel::of(landed, run)));
@@ -666,7 +666,7 @@ impl WithdrawalsScreen {
                         "Remove conversion {n} ({from} to {to})",
                         &[("n", &n), ("from", &from), ("to", &to)],
                     ), flat::REMOVE)
-                    .description(tr("Removes the conversion from this scenario. Undo puts it back."))
+                    .description(tr("Removes the conversion from this plan. Undo puts it back."))
                     .show(ui);
                     out.conversion_removes.push(remove.response.id);
                     if remove.clicks > 0 {

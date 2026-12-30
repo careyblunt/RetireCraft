@@ -549,7 +549,7 @@ impl Run<'_> {
                         &mut self.out.log,
                         Some(&s.id),
                         format!("event {:?}", e.id),
-                        &format!("copied into this scenario, which still buys the removed {}", t.what()),
+                        &format!("copied into this plan, which still buys the removed {}", t.what()),
                     );
                 }
             }
@@ -796,7 +796,7 @@ fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], o
                         log,
                         at,
                         format!("shared event {event:?}"),
-                        "switched off in this scenario: it scales the removed stream",
+                        "switched off in this plan: it scales the removed stream",
                     );
                 }
             }

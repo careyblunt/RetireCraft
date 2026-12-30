@@ -433,7 +433,7 @@ impl HouseholdModel {
             (true, _, _) => {
                 self.refuse_task(
                     PersonField::Whole,
-                    tr("Type the retirement month and the life expectancy: each scenario is given them.").to_owned(),
+                    tr("Type the retirement month and the life expectancy: each plan is given them.").to_owned(),
                 );
                 return false;
             }

@@ -256,7 +256,7 @@ impl TimelineScreen {
         }
         let entries = model.entries();
         if entries.is_empty() {
-            Text::new(tr("Nothing is dated in this scenario yet.")).shade(Shade::Muted).show(ui);
+            Text::new(tr("Nothing is dated in this plan yet.")).shade(Shade::Muted).show(ui);
             return None;
         }
         let summary = chart.summary();
