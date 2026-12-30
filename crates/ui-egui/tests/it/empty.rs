@@ -405,8 +405,9 @@ fn a_comparison_judges_each_scenario_on_what_it_has() {
     assert!(!key(tr(NEEDS)), "Plan has results of its own, so they are not replaced: {said:?}");
     let none = tr("Its results would show only what is missing, so none are shown until it has these.");
     assert!(said.iter().any(|n| n.contains(none)), "Other's notice says it has no results: {said:?}");
-    // The table shows its first rows and scrolls the rest (#558), so the row asked for is one of the first.
-    assert!(key(&result_name("end_net_worth")), "the comparison's results show: {said:?}");
+    // The table shows its first rows and scrolls the rest (#558), so the row asked for is one of the first: spending is
+    // measured against what the plan has, as the original row was.
+    assert!(key(&result_name("lifetime_spending")), "the comparison's results show: {said:?}");
     assert!(key(tr("no result: nothing to project yet")), "Other's cells say it has nothing to project: {said:?}");
     // Plan's own results may be £0, a real result for a plan with nothing to pay from; Other's cells would say how they
     // differ from Plan's, and none is a £0 drawn from nothing.

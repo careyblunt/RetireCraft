@@ -15,8 +15,8 @@ use super::fields::{
     reading_notices, text_field_at,
 };
 use super::scenarios::{
-    ManageDraft, MovesDraft, PlanAssumption, PlanDraft, PlanTask, PlanTaskKind, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT,
-    SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel, TryDraft, points_text, share_text,
+    ManageDraft, MoveDraft, MovesDraft, PlanAssumption, PlanDraft, PlanTask, PlanTaskKind, RETIRE_FROM, RETIRE_TO,
+    RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel, TryDraft, points_text, share_text,
 };
 use super::task::{FrameDrawn, TaskFrame, TaskWords, WhichItem, which_item};
 use crate::flat;
@@ -79,6 +79,7 @@ fn words(kind: PlanTaskKind, draft: &PlanDraft) -> TaskWords {
         (PlanTaskKind::Manage, PlanDraft::Manage(manage)) if manage.copy => tr("Make the copy"),
         (PlanTaskKind::Manage, _) => tr("Rename the plan"),
         (PlanTaskKind::Try, _) => tr("Try these changes"),
+        (PlanTaskKind::Moves, PlanDraft::Moves(moves)) if moves.new != MoveDraft::default() => tr("Add the move"),
         _ => tr("Save the changes"),
     };
     TaskWords {
@@ -378,7 +379,7 @@ fn figures(
             key: &key,
             field: &field,
             arithmetic: figures.arithmetic(),
-            valued: figures.valued(),
+            valued: figures.valued_inside(),
             title: tr("Advanced: assumptions"),
             lead: None,
             basic: true,
@@ -447,7 +448,7 @@ fn moves(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &
         let mut removed = None;
         for (index, mv) in draft.moves.iter().enumerate() {
             let when = model
-                .move_month(index, mv)
+                .move_month(mv)
                 .map_or_else(|| tr("a month the timeline could not work out").to_owned(), month_text);
             let region = model.region_name(&mv.region);
             let text = trf(
@@ -512,7 +513,7 @@ fn try_a_change(ui: &mut Ui, model: &ScenariosModel, draft: &TryDraft) -> Fields
         let mut out = Fields::default();
         let mut next = draft.clone();
         Text::new(tr(
-            "A change is held on a copy, shown on every results screen, and saved only if it is kept as a new plan.",
+            "Trying a change turns What-if on. The change is held on a copy, shown on every results screen, and saved only if it is kept as a new plan.",
         ))
         .shade(Shade::Muted)
         .show(ui);

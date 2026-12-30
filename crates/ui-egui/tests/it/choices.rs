@@ -223,3 +223,36 @@ fn a_money_or_whole_number_choice_out_of_its_range_is_refused_said_and_announced
         assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
     }
 }
+
+/// A drag on a rate field of a pack form commits once, on release, not on each frame of the drag, so a screen that
+/// commits per field has one Undo step for it. (Plans' tasks hold the value until their confirm; this is the field.)
+#[test]
+fn a_drag_on_a_rate_field_commits_once_on_release() {
+    set_lang(craft::i18n::Lang::EN);
+    let spec = FieldSpec {
+        name: "rate".to_owned(),
+        label_key: "Flat tax rate".to_owned(),
+        ty: FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+        required: false,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions: Vec::new(),
+    };
+    let fields = FieldSet { fields: vec![spec] };
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let kept = sent.clone();
+    let mut buffers = Buffers::default();
+    let mut window = Fixture::new(move |ui| {
+        let edits = pack_form(ui, "form", &fields, &json!({ "rate": 0.2 }), &mut buffers, "GBP");
+        kept.borrow_mut().extend(edits);
+    });
+    window.overrides(key_overrides()).window(vec2(800.0, 600.0)).idle(4);
+    let field = window.by_label("Flat tax rate").expect("the field");
+    let at = field.rect.center();
+    window.drag_hold_at(at, vec2(30.0, 0.0)).idle(2);
+    assert!(sent.borrow().is_empty(), "nothing is committed mid-drag");
+    window.release_at(at + vec2(30.0, 0.0)).idle(3);
+    assert_eq!(sent.borrow().len(), 1, "the release commits it once: {:?}", sent.borrow());
+}

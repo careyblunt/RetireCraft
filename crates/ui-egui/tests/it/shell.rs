@@ -2393,6 +2393,7 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     assert!(!plans.typed_at(&model), "a task opened with nothing typed counts for nothing");
     let named = plans.name_of(sample::SCENARIO);
     let mut copy = ManageDraft::of(sample::SCENARIO, &named, true);
+    plans.apply(&mut model, ScenariosIntent::EditTask(PlanDraft::Manage(copy.clone())));
     assert!(!plans.typed_at(&model), "a copy chosen, with the name it starts with, is nothing typed");
     copy.name = "A copy".to_owned();
     plans.apply(&mut model, ScenariosIntent::EditTask(PlanDraft::Manage(copy)));
@@ -2416,6 +2417,8 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     withdrawals.apply(&mut model, WithdrawalsIntent::ClosePhase);
     assert!(!withdrawals.typed_at(&model));
     plans.apply(&mut model, ScenariosIntent::CloseTask);
+    // The sample's pack has no regions to move between, so its Moves tile is not offered: the England household's is.
+    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
     plans.apply(&mut model, ScenariosIntent::OpenTask(PlanTaskKind::Moves));
     assert!(!plans.typed_at(&model), "a move opened and left as it is");
     let Some(PlanDraft::Moves(mut moves)) = plans.task().map(|t| t.draft.clone()) else {
@@ -2431,7 +2434,7 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     assert!(form.typed(), "the new household's name typed");
 
     // Another household is open now: the forms of the one before count for nothing.
-    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
+    model.apply(Intent::Open(Source::Sample));
     assert!(!plans.typed_at(&model) && !withdrawals.typed_at(&model));
 
     // The model says each in a line of its own, the new household's apart.

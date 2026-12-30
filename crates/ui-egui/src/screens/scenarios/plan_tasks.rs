@@ -212,6 +212,11 @@ fn moved(a: f64, b: f64) -> bool {
     (a - b).abs() > 1e-9
 }
 
+/// Said when a task is closed because what it started from was changed elsewhere.
+fn changed_text() -> &'static str {
+    tr("This plan was changed elsewhere, so its task was closed, and what was typed was not saved.")
+}
+
 impl ScenariosModel {
     /// The draft each task starts from, over the current plan as it is; `None` when the task can't be done there.
     pub fn start_draft(&self, kind: PlanTaskKind) -> Option<PlanDraft> {
@@ -230,9 +235,8 @@ impl ScenariosModel {
             PlanTaskKind::Rules => self.decisions().map(|(_, values)| {
                 PlanDraft::Rules(if values.is_null() { Value::Object(serde_json::Map::new()) } else { values.clone() })
             }),
-            PlanTaskKind::Moves => {
-                Some(PlanDraft::Moves(MovesDraft { moves: plan.moves.clone(), new: MoveDraft::default() }))
-            }
+            PlanTaskKind::Moves => (!self.regions().is_empty() || !plan.moves.is_empty())
+                .then(|| PlanDraft::Moves(MovesDraft { moves: plan.moves.clone(), new: MoveDraft::default() })),
             PlanTaskKind::Try => self.sliders().map(|s| {
                 let ages = s.ages.iter().map(|a| (a.person.clone(), a.age)).collect();
                 PlanDraft::Try(TryDraft { ages, spending: s.spending, shift: s.return_shift })
@@ -340,7 +344,20 @@ impl ScenariosModel {
         };
         if gone {
             self.task = None;
+            return;
         }
+        // What the task started from was changed elsewhere, by Undo, another screen or a command: what it holds is stale.
+        if self.changed_elsewhere() {
+            self.said.push(changed_text().to_owned());
+            self.task = None;
+            self.problem = None;
+        }
+    }
+
+    /// Whether the plan's data the open task started from is other than it was when the task opened.
+    fn changed_elsewhere(&self) -> bool {
+        let Some(task) = &self.task else { return false };
+        self.start_draft(task.kind()).is_none_or(|now| now != task.start)
     }
 
     /// Confirms the open task: runs its commands. On success it closes and the commands' own words are announced; on a
@@ -350,6 +367,12 @@ impl ScenariosModel {
         // A second guard: nothing typed in one plan, household or what-if mode is saved in another.
         if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
             return self.refuse(why.to_owned());
+        }
+        // A backstop for a task that is still open though what it started from was changed.
+        if self.changed_elsewhere() {
+            self.said.push(changed_text().to_owned());
+            self.task = None;
+            return;
         }
         // A copy is made whatever its name; a rename to the name the plan has, and a draft as it started, change nothing.
         let changed = match &task.draft {
@@ -481,10 +504,11 @@ impl ScenariosModel {
         boundary_words(&m.from, &Names::with_people(people))
     }
 
-    /// The month the timeline places the move `m` at, when it is the plan's own move number `index`, as saved.
-    pub fn move_month(&self, index: usize, m: &RegionMoveData) -> Option<crate::shell::results::Month> {
-        let saved = self.current()?.moves.get(index)?;
-        (saved == m).then(|| self.moves_placed.get(&index).copied()).flatten()
+    /// The month the timeline places the move `m` at, found by the move itself among the plan's saved moves, not by its
+    /// place in a list a draft has taken moves out of; `None` when the timeline can't place it.
+    pub fn move_month(&self, m: &RegionMoveData) -> Option<crate::shell::results::Month> {
+        let at = self.current()?.moves.iter().position(|saved| saved == m)?;
+        self.moves_placed.get(&at).copied()
     }
 
     /// Closes the task when the plan it renames, copies or deletes is deleted: the hub then shows the plans left.

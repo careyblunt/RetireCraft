@@ -44,6 +44,8 @@ const TILES: &str = "retirecraft.plans.tiles";
 /// The Plans screen: its view model and what its view keeps between passes.
 #[derive(Default)]
 pub struct ScenariosScreen {
+    /// The plan chosen in the task's first question while a name is typed, held until the discard question is answered.
+    switching: Option<ScenariosIntent>,
     /// The view model.
     pub model: ScenariosModel,
     state: EditorState,
@@ -176,13 +178,30 @@ impl ScenariosScreen {
         let empty_point = task.kind() == PlanTaskKind::Moves && !self.state.point_chosen(&field_key(&prefix, 2));
         let waiting = self.state.waiting_under(&prefix) && !empty_point;
         let typed = edited.unwrap_or_else(|| task.typed()) || waiting;
+        // Another plan chosen while a name is typed asks first, so the name does not carry over silently.
+        if self.model.task().is_some_and(PlanTask::typed)
+            && let Some(PlanDraft::Manage(now)) = self.model.task().map(|t| &t.draft)
+            && let Some(at) = drawn
+                .intents
+                .iter()
+                .position(|i| matches!(i, ScenariosIntent::EditTask(PlanDraft::Manage(next)) if next.plan != now.plan))
+        {
+            self.switching = Some(drawn.intents.remove(at));
+            self.frame.ask_switch(ctx);
+        }
         // Escape belongs to the warnings panel and to the question about a deletion while they are open.
         let escaped = !shell.panel() && self.model.removal().is_none() && self.frame.escape(ctx, rtl);
         match self.frame.settle(ctx, frame_drawn, escaped, typed) {
             Some(TaskEnd::Confirm) => drawn.intents.push(ScenariosIntent::ConfirmTask),
             Some(TaskEnd::Leave) => drawn.intents.push(ScenariosIntent::CloseTask),
-            // The task has no first question that discards what is typed, so nothing asks to switch.
-            Some(TaskEnd::Switch | TaskEnd::Stay) | None => {}
+            Some(TaskEnd::Switch) => {
+                if let Some(choose) = self.switching.take() {
+                    drawn.intents.push(choose);
+                }
+            }
+            // The choice is put back: it was never changed.
+            Some(TaskEnd::Stay) => self.switching = None,
+            None => {}
         }
     }
 
@@ -397,7 +416,7 @@ impl ScenariosScreen {
         } else {
             trf("Lines that differ between the plans: {lines}.", &[("lines", &differing.join("; "))])
         };
-        // The warnings, the figures used and the disclaimer are in the fold, with a line outside that counts the warnings, so the tiles are seen without scrolling
+        // The warnings are in the fold, with a line outside that counts them, so the tiles are seen without scrolling
         // at 1920×1080 (docs/ui-style-guide.md §2).
         if !comparison.warnings.is_empty() {
             Text::new(trn(
@@ -426,8 +445,9 @@ impl ScenariosScreen {
                 for warning in &comparison.warnings {
                     crate::sentences::show(ui, warning);
                 }
-                figures_and_disclaimer(ui, &landed.result.figures, &landed.result.disclaimer);
             });
+        // The figures used and the disclaimer are never folded away (R18, docs/07 §15.2).
+        figures_and_disclaimer(ui, &landed.result.figures, &landed.result.disclaimer);
         (form, Some(shown))
     }
 

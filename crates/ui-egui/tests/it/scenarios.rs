@@ -11,11 +11,14 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_ops::Assumption;
 use retirecraft_ops::sample;
 use retirecraft_ops::{call, scenarios as ops_scenarios};
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::compare::CompareAsk;
-use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth, PersonPolicyItem};
+use retirecraft_ui::screens::data::{
+    Boundary, ConversionData, ConversionRuleData, Growth, PersonPolicyItem, RegionMoveData,
+};
 use retirecraft_ui::screens::scenarios::{
     Comparison, ManageDraft, MoveDraft, PlanDraft, PlanTaskKind, ScenariosIntent, ScenariosModel,
 };
@@ -157,23 +160,30 @@ fn deleting_a_scenario_previews_first_and_only_the_confirm_deletes_it() {
 }
 
 #[test]
-fn a_slider_turns_the_what_if_mode_on_and_holds_its_change_unsaved() {
+fn trying_a_change_turns_the_what_if_mode_on_and_holds_its_change_unsaved() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
     let before = model.sliders().expect("the sliders show");
     let ellis = before.ages.iter().find(|a| a.person == "ellis").map(|a| a.age).expect("Ellis retires");
-    model.apply(&mut shell, ScenariosIntent::RetirementAge { person: "ellis".to_owned(), age: ellis + 2 });
+    assert!(!shell.what_if(), "the mode is off to begin with");
+    through_task(&mut model, &mut shell, PlanTaskKind::Try, |draft| {
+        if let PlanDraft::Try(t) = draft {
+            for (person, age) in &mut t.ages {
+                if person == "ellis" {
+                    *age = ellis + 2;
+                }
+            }
+            t.spending = 1.2;
+            t.shift = 0.01;
+        }
+    });
     assert_eq!(model.problem(), None);
-    assert!(shell.what_if(), "the slider turned the what-if mode on");
-    assert!(!shell.what_if_edits().is_empty(), "the change is held");
+    assert!(model.task().is_none(), "the confirm closed the task");
+    assert!(shell.what_if(), "the confirm turned the what-if mode on");
+    assert!(!shell.what_if_edits().is_empty(), "the changes are held");
     model.refresh(&shell);
     let after = model.sliders().expect("the sliders show");
     assert!(after.ages.iter().any(|a| a.person == "ellis" && a.age > ellis), "the slider shows the later age");
-
-    model.apply(&mut shell, ScenariosIntent::Spending(1.2));
-    model.apply(&mut shell, ScenariosIntent::Return(0.01));
-    model.refresh(&shell);
-    let after = model.sliders().expect("the sliders show");
     assert!(after.spending > 1.0, "spending is above the saved: {}", after.spending);
     assert!(after.return_shift > 0.0, "returns are above the saved: {}", after.return_shift);
 
@@ -612,10 +622,13 @@ fn in_the_what_if_mode_the_task_says_what_it_cannot_do_and_those_buttons_are_off
     };
     assert_eq!(off("Delete Retire at 60"), Some(true), "no plan is deleted in the mode");
     // Another plan is not copied or renamed either: the confirm is refused and says why.
+    let limits = |window: &Fixture| window.texts().iter().filter(|t| t.text.contains("no plan can be deleted")).count();
+    let shown_before = limits(&window);
     let other = window.by_label("Retire at 67").expect("the plan is a choice of the first question");
     window.click(&other).idle(3);
     press(&mut window, "Rename the plan").expect("the confirm is on the screen");
     assert!(window.by_label(task_heading(PlanTaskKind::Manage)).is_some(), "the task stays open");
+    assert!(limits(&window) > shown_before, "the refusal is said on the screen, beside the note the task always has");
     let model = screen(&shell.borrow().model);
     assert!(!model.can_rename_or_copy("retire-at-67"), "nor another plan renamed or copied");
     assert!(model.can_rename_or_copy("retire-at-60"), "the plan being tried is");
@@ -1200,10 +1213,10 @@ fn an_emptied_life_expectancy_commits_nothing_and_says_why() -> Got<()> {
     Ok(())
 }
 
-/// Moved from the Overview's screen, which drew the rate itself (#561): a drag on a number field of Plans' pack form
-/// commits once, on release, not on each frame of the drag, so Undo takes it back in one step.
+/// A drag on a number field of a Plans task takes its value into the task on release, and the one confirm commits it, so
+/// Undo takes it back in one step. (That the field itself commits once on release is tested in choices.rs.)
 #[test]
-fn a_drag_on_the_rate_commits_once_on_release() -> Got<()> {
+fn a_drag_on_the_rate_in_a_task_is_held_until_the_confirm_and_is_one_undo_step() -> Got<()> {
     let (_dir, mut model) = sample_shell(sample::ID)?;
     model.apply(Intent::Show(View::Scenarios));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -1246,10 +1259,15 @@ fn the_hub_holds_its_output_then_its_tiles_in_order_and_nothing_else() -> Got<()
     let parts = crate::hub::screen_parts(&window, title)?;
     let label = Some(Role::Node(AccessRole::Label));
     let heading = Some(Role::Node(AccessRole::Heading));
-    let _ = (heading, label);
-    // The screen's heading and notices come first, then the output and the tiles.
-    let after: Vec<String> =
-        parts.iter().skip_while(|(_, name)| !name.starts_with(OUTPUT)).map(|(_, name)| name.clone()).collect();
+    let tabs = Some(Role::Node(AccessRole::TabList));
+    // Only the frame (the screen's heading and its tabs) and its labels come before the output, then the tiles.
+    let mut rest = parts.iter().skip_while(|(role, name)| *role == heading && name == title);
+    let after: Vec<String> = rest
+        .by_ref()
+        .skip_while(|(role, _)| *role == tabs)
+        .skip_while(|(role, _)| *role == label)
+        .map(|(_, name)| name.clone())
+        .collect();
     assert_eq!(after.len(), 1 + tile_titles().len(), "the output and the tiles: {after:?}");
     assert!(after[0].starts_with(OUTPUT), "the output comes first: {after:?}");
     assert_eq!(after[1..], tile_titles(), "then the tiles, in order, and nothing else");
@@ -1310,6 +1328,8 @@ fn the_keyboard_goes_through_the_output_and_its_fold_then_the_tiles_in_order() -
 #[test]
 fn no_user_visible_word_on_the_hub_or_in_a_task_says_scenario() -> Got<()> {
     let (_dir, mut window, _shell) = window()?;
+    // What the live region said while the screen opened and its comparison landed, and in each task: also plan words.
+    let mut announced: Vec<String> = take_output(window.ctx()).announcements;
     let said = |window: &Fixture| -> Vec<String> {
         let mut words: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
         words.extend(control_names(window));
@@ -1327,7 +1347,11 @@ fn no_user_visible_word_on_the_hub_or_in_a_task_says_scenario() -> Got<()> {
         open_task(&mut window, kind)?;
         assert_eq!(said(&window), Vec::<String>::new(), "{}", kind.title());
         press(&mut window, "Cancel")?;
+        announced.extend(take_output(window.ctx()).announcements);
     }
+    assert!(!announced.is_empty(), "something was announced");
+    let scenario: Vec<&String> = announced.iter().filter(|a| a.to_lowercase().contains("scenario")).collect();
+    assert!(scenario.is_empty(), "no announcement says scenario: {announced:?}");
     Ok(())
 }
 
@@ -1358,5 +1382,199 @@ fn a_confirmed_copy_closes_its_task_announces_and_focuses_its_tile_and_cancel_ke
     assert_eq!(screen(&shell.borrow().model).scenarios().len(), before + 1, "the copy was made");
     assert!(said.iter().any(|s| s.contains("Spare")), "what changed is announced: {said:?}");
     assert!(focused_name(&window).starts_with(tile), "the focus is on the tile: {}", focused_name(&window));
+    Ok(())
+}
+
+/// The edit `draft` gets so a task has something typed: its fields are changed, whatever they hold.
+fn typed_into(model: &mut ScenariosModel, shell: &mut ShellModel, kind: PlanTaskKind) {
+    model.apply(shell, ScenariosIntent::OpenTask(kind));
+    let Some(mut draft) = model.task().map(|t| t.draft.clone()) else { return };
+    match &mut draft {
+        PlanDraft::Manage(m) => m.name = "Typed name".to_owned(),
+        PlanDraft::Dates(d) => d.survivor = Some(Some(0.55)),
+        PlanDraft::Figures(a) => {
+            if let Some(changed) = model.with_figure(a, Assumption::Inflation, Some(0.05)) {
+                **a = changed;
+            }
+        }
+        PlanDraft::Rules(v) => *v = json!({ "marriage_allowance_from": "morgan" }),
+        PlanDraft::Moves(m) => {
+            m.new = MoveDraft { from: Some(Boundary::AtRetirement("ellis".to_owned())), region: "sct".to_owned() }
+        }
+        PlanDraft::Try(t) => t.spending = 1.3,
+    }
+    model.apply(shell, ScenariosIntent::EditTask(draft));
+}
+
+/// A task whose plan data was changed elsewhere, by a command or by Undo, closes, says so, and confirming it saves
+/// nothing over the change (as on the other hubs).
+#[test]
+fn a_task_whose_plan_was_changed_elsewhere_closes_says_so_and_overwrites_nothing() -> Got<()> {
+    type Change = fn(&mut ScenariosModel, &mut ShellModel);
+    let changes: [(PlanTaskKind, Change); 5] = [
+        (PlanTaskKind::Manage, |m, s| {
+            m.apply(s, ScenariosIntent::Rename { id: "retire-at-60".into(), name: "Elsewhere".into() })
+        }),
+        (PlanTaskKind::Dates, |m, s| m.apply(s, ScenariosIntent::SurvivorShare(Some(0.5)))),
+        (PlanTaskKind::Figures, |m, s| m.apply(s, ScenariosIntent::Figure(Assumption::Inflation, Some(0.031)))),
+        (PlanTaskKind::Rules, |m, s| {
+            m.apply(s, ScenariosIntent::Decisions(vec![("marriage_allowance_from".to_owned(), json!("ellis"))]));
+        }),
+        (PlanTaskKind::Moves, |m, s| add_move(m, s)),
+    ];
+    for (kind, change) in changes {
+        let (_dir, mut shell) = uk_shell()?;
+        let mut model = screen(&shell);
+        let mut other = screen(&shell);
+        typed_into(&mut model, &mut shell, kind);
+        assert!(model.task().is_some_and(|t| t.typed()), "{kind:?}: something is typed");
+        change(&mut other, &mut shell);
+        let after = saved(&shell)?;
+        model.refresh(&shell);
+        assert!(model.task().is_none(), "{kind:?}: the task closes");
+        let said = model.take_said();
+        assert!(said.iter().any(|s| s.contains("was changed elsewhere, so its task was closed")), "{kind:?}: {said:?}");
+        // The confirm of a task that is gone, or one asked straight after, writes nothing.
+        model.apply(&mut shell, ScenariosIntent::ConfirmTask);
+        assert_eq!(saved(&shell)?, after, "{kind:?}: nothing was overwritten");
+    }
+    Ok(())
+}
+
+/// Undo takes a change back while a task holds a draft over it: the task closes, and its confirm saves nothing.
+#[test]
+fn a_task_open_over_a_change_closes_when_undo_takes_the_change_back() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    model.apply(&mut shell, ScenariosIntent::Figure(Assumption::Inflation, Some(0.031)));
+    typed_into(&mut model, &mut shell, PlanTaskKind::Figures);
+    shell.apply(Intent::Undo);
+    let after = saved(&shell)?;
+    model.apply(&mut shell, ScenariosIntent::ConfirmTask);
+    assert!(model.task().is_none(), "the task closed");
+    assert!(model.take_said().iter().any(|s| s.contains("was changed elsewhere")), "and said why");
+    assert_eq!(saved(&shell)?, after, "Undo's result is not overwritten by the stale draft");
+    Ok(())
+}
+
+/// A task belongs to the plan and the what-if mode it was opened in: it closes when either changes.
+#[test]
+fn a_task_closes_when_its_plan_or_the_what_if_mode_changes() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    typed_into(&mut model, &mut shell, PlanTaskKind::Figures);
+    shell.apply(Intent::SetWhatIf(true));
+    model.refresh(&shell);
+    assert!(model.task().is_none(), "the what-if mode changed");
+    assert!(model.take_said().iter().any(|s| !s.is_empty()), "and it says so");
+    shell.apply(Intent::SetWhatIf(false));
+    model.refresh(&shell);
+    typed_into(&mut model, &mut shell, PlanTaskKind::Figures);
+    assert!(model.task().is_some());
+    shell.apply(Intent::SelectScenario("retire-at-67".to_owned()));
+    model.refresh(&shell);
+    assert!(model.task().is_none(), "the plan changed");
+    Ok(())
+}
+
+/// A saved move the timeline can't place says the projection sets it aside; removing another move does not make this
+/// one read as unplaceable, and it is found by the move, not by its place in the list.
+#[test]
+fn a_move_is_found_by_the_move_not_by_its_place_in_the_list() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    add_move(&mut model, &mut shell);
+    let first = model.current().and_then(|p| p.moves.first().cloned()).ok_or("the move is saved")?;
+    assert!(model.move_month(&first).is_some(), "the timeline places it");
+    // A second move, then the first taken out of the list: the second is still the one the timeline placed.
+    through_task(&mut model, &mut shell, PlanTaskKind::Moves, |draft| {
+        if let PlanDraft::Moves(m) = draft {
+            m.new = MoveDraft { from: Some(Boundary::AtRetirement("morgan".to_owned())), region: "eng".to_owned() };
+        }
+    });
+    let moves = model.current().map(|p| p.moves.clone()).ok_or("the plan")?;
+    assert_eq!(moves.len(), 2);
+    model.apply(&mut shell, ScenariosIntent::OpenTask(PlanTaskKind::Moves));
+    let Some(PlanDraft::Moves(mut draft)) = model.task().map(|t| t.draft.clone()) else { return Err("task".into()) };
+    draft.moves.remove(0);
+    model.apply(&mut shell, ScenariosIntent::EditTask(PlanDraft::Moves(draft)));
+    assert!(model.move_month(&moves[1]).is_some(), "the second move is still placed after the first is taken out");
+    let unknown = RegionMoveData { from: Boundary::AtRetirement("ellis".to_owned()), region: "zzz".to_owned() };
+    assert!(model.move_month(&unknown).is_none(), "a move not among the plan's has no month");
+    Ok(())
+}
+
+/// Only the Moves tile of a plan with regions or moves is offered.
+#[test]
+fn the_moves_tile_is_offered_only_with_regions_or_moves() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let model = screen(&shell);
+    assert!(!model.regions().is_empty() || model.tile_status(PlanTaskKind::Moves).is_none());
+    assert_eq!(model.tile_status(PlanTaskKind::Moves).is_some(), !model.regions().is_empty());
+    Ok(())
+}
+
+/// Try's confirm, with the mode off: it turns What-if on, holds the edits, saves nothing, closes the task and gives the
+/// focus to the tile; Cancel after moving a slider asks first.
+#[test]
+fn try_a_change_confirms_into_the_what_if_mode_and_cancel_asks_first() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    assert!(!shell.borrow().model.what_if(), "the mode is off");
+    open_task(&mut window, PlanTaskKind::Try)?;
+    for slider in ["Retirement age: Ellis", "Spending level"] {
+        tab_to(&mut window, slider);
+        window.key(Key::ArrowRight, Modifiers::NONE).key(Key::ArrowRight, Modifiers::NONE).idle(3);
+    }
+    // Cancel after moving a slider asks first, and keeping on editing loses nothing.
+    press(&mut window, "Cancel")?;
+    assert!(window.by_label("Keep editing").is_some(), "Cancel after a slider moved asks first");
+    press(&mut window, "Keep editing")?;
+    assert!(!shell.borrow().model.what_if(), "nothing was tried by asking");
+    confirm(&mut window, "Try these changes")?;
+    assert!(window.by_label(task_heading(PlanTaskKind::Try)).is_none(), "the task closed");
+    let held = shell.borrow().model.what_if() && !shell.borrow().model.what_if_edits().is_empty();
+    assert!(held, "the what-if mode is on and holds the edits");
+    assert!(!shell.borrow().model.unsaved(), "nothing is saved");
+    assert!(
+        focused_name(&window).starts_with(PlanTaskKind::Try.title()),
+        "the focus is on the tile: {}",
+        focused_name(&window)
+    );
+    Ok(())
+}
+
+/// Another plan chosen with a name typed asks first, so the name does not carry over silently.
+#[test]
+fn another_plan_chosen_over_a_typed_name_asks_first() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    open_task(&mut window, PlanTaskKind::Manage)?;
+    tab_to(&mut window, "New name");
+    window.key(Key::A, Modifiers::COMMAND).type_text("Typed name").idle(3);
+    let other = window.by_label("Retire at 67").ok_or("the other plan is a choice")?;
+    window.click(&other).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "choosing another plan with a name typed asks first");
+    press(&mut window, "Keep editing")?;
+    assert!(window.by_label(task_heading(PlanTaskKind::Manage)).is_some(), "the task stays");
+    Ok(())
+}
+
+/// The inflation typed in "Inflation and returns", above the Advanced fold, does not open the fold or announce it.
+#[test]
+fn typing_inflation_leaves_the_advanced_fold_closed_and_announces_nothing() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    open_task(&mut window, PlanTaskKind::Figures)?;
+    let shown = |window: &Fixture| window.by_label("Mean yearly return, very aggressive allocation").is_some();
+    let before = shown(&window);
+    tab_to(&mut window, "Inflation");
+    window.key(Key::A, Modifiers::COMMAND).type_text("3.1");
+    take_output(window.ctx());
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert_eq!(shown(&window), before, "the fold stayed as it was");
+    assert!(said.iter().all(|s| !s.contains("is open")), "no fold is announced as open: {said:?}");
     Ok(())
 }

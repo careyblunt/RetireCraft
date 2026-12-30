@@ -183,6 +183,7 @@ const NOT_TEXT: &[&str] = &[
     // above it (#558).
     "{prefix}/p{}",
     "{prefix}/r",
+    "plan_figure_sources",
     "returns.moderate",
     "retirecraft.spending.rule.tiles",
     // The id of the Home and debts hub's chart of what is owed on each debt (#481).

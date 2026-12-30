@@ -9,8 +9,9 @@ use super::fields::{Buffers, Number, NumberInput, Questions, number_field, quest
 use crate::i18n::{tr, trf};
 use crate::shell::model::create::{Figure, Figures, asked};
 use craft::egui::Ui;
-use craft::ui::contract::Show as _;
+use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
+use craft::ui::sections::Section;
 use retirecraft_ops::Assumption;
 
 /// What one drawing of the assumptions needs besides the figures.
@@ -35,7 +36,7 @@ pub(crate) struct Fold<'a> {
 }
 
 /// Whether a figure is one of the basic ones a screen with [`Fold::basic`] asks above its fold.
-fn is_basic(assumption: Assumption) -> bool {
+pub(crate) fn is_basic(assumption: Assumption) -> bool {
     matches!(assumption, Assumption::Inflation) || assumption.path() == "returns.moderate"
 }
 
@@ -51,10 +52,11 @@ pub(crate) fn assumptions(
     let mut edits = Vec::new();
     if fold.basic {
         for assumption in asked().filter(|a| is_basic(*a)) {
-            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers) {
+            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers, true) {
                 edits.push((assumption, value));
             }
         }
+        sources(ui, figures);
     }
     if fold.lead.is_none() && !fold.basic {
         Text::new(summary(figures)).shade(Shade::Muted).show(ui);
@@ -81,7 +83,7 @@ pub(crate) fn assumptions(
         }
         let before = edits.len();
         for assumption in asked().filter(|a| !(fold.basic && is_basic(*a))) {
-            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers) {
+            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers, false) {
                 edits.push((assumption, value));
             }
         }
@@ -105,6 +107,7 @@ fn figure_field(
     assumption: Assumption,
     key: &str,
     buffers: &mut Buffers,
+    short: bool,
 ) -> Option<Option<f64>> {
     let cited = figures.default_of(assumption);
     let published = cited.map(|c| {
@@ -139,6 +142,16 @@ fn figure_field(
             None => blocks(assumption).to_owned(),
         },
     };
+    // A screen with its sources in a fold of their own says only the state beside the figure (#558).
+    let help = if short {
+        match figures.figure(assumption) {
+            Figure::Cited => tr("The default.").to_owned(),
+            Figure::Entered(_) => tr("Your own figure.").to_owned(),
+            Figure::NotEntered => blocks(assumption).to_owned(),
+        }
+    } else {
+        help
+    };
     let label = figure_label(assumption);
     let (kind, low, high) = match assumption {
         Assumption::Correlation => (Number::Plain, Some(-1.0), Some(1.0)),
@@ -147,4 +160,33 @@ fn figure_field(
     };
     let input = NumberInput::new(&label, key, figures.value(assumption), kind).range(low, high).help(&help);
     number_field(ui, buffers, input)
+}
+
+/// Where the basic figures' defaults come from, in a fold that only a click opens (#558).
+fn sources(ui: &mut Ui, figures: &dyn Figures) {
+    let lines: Vec<String> = asked()
+        .filter(|a| is_basic(*a))
+        .filter_map(|a| {
+            let c = figures.default_of(a)?;
+            Some(trf(
+                "{figure}: the default is {value}, from {source}.",
+                &[
+                    ("figure", &figure_label(a)),
+                    ("value", &shown(a, c.value)),
+                    ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
+                ],
+            ))
+        })
+        .collect();
+    if lines.is_empty() {
+        return;
+    }
+    Section::new(tr("Where these figures come from")).id_salt("plan_figure_sources").initially_open(false).show(
+        ui,
+        |ui, _| {
+            for line in &lines {
+                Text::new(line.clone()).show(ui);
+            }
+        },
+    );
 }

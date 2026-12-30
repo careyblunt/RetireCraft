@@ -86,6 +86,7 @@ pub enum ScenariosIntent {
     /// Close the open task, dropping what was typed.
     CloseTask,
     /// Rename a plan.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Rename {
         /// The plan's id.
         id: String,
@@ -101,6 +102,7 @@ pub enum ScenariosIntent {
     /// Compare with simulated paths as well as the single path, or not.
     SetPaths(bool),
     /// Set a person's retirement age, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     RetirementAge {
         /// The person's id.
         person: String,
@@ -108,16 +110,22 @@ pub enum ScenariosIntent {
         age: u8,
     },
     /// Set the spending to a share of the plan's as saved, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Spending(f64),
     /// Shift every allocation's mean return from the saved one, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Return(f64),
     /// Set the current plan's survivor share; `None` leaves it not entered.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     SurvivorShare(Option<f64>),
     /// Set one of the current plan's assumptions; `None` leaves it not entered (#433).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Figure(Assumption, Option<f64>),
     /// Change the current plan's pack decisions: each field's name and new value, `null` to clear it (#433).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Decisions(Vec<(String, serde_json::Value)>),
     /// Set a person's retirement month and life expectancy in the current plan (#457).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Dates {
         /// The person's id.
         person: String,
@@ -982,7 +990,7 @@ impl ScenariosModel {
 
     /// `assumptions` with `assumption` set to `value` as the user's own figure, or as the pack's cited default again when
     /// the default is typed back (§11.8), also over an equal value of the user's own. `None` when that changes nothing.
-    pub(super) fn with_figure(
+    pub fn with_figure(
         &self,
         assumptions: &Assumptions,
         assumption: Assumption,
@@ -1094,6 +1102,17 @@ impl PlanFigures<'_> {
     pub fn valued(&self) -> bool {
         self.assumptions.pairs()
             || asked().any(|a| match self.figure(a) {
+                Figure::Entered(_) => true,
+                Figure::NotEntered => self.default_of(a).is_some(),
+                Figure::Cited => false,
+            })
+    }
+
+    /// [`Self::valued`] for the figures inside the fold only: inflation and the moderate return, which a plan's task asks
+    /// above its fold, do not open it (#558).
+    pub fn valued_inside(&self) -> bool {
+        self.assumptions.pairs()
+            || asked().filter(|a| !super::assumptions_view::is_basic(*a)).any(|a| match self.figure(a) {
                 Figure::Entered(_) => true,
                 Figure::NotEntered => self.default_of(a).is_some(),
                 Figure::Cited => false,
