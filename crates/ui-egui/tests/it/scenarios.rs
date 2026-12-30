@@ -1,7 +1,7 @@
 //! The Scenarios screen: its view model run headless over the England sample (docs/07 §11.7 C11), the comparison it
 //! reads (C2, C3), the what-if sliders (C4), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, sample_shell, tab_to, uk_household, uk_shell};
 use crate::outline::reading_order;
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
@@ -11,6 +11,7 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_ops::sample;
 use retirecraft_ops::{call, scenarios as ops_scenarios};
 use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::compare::CompareAsk;
@@ -848,6 +849,26 @@ fn a_us_household_s_filing_status_is_a_decision_on_plans() -> Got<()> {
     Ok(())
 }
 
+/// The filing status's help says that the other statuses are not modelled yet, so a person who looks for one is told
+/// rather than left to think it is missing (AGENTS rule 15). Moved from the Overview with the choice itself (#561).
+#[test]
+fn the_filing_status_help_on_plans_says_the_other_statuses_are_not_modelled_yet() -> Got<()> {
+    let _region = crate::RegionGuard::set("en-US");
+    let (_dir, mut model) = sample_shell(sample::US_ILLINOIS_COUPLE)?;
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(6);
+    assert!(window.by_label("Filing status").is_some(), "the choice is drawn on Plans");
+    let said: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(
+        said.iter().any(|t| t.contains("are not modelled yet")),
+        "the other statuses are said not to exist: {said:?}"
+    );
+    Ok(())
+}
+
 /// The state rate's help line, which says which states it is for, is drawn on Plans, where the choice is made (#594, #561).
 #[test]
 fn the_state_rate_s_help_line_is_drawn_on_plans() -> Got<()> {
@@ -1020,5 +1041,24 @@ fn an_emptied_life_expectancy_commits_nothing_and_says_why() -> Got<()> {
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     let why = texts.iter().any(|t| t.starts_with("Life expectancy") && t.contains("needs a value"));
     assert!(why, "the field says why: {texts:?}");
+    Ok(())
+}
+
+/// Moved from the Overview's screen, which drew the rate itself (#561): a drag on a number field of Plans' pack form
+/// commits once, on release, not on each frame of the drag, so Undo takes it back in one step.
+#[test]
+fn a_drag_on_the_rate_commits_once_on_release() -> Got<()> {
+    let (_dir, mut model) = sample_shell(sample::ID)?;
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(6);
+    let field = window.by_label("Flat tax rate").ok_or("Plans has the rate field")?;
+    let at = field.rect.center();
+    window.drag_hold_at(at, vec2(30.0, 0.0)).idle(2);
+    assert_eq!(shell.borrow().model.session().can_undo_redo(), (false, false), "nothing is committed mid-drag");
+    window.release_at(at + vec2(30.0, 0.0)).idle(3);
+    assert_eq!(shell.borrow().model.session().can_undo_redo(), (true, false), "the release commits it");
     Ok(())
 }

@@ -271,30 +271,81 @@ fn the_tiles_show_the_run_s_share_of_paths_that_last_and_its_median_net_worth_at
     assert_eq!(money(&median.currency, median.amount, Style::NoMinor), end);
 }
 
-#[test]
-fn the_median_age_the_paths_first_ran_short_is_a_bin_of_the_histogram_the_paths_fall_in() {
-    // The median of the paths that ran short is the age of the bin the middle one falls in, from the diagnostics.
-    let session = uk::session(Some(48_000.0));
-    let (_window, screen) = window(session.clone());
-    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": QUICK_PATHS });
-    let Some(op) = retirecraft_ops::call(&session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok() else {
-        panic!("monte_carlo runs")
-    };
+/// Checks, for the household `id` held in `session`, that the age the Overview names for the median of the paths that
+/// ran short is the age of a bin of `monte_carlo`'s histogram with at least half of the failed paths in the bins up to
+/// it and at least half in the bins from it on. Returns the age named and the number of paths that ran short, or what
+/// went wrong.
+fn median_age_is_where_the_failed_paths_split(
+    session: &Session,
+    id: &str,
+    scenario: &str,
+) -> Result<(String, u32), String> {
+    set_lang(craft::i18n::Lang::EN);
+    let mut screen = ProjectionScreen::new(session.clone(), id, scenario);
+    screen.set_paths(QUICK_PATHS);
+    screen.wait();
+    let args = json!({ "household": id, "scenario": scenario, "paths": QUICK_PATHS });
+    let op = retirecraft_ops::call(session, MONTE_CARLO, args)
+        .and_then(read::<MonteCarloOut>)
+        .map_err(|e| format!("monte_carlo: {e:?}"))?;
     let bins = &op.result.diagnostics.depletion_by_tax_year;
     let failed: u32 = bins.iter().map(|b| b.paths).sum();
-    let middle = failed.div_ceil(2);
-    let mut seen = 0;
-    let at = bins.iter().find(|b| {
-        seen += b.paths;
-        seen >= middle
-    });
-    let Some(at) = at else { panic!("some paths ran short") };
-    let output = screen.borrow().output().cloned();
-    let age = output
-        .and_then(|o| o.periods.into_iter().find(|p| p.tax_year == at.tax_year))
-        .and_then(|p| p.ages.first().copied());
-    let model = screen.borrow().overview();
-    assert_eq!(model.and_then(|m| m.median_short_at), age.map(|a| format!("age {a}")));
+    if failed == 0 {
+        return Err("no path ran short".to_owned());
+    }
+    let named = screen.overview().and_then(|m| m.median_short_at).ok_or("the tile names no age")?;
+    let output = screen.output().cloned().ok_or("the run did not land")?;
+    // How a period's ages read: one person's age alone; with more people, each by name.
+    let ages_of_year = |tax_year: i32| {
+        let period = output.periods.iter().find(|p| p.tax_year == tax_year)?;
+        if output.people.len() > 1 {
+            let each: Vec<String> =
+                output.people.iter().zip(&period.ages).map(|(p, age)| format!("{} {age}", p.name)).collect();
+            Some(format!("ages {}", each.join(", ")))
+        } else {
+            period.ages.first().map(|age| format!("age {age}"))
+        }
+    };
+    let at = bins
+        .iter()
+        .position(|b| ages_of_year(b.tax_year).as_deref() == Some(named.as_str()))
+        .ok_or_else(|| format!("the age named, {named}, is not that of a bin of the histogram"))?;
+    let up_to: u32 = bins.iter().take(at + 1).map(|b| b.paths).sum();
+    let from: u32 = bins.iter().skip(at).map(|b| b.paths).sum();
+    if 2 * up_to < failed {
+        return Err(format!("fewer than half of the {failed} failed paths ran short by {named}: {up_to}"));
+    }
+    if 2 * from < failed {
+        return Err(format!("fewer than half of the {failed} failed paths ran short at {named} or later: {from}"));
+    }
+    Ok((named, failed))
+}
+
+#[test]
+fn the_median_age_the_paths_first_ran_short_is_where_half_of_the_failed_paths_are_on_each_side() {
+    let split = median_age_is_where_the_failed_paths_split(&uk::session(Some(48_000.0)), uk::ID, sample::SCENARIO);
+    let (named, _) = split.expect("the median age splits the failed paths");
+    assert!(named.starts_with("age "), "one person is given an age: {named}");
+}
+
+/// A household of two is given each person's age, which the single-person case does not reach.
+#[test]
+fn a_couple_s_median_age_the_paths_first_ran_short_names_each_person_and_splits_the_failed_paths() {
+    let Some(found) = sample::SAMPLES.iter().find(|s| s.id == sample::UK_ENGLAND_COUPLE) else { panic!("the sample") };
+    let mut household = serde_json::to_value(found.household().expect("the sample reads")).expect("it is JSON");
+    let Some(scenario) = household.pointer("/scenarios/0/id").and_then(Value::as_str).map(str::to_owned) else {
+        panic!("the sample has a scenario")
+    };
+    let scenarios = household.get_mut("scenarios").and_then(Value::as_array_mut).into_iter().flatten();
+    for stream in scenarios.filter_map(|s| s.get_mut("streams")).filter_map(Value::as_array_mut).flatten() {
+        if stream.get("direction").and_then(Value::as_str) == Some("Expense") {
+            stream["annual_amount"] = json!(300_000.0);
+        }
+    }
+    let split =
+        median_age_is_where_the_failed_paths_split(&uk::session_of(household), sample::UK_ENGLAND_COUPLE, &scenario);
+    let (named, failed) = split.expect("the median age splits the failed paths");
+    assert!(failed > 0 && named.starts_with("ages "), "each person's age is named: {named}");
 }
 
 #[test]

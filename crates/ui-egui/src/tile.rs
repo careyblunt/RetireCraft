@@ -14,7 +14,7 @@
 //! Sizes, gaps and colours are the panel's, from theme tokens.
 //!
 //! This is an app copy of a card, which AGENTS.md rule 9 asks us not to make: craft-libs has no key-figure card at
-//! rev 58cc5b8 (craft-libs CL-35 in `docs/craft-libs-requests.md`, not yet raised). When craft-libs has one, it
+//! rev 58cc5b8 (craft-libs CL-38 in `docs/craft-libs-requests.md`, not yet raised). When craft-libs has one, it
 //! replaces this module.
 
 use crate::i18n::trf;
@@ -95,7 +95,7 @@ impl KeyFigure {
         }
         let (_, natural) = panel.show_measured(ui, |ui| {
             let label = Text::new(self.label.clone()).role(TypeRole::Label).shade(Shade::Muted).show(ui);
-            let figure = Text::new(self.figure.clone()).role(TypeRole::Title).show(ui);
+            let figure = Text::new(self.figure.clone()).role(TypeRole::Display).show(ui);
             let line = Text::new(self.line.clone()).shade(Shade::Muted).show(ui);
             // The tile's name says all three, so none of them is a node of its own. Only the nodes the texts wrote in
             // this run: a measuring run writes none.

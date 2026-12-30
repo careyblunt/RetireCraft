@@ -1121,7 +1121,7 @@ fn pack_with_rate(session: &Session, household: &str, rate: f64) -> Result<Value
     Ok(pack)
 }
 
-/// Commits a change of the current scenario's tax rate, as the Overview's form does.
+/// Commits a change of the current scenario's tax rate through `set_scenario_pack`, as Plans' form and the CLI do.
 fn pack_edit(model: &mut ShellModel, rate: f64) -> Result<Committed, retirecraft_ops::OpError> {
     let household = model.household().unwrap_or_default().to_owned();
     let pack = pack_with_rate(model.session(), &household, rate)?;
@@ -1463,32 +1463,26 @@ fn overview_window() -> Result<Opened, Box<dyn std::error::Error>> {
     Ok((dir, window, shell))
 }
 
-/// A rate set on the Overview's screen is a journalled command, as the CLI's `set_scenario_pack` is: Undo and Redo take it
-/// back and make it again. The screen has no field of its own for it; a script sets one with `set_field`.
+/// A rate set through `set_scenario_pack`, the command the CLI and MCP send and Plans' form sends, is journalled: Undo and
+/// Redo take it back and make it again, outside the what-if mode. Overview has no field for it (#561).
 #[test]
-fn a_rate_set_on_overview_is_a_journalled_command_outside_the_mode() {
-    let (_dir, mut window, shell) = overview_window().expect("the stored household on Overview");
+fn a_rate_set_through_the_command_is_journalled_and_undo_and_redo_take_it_back_and_make_it_again() {
+    let (_dir, _window, shell) = overview_window().expect("the stored household on Overview");
     let original = rate_of(shell.borrow().model.session(), "first", sample::SCENARIO);
-    let set_rate = |window: &mut Fixture, rate: f64| {
-        if let Some(screen) = shell.borrow_mut().model.projection() {
-            screen.set_field("rate", json!(rate));
-        }
-        shell.borrow_mut().model.poll();
-        window.idle(3);
-    };
-    set_rate(&mut window, 0.35);
+    let set = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(matches!(set, Ok(Committed::Applied { .. })), "{set:?}");
     let rate = || rate_of(shell.borrow().model.session(), "first", sample::SCENARIO);
-    assert_eq!(rate(), Some(json!(0.35)), "the commit reached the session");
+    assert_eq!(rate(), Some(json!(0.35)), "the command reached the session");
     assert!(shell.borrow().model.unsaved(), "the household is unsaved");
     shell.borrow_mut().model.apply(Intent::Undo);
     assert_eq!(rate(), original, "undo reverts it");
     shell.borrow_mut().model.apply(Intent::Redo);
     assert_eq!(rate(), Some(json!(0.35)), "redo makes it again");
-    // The same value again changes nothing, so one undo goes back past it to the value before.
-    window.idle(3);
-    set_rate(&mut window, 0.35);
+    // The same value again journals nothing, so one Undo still takes the rate back.
+    let again = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(again.is_ok(), "{again:?}");
     shell.borrow_mut().model.apply(Intent::Undo);
-    assert_eq!(rate(), original, "the repeated commit made no journal entry");
+    assert_eq!(rate(), original, "the unchanged value added no step to undo");
 }
 
 /// The flat tax rate the Overview's shown result ran with.
@@ -1508,7 +1502,7 @@ fn draw_until_run_with(window: &mut Fixture, shell: &RefCell<Shell>, rate: &Opti
     landed
 }
 
-/// In the what-if mode, the shell's Undo and Redo take back and make again a rate set on Overview, and the screen runs
+/// In the what-if mode, the shell's Undo and Redo take back and make again a rate set through the command, and the Overview runs
 /// with the rate in force after each, not the one shown before (#340, AGENTS 15).
 #[test]
 fn in_the_what_if_mode_undo_and_redo_run_the_overview_with_the_rate_in_force() {
@@ -1519,10 +1513,8 @@ fn in_the_what_if_mode_undo_and_redo_run_the_overview_with_the_rate_in_force() {
     assert!(before.is_some() && before != typed, "the sample's rate is not the one set: {before:?}");
     assert!(draw_until_run_with(&mut window, &shell, &before), "the what-if run lands");
 
-    if let Some(screen) = shell.borrow_mut().model.projection() {
-        screen.set_field("rate", json!(0.35));
-    }
-    shell.borrow_mut().model.poll();
+    let held = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(matches!(held, Ok(Committed::Held(1))), "{held:?}");
     window.idle(3);
     assert_eq!(shell.borrow().model.what_if_edits().len(), 1, "the edit is held");
     assert!(draw_until_run_with(&mut window, &shell, &typed), "the run with the set rate lands");
