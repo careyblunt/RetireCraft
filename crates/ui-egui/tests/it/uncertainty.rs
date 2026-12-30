@@ -27,6 +27,9 @@ use std::rc::Rc;
 /// Living costs the UK household's savings can't always carry, so some simulated paths run short.
 const STRETCHED: f64 = 48_000.0;
 
+/// Living costs the UK household's savings carry on every simulated path.
+const FRUGAL: f64 = 8_000.0;
+
 fn screen(session: Session, paths: u32) -> UncertaintyScreen {
     set_lang(craft::i18n::Lang::EN);
     let mut screen = UncertaintyScreen::new(session, uk::ID, sample::SCENARIO, None);
@@ -337,4 +340,74 @@ fn an_edit_that_changes_no_warning_does_not_say_the_uncertainty_run_s_again() {
         let toasts = uncertainty_toasts(&mut model);
         assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
     }
+}
+
+// How the paths that ran short differed from the ones that lasted (#641).
+
+/// The names of every group, label and heading on the screen: where a tile's sentence is.
+fn spoken(window: &Fixture) -> Vec<String> {
+    [AccessRole::Group, AccessRole::Label, AccessRole::Heading]
+        .into_iter()
+        .flat_map(|role| names(window, role))
+        .collect()
+}
+
+fn diagnostics(session: &Session, paths: u32) -> Option<retirecraft_ui::uncertainty::DiagnosticsOut> {
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": paths });
+    let out = retirecraft_ops::call(session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok()?;
+    Some(out.result.diagnostics)
+}
+
+#[test]
+fn each_group_shows_the_median_the_run_gives_for_it() {
+    let session = uk::session(Some(STRETCHED));
+    let Some(d) = diagnostics(&session, 200) else { panic!("monte_carlo runs") };
+    let (Some(failed), Some(lasting)) = (d.failed, d.succeeded) else { panic!("some paths ran short and some lasted") };
+    let (window, _) = window();
+    let spoken = spoken(&window);
+    let figure = |label: &str, value: f64| format!("{label}: {}.", retirecraft_ui::format::rate(value));
+    for (label, group) in [("Paths that ran short", &failed), ("Paths that lasted", &lasting)] {
+        let (Some(early), Some(rate)) = (group.early_retirement_return, group.withdrawal_rate_at_retirement) else {
+            panic!("{label} have both figures")
+        };
+        for (what, value) in [("early return", early.p50), ("withdrawal rate", rate.p50)] {
+            let wanted = figure(label, value);
+            assert!(spoken.iter().any(|n| n.starts_with(&wanted)), "{label}, {what}: {wanted} in {spoken:?}");
+        }
+    }
+    let all = d.median_withdrawal_rate_at_retirement.map(|m| figure("All paths", m));
+    assert!(all.is_some_and(|all| spoken.iter().any(|n| n.starts_with(&all))), "the all-paths median: {spoken:?}");
+    // Each group is told from the other in words, not by a colour.
+    assert!(spoken.iter().any(|n| n.starts_with("Paths that ran short: ")));
+    assert!(spoken.iter().any(|n| n.starts_with("Paths that lasted: ")));
+}
+
+#[test]
+fn with_no_path_short_there_is_no_failed_figure_and_one_sentence_says_why() {
+    let session = uk::session(Some(FRUGAL));
+    let Some(d) = diagnostics(&session, 100) else { panic!("monte_carlo runs") };
+    assert!(d.failed.is_none(), "a household with modest living costs has no path that runs short");
+    let screen = Rc::new(RefCell::new(screen(session, 100)));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    window.window(vec2(1280.0, 1400.0)).idle(4);
+    let spoken = spoken(&window);
+    assert!(!spoken.iter().any(|n| n.starts_with("Paths that ran short: ")), "no failed figure: {spoken:?}");
+    assert!(spoken.iter().any(|n| n.starts_with("Paths that lasted: ")), "the lasting figures alone: {spoken:?}");
+    let sentences = spoken.iter().filter(|n| n.contains("no group of paths that ran short to compare")).count();
+    assert_eq!(sentences, 1, "one sentence says why: {spoken:?}");
+}
+
+#[test]
+fn the_note_is_in_a_fold_that_starts_closed_and_opens_only_on_a_click() {
+    let (mut window, screen) = window();
+    let note = screen.borrow().landed().and_then(|l| l.monte_carlo.as_ref().map(|m| m.result.diagnostics.note.clone()));
+    let Some(note) = note.filter(|n| !n.is_empty()) else { panic!("monte_carlo gives a note") };
+    assert_eq!(expanded(&window, "About these comparisons"), Some(false), "it starts closed");
+    window.idle(10);
+    assert_eq!(expanded(&window, "About these comparisons"), Some(false), "and nothing opens it by itself");
+    let shown = |window: &Fixture| window.texts().iter().any(|t| t.text.contains(&note));
+    assert!(!shown(&window), "the note is not shown while the fold is closed");
+    open_fold(&mut window, "About these comparisons");
+    assert!(shown(&window), "opened, it gives the note");
 }

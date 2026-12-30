@@ -158,6 +158,8 @@ const NOT_TEXT: &[&str] = &[
     "about_contributions",
     // The id of Uncertainty's "About this chart" fold (#561).
     "about_depletion",
+    // The id of Uncertainty's "About these comparisons" fold (#641).
+    "about_contrast",
     // The id of the rail rows' custom button variant (#386).
     "retirecraft.rail-row",
     // The ids of the hub's tile grid and of a task screen's parts (#455).
