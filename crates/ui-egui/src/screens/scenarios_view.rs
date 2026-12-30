@@ -196,6 +196,10 @@ impl ScenariosScreen {
             Some(TaskEnd::Leave) => drawn.intents.push(ScenariosIntent::CloseTask),
             Some(TaskEnd::Switch) => {
                 if let Some(choose) = self.switching.take() {
+                    // The name field shows the plan chosen's own name, not the one typed for the other.
+                    if let Some(task) = self.model.task() {
+                        self.state.buffers.refill(&tasks::name_key(task));
+                    }
                     drawn.intents.push(choose);
                 }
             }

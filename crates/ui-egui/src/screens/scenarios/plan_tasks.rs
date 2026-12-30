@@ -22,15 +22,15 @@ use super::super::data::{Assumptions, RegionMoveData};
 use super::super::task::{TaskPlace, TileStatus};
 use super::{MoveDraft, PersonDates, ScenariosModel};
 use crate::i18n::{tr, trf, trn};
-use crate::shell::ShellModel;
 use crate::shell::model::create::{Figure, Figures, asked};
+use crate::shell::{Intent, ShellModel};
 use retirecraft_ops::Assumption;
 use serde_json::Value;
 
 /// A task of the Plans hub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlanTaskKind {
-    /// Copy, rename or delete a plan; delete one.
+    /// Copy, rename or delete a plan.
     Manage,
     /// Each person's retirement month and life expectancy, and the spending after a death.
     Dates,
@@ -179,6 +179,11 @@ pub struct PlanTask {
     place: TaskPlace,
     /// Moves on each time a task opens, so its fields start afresh.
     serial: u64,
+    /// A confirm was refused partway: the commits its earlier steps made are the task's own, so the next read of the
+    /// household takes what it holds as what the task started from, and they never count as a change elsewhere.
+    rebase: bool,
+    /// A confirm is running its steps: each commit is the task's own.
+    confirming: bool,
 }
 
 impl PlanTask {
@@ -210,11 +215,6 @@ impl PlanTask {
 /// The yearly figures differ by more than the sliders' step.
 fn moved(a: f64, b: f64) -> bool {
     (a - b).abs() > 1e-9
-}
-
-/// Said when a task is closed because what it started from was changed elsewhere.
-fn changed_text() -> &'static str {
-    tr("This plan was changed elsewhere, so its task was closed, and what was typed was not saved.")
 }
 
 impl ScenariosModel {
@@ -299,8 +299,14 @@ impl ScenariosModel {
         }
         let Some(start) = self.start_draft(kind) else { return };
         self.task_serial += 1;
-        self.task =
-            Some(PlanTask { draft: start.clone(), start, place: TaskPlace::of(shell), serial: self.task_serial });
+        self.task = Some(PlanTask {
+            draft: start.clone(),
+            start,
+            place: TaskPlace::of(shell),
+            serial: self.task_serial,
+            rebase: false,
+            confirming: false,
+        });
         // A problem the hub showed is not the task's.
         self.problem = None;
     }
@@ -346,11 +352,32 @@ impl ScenariosModel {
             self.task = None;
             return;
         }
+        // The commits of a confirm refused partway are the task's own: it starts again from what they left.
+        if self.task.as_ref().is_some_and(|t| t.rebase || t.confirming) {
+            let fresh = self.task.as_ref().and_then(|t| self.start_draft(t.kind()));
+            if let Some(task) = self.task.as_mut() {
+                task.rebase = false;
+                if let Some(fresh) = fresh {
+                    task.start = fresh;
+                }
+            }
+            return;
+        }
         // What the task started from was changed elsewhere, by Undo, another screen or a command: what it holds is stale.
         if self.changed_elsewhere() {
-            self.said.push(changed_text().to_owned());
+            self.said.push(self.changed_text());
             self.task = None;
             self.problem = None;
+        }
+    }
+
+    /// Said when the open task is closed because what it started from was changed elsewhere; what was typed is said
+    /// not to be saved only when something was typed.
+    fn changed_text(&self) -> String {
+        if self.task.as_ref().is_some_and(PlanTask::typed) {
+            tr("This plan was changed elsewhere, so its task was closed, and what was typed was not saved.").to_owned()
+        } else {
+            tr("This plan was changed elsewhere, so its task was closed.").to_owned()
         }
     }
 
@@ -370,7 +397,7 @@ impl ScenariosModel {
         }
         // A backstop for a task that is still open though what it started from was changed.
         if self.changed_elsewhere() {
-            self.said.push(changed_text().to_owned());
+            self.said.push(self.changed_text());
             self.task = None;
             return;
         }
@@ -379,8 +406,21 @@ impl ScenariosModel {
             PlanDraft::Manage(manage) => manage.copy || manage.typed() || !self.can_rename_or_copy(&manage.plan),
             draft => *draft != task.start,
         };
+        let before = super::stamp(shell);
+        if let Some(open) = self.task.as_mut() {
+            open.confirming = true;
+        }
         let done = if changed { self.run_task(shell, &task) } else { true };
+        if let Some(open) = self.task.as_mut() {
+            open.confirming = false;
+        }
         if !done {
+            // Steps that were taken before the refusal are the task's own commits.
+            if super::stamp(shell) != before
+                && let Some(open) = self.task.as_mut()
+            {
+                open.rebase = true;
+            }
             return;
         }
         if !changed {
@@ -478,11 +518,16 @@ impl ScenariosModel {
     /// Tries the draft's changes on the what-if copy: each is the edit its slider made before, held on the copy and never
     /// saved. The mode is switched on here, by this confirm, so the task belongs to the mode as it is then.
     fn confirm_try(&mut self, shell: &mut ShellModel, draft: &TryDraft, start: &TryDraft) -> bool {
+        // The mode is switched on here, by this confirm: the task belongs to it from then on, before the next read of
+        // the shell could take the change for another's.
+        if !shell.what_if() {
+            shell.apply(Intent::SetWhatIf(true));
+            if let Some(task) = self.task.as_mut() {
+                task.place = TaskPlace::of(shell);
+            }
+        }
         if !self.turn_on_what_if(shell) {
             return false;
-        }
-        if let Some(task) = self.task.as_mut() {
-            task.place = TaskPlace::of(shell);
         }
         for ((person, age), (_, was)) in draft.ages.iter().zip(&start.ages) {
             if age != was && !self.set_age(shell, person, *age) {

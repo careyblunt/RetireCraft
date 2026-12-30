@@ -1477,8 +1477,8 @@ fn a_task_closes_when_its_plan_or_the_what_if_mode_changes() -> Got<()> {
     Ok(())
 }
 
-/// A saved move the timeline can't place says the projection sets it aside; removing another move does not make this
-/// one read as unplaceable, and it is found by the move, not by its place in the list.
+/// Removing another move does not make a move read as unplaceable: it is found by the move, not by its place in the
+/// list. (The line for a move with no month is tested in the next test.)
 #[test]
 fn a_move_is_found_by_the_move_not_by_its_place_in_the_list() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
@@ -1504,13 +1504,55 @@ fn a_move_is_found_by_the_move_not_by_its_place_in_the_list() -> Got<()> {
     Ok(())
 }
 
+/// A move the timeline has no month for is drawn with the line that says the projection sets it aside; a placed move is
+/// not. (No move made through the commands is left unplaced by the timeline, so the unplaced one is a draft's own.)
+#[test]
+fn a_move_the_timeline_has_no_month_for_says_the_projection_sets_it_aside() -> Got<()> {
+    let aside = "The projection sets this move aside, so it does not change where tax is worked out.";
+    let (_dir, mut shell) = uk_shell()?;
+    let mut setup = screen(&shell);
+    add_move(&mut setup, &mut shell);
+    let screen_of = Rc::new(RefCell::new(ScenariosScreen::default()));
+    let shown = screen_of.clone();
+    let pending: Rc<RefCell<Option<PlanDraft>>> = Rc::new(RefCell::new(None));
+    let edits = pending.clone();
+    let mut window = measured_window(shell, move |ui, shell| {
+        if let Some(draft) = edits.borrow_mut().take() {
+            shown.borrow_mut().model.apply(shell, ScenariosIntent::EditTask(draft));
+        }
+        shown.borrow_mut().show(ui, shell);
+    });
+    window.window(vec2(1280.0, 1400.0)).idle(4);
+    open_task(&mut window, PlanTaskKind::Moves)?;
+    let texts = |window: &Fixture| window.texts().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    assert!(!texts(&window).iter().any(|t| t == aside), "a placed move has no such line");
+    // A move among the draft's that the plan does not hold has no month on the timeline.
+    let Some(PlanDraft::Moves(mut draft)) = screen_of.borrow().model.task().map(|t| t.draft.clone()) else {
+        return Err("the moves task is open".into());
+    };
+    draft.moves.push(RegionMoveData { from: Boundary::AtRetirement("morgan".to_owned()), region: "eng".to_owned() });
+    *pending.borrow_mut() = Some(PlanDraft::Moves(draft));
+    window.idle(4);
+    assert!(texts(&window).iter().any(|t| t == aside), "a move with no month says so");
+    Ok(())
+}
+
 /// Only the Moves tile of a plan with regions or moves is offered.
 #[test]
 fn the_moves_tile_is_offered_only_with_regions_or_moves() -> Got<()> {
+    // The England pack has regions: offered.
     let (_dir, shell) = uk_shell()?;
-    let model = screen(&shell);
-    assert!(!model.regions().is_empty() || model.tile_status(PlanTaskKind::Moves).is_none());
-    assert_eq!(model.tile_status(PlanTaskKind::Moves).is_some(), !model.regions().is_empty());
+    assert!(screen(&shell).tile_status(PlanTaskKind::Moves).is_some(), "regions: offered");
+    // The sample's pack has none: not offered, until the plan holds a move.
+    let (_dir, mut shell) = sample_shell(sample::ID)?;
+    let mut model = screen(&shell);
+    assert!(model.regions().is_empty(), "the sample has no regions");
+    assert!(model.tile_status(PlanTaskKind::Moves).is_none(), "no regions and no moves: not offered");
+    let args = json!({ "household": sample::ID, "scenario": shell.scenario().ok_or("a plan")?, "moves": [
+        { "from": "PlanStart", "region": "x" } ] });
+    shell.command(ops_scenarios::SET_MOVES, args)?;
+    model.refresh(&shell);
+    assert!(model.tile_status(PlanTaskKind::Moves).is_some(), "a saved move: offered");
     Ok(())
 }
 
@@ -1555,16 +1597,39 @@ fn another_plan_chosen_over_a_typed_name_asks_first() -> Got<()> {
     assert!(window.by_label("Keep editing").is_some(), "choosing another plan with a name typed asks first");
     press(&mut window, "Keep editing")?;
     assert!(window.by_label(task_heading(PlanTaskKind::Manage)).is_some(), "the task stays");
+    // Discard: the plan chosen shows its own name, not the one typed for the other.
+    let other = window.by_label("Retire at 67").ok_or("the other plan is a choice")?;
+    window.click(&other).idle(4);
+    press(&mut window, "Discard")?;
+    window.idle(4);
+    let tree = window.tree();
+    let field = tree
+        .with_role(Role::Node(AccessRole::TextInput))
+        .into_iter()
+        .find(|k| tree.name_of(*k).is_some_and(|n| n.starts_with("New name")))
+        .ok_or("the name field")?;
+    assert_eq!(tree.value_of(field).unwrap_or_default(), "Retire at 67", "the field holds the plan's own name");
     Ok(())
 }
 
 /// The inflation typed in "Inflation and returns", above the Advanced fold, does not open the fold or announce it.
 #[test]
 fn typing_inflation_leaves_the_advanced_fold_closed_and_announces_nothing() -> Got<()> {
-    let (_dir, mut window, _shell) = window()?;
-    open_task(&mut window, PlanTaskKind::Figures)?;
+    // Every figure the pack publishes, so nothing is the user's own and the fold starts closed.
+    let tiers = ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"];
+    let mut figures =
+        vec![("/correlation".to_owned(), json!({ "Uniform": 0.82 })), ("/inflation".to_owned(), json!(0.02))];
+    for (tier, (ret, spread)) in
+        tiers.iter().zip([(0.065, 0.193), (0.058, 0.165), (0.05, 0.14), (0.039, 0.113), (0.028, 0.104)])
+    {
+        figures.push((format!("/returns/{tier}"), json!(ret)));
+        figures.push((format!("/volatility/{tier}"), json!(spread)));
+    }
+    let all: Vec<(&str, Value)> = figures.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+    let (_dir, mut window, _shell) = window_with(PlanTaskKind::Figures, &all)?;
     let shown = |window: &Fixture| window.by_label("Mean yearly return, very aggressive allocation").is_some();
     let before = shown(&window);
+    assert!(!before, "the fold starts closed over published figures");
     tab_to(&mut window, "Inflation");
     window.key(Key::A, Modifiers::COMMAND).type_text("3.1");
     take_output(window.ctx());
@@ -1574,7 +1639,7 @@ fn typing_inflation_leaves_the_advanced_fold_closed_and_announces_nothing() -> G
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
     }
-    assert_eq!(shown(&window), before, "the fold stayed as it was");
+    assert!(!shown(&window), "the fold stayed closed");
     assert!(said.iter().all(|s| !s.contains("is open")), "no fold is announced as open: {said:?}");
     Ok(())
 }
@@ -1598,5 +1663,47 @@ fn turning_the_simulated_paths_on_brings_their_share_rows_into_view() -> Got<()>
     for share in &shares {
         assert!(texts.contains(share), "{share} is among the rows shown: {texts:?}");
     }
+    Ok(())
+}
+
+/// A confirm refused partway keeps the task open with its refusal and the rest of its draft: the commits its earlier
+/// steps made are its own, not a change made elsewhere.
+#[test]
+fn a_confirm_refused_partway_keeps_the_task_open_its_reason_and_the_rest_of_its_draft() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = current_scenario(&shell)?;
+    let id = scenario.get("id").and_then(Value::as_str).ok_or("the plan's id")?.to_owned();
+    let expenses: Vec<String> = scenario
+        .get("streams")
+        .and_then(Value::as_array)
+        .map(|all| {
+            all.iter()
+                .filter(|s| s.get("direction").and_then(Value::as_str) == Some("Expense"))
+                .filter_map(|s| s.get("id").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    for stream in &expenses {
+        shell.command(
+            ops_scenarios::REMOVE_STREAM,
+            json!({ "household": UK, "scenario": id, "id": stream, "confirm": true }),
+        )?;
+    }
+    let mut model = screen(&shell);
+    // The age is taken first; the spending slider has nothing to scale, so the confirm is refused after it.
+    through_task(&mut model, &mut shell, PlanTaskKind::Try, |draft| {
+        if let PlanDraft::Try(t) = draft {
+            for (_, age) in &mut t.ages {
+                *age += 1;
+            }
+            t.spending = 1.2;
+        }
+    });
+    model.refresh(&shell);
+    assert!(model.task().is_some(), "the task stays open: {:?} {:?}", model.take_said(), model.problem());
+    assert!(model.problem().is_some_and(|p| p.contains("no spending")), "its reason is shown: {:?}", model.problem());
+    assert!(model.take_said().iter().all(|s| !s.contains("changed elsewhere")), "it is not called a change elsewhere");
+    let Some(PlanDraft::Try(t)) = model.task().map(|t| t.draft.clone()) else { return Err("the draft".into()) };
+    assert!(t.spending > 1.0, "the rest of the draft is kept");
     Ok(())
 }

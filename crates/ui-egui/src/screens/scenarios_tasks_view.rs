@@ -188,6 +188,11 @@ fn source_lines(item: &PlanAssumption) -> (String, String) {
     }
 }
 
+/// The key the Manage task's name field keeps its text under.
+pub(super) fn name_key(task: &PlanTask) -> String {
+    field_key(&prefix(task), 1)
+}
+
 /// "Copy, rename or delete a plan": which plan, whether it is renamed or copied, and the name; and Delete for the plan.
 fn manage(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &str, draft: &ManageDraft) -> Fields {
     let buffers = &mut state.buffers;
@@ -215,12 +220,8 @@ fn manage(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: 
         let asked = Some(draft.plan.clone());
         if let Some(Some(id)) = which_item(ui, tr("Which plan"), &items, false, &asked, false, None) {
             next = ManageDraft::of(&id, &model.name_of(&id), draft.copy);
-            // A name typed is kept for the plan chosen; one the field started with is that plan's own.
-            if draft.typed() {
-                next.name = draft.name.clone();
-            } else {
-                buffers.refill(&key);
-            }
+            // The plan's own name: a name typed for another plan is not carried over (the question about it asks first).
+            buffers.refill(&key);
         }
         let doing =
             [Entry::new(false, tr("Rename it").to_owned()), Entry::new(true, tr("Make a copy of it").to_owned())];
@@ -457,6 +458,13 @@ fn moves(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &
             );
             ui.push_id((2u8, index), |ui| {
                 Text::new(text.clone()).show(ui);
+                // A saved move the timeline can't place is set aside by the projection (rule 15).
+                if model.move_month(mv).is_none() {
+                    Text::new(tr(
+                        "The projection sets this move aside, so it does not change where tax is worked out.",
+                    ))
+                    .show(ui);
+                }
                 let remove = flat::icon_button(
                     trf("Remove the move to {region} ({when})", &[("region", &region), ("when", &when)]),
                     flat::REMOVE,
