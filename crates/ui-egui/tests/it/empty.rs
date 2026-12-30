@@ -252,9 +252,7 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
         View::Events => (&["No events yet.", "Nothing yet"], &["Add or change an event"]),
         View::Timeline => (&[], &["Go to Events"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.
-        View::Scenarios => {
-            (&[NEEDS, "No moves: the household stays in its region."], &["Add a move", "Add an account"])
-        }
+        View::Scenarios => (&[NEEDS], &["Moves between regions", "Add an account"]),
         View::Start | View::Settings | View::Figures => return None,
     })
 }
@@ -407,7 +405,8 @@ fn a_comparison_judges_each_scenario_on_what_it_has() {
     assert!(!key(tr(NEEDS)), "Plan has results of its own, so they are not replaced: {said:?}");
     let none = tr("Its results would show only what is missing, so none are shown until it has these.");
     assert!(said.iter().any(|n| n.contains(none)), "Other's notice says it has no results: {said:?}");
-    assert!(key(&result_name("shortfall_total")), "the comparison's results show: {said:?}");
+    // The table shows its first rows and scrolls the rest (#558), so the row asked for is one of the first.
+    assert!(key(&result_name("end_net_worth")), "the comparison's results show: {said:?}");
     assert!(key(tr("no result: nothing to project yet")), "Other's cells say it has nothing to project: {said:?}");
     // Plan's own results may be £0, a real result for a plan with nothing to pay from; Other's cells would say how they
     // differ from Plan's, and none is a £0 drawn from nothing.

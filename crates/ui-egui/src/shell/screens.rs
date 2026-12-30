@@ -254,7 +254,7 @@ impl View {
             View::Accounts => tr("Accounts"),
             View::HomeAndDebts => tr("Home and debts"),
             View::Income => tr("Income"),
-            View::Scenarios => tr("Scenarios"),
+            View::Scenarios => tr("Compare plans"),
             View::Withdrawals => tr("Withdrawals"),
             View::Expenses => tr("Expenses"),
             View::SpendingRule => tr("Spending rule"),

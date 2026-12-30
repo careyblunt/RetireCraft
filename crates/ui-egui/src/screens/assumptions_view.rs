@@ -27,8 +27,16 @@ pub(crate) struct Fold<'a> {
     /// The fold's title: "Assumptions" on Create, "Advanced: assumptions" on Plans.
     pub(crate) title: &'a str,
     /// What the screen says first inside the fold, before the summary line, which then goes into the fold with it
-    /// (Create, #451). `None` keeps the summary line above the fold (Plans).
+    /// (Create, #451). `None` keeps the summary line above the fold, unless the basic figures are asked above it.
     pub(crate) lead: Option<&'a dyn Fn(&mut Ui)>,
+    /// The basic figures, inflation and the moderate return, are asked above the fold and the rest in it: a plan's own
+    /// screen (#558). Create keeps every figure in its fold.
+    pub(crate) basic: bool,
+}
+
+/// Whether a figure is one of the basic ones a screen with [`Fold::basic`] asks above its fold.
+fn is_basic(assumption: Assumption) -> bool {
+    matches!(assumption, Assumption::Inflation) || assumption.path() == "returns.moderate"
 }
 
 /// The summary line, then the twelve figures in the fold `fold` titles, closed by default and opening on its own when a
@@ -40,13 +48,23 @@ pub(crate) fn assumptions(
     fold: &Fold<'_>,
     buffers: &mut Buffers,
 ) -> Vec<(Assumption, Option<f64>)> {
-    if fold.lead.is_none() {
+    let mut edits = Vec::new();
+    if fold.basic {
+        for assumption in asked().filter(|a| is_basic(*a)) {
+            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers) {
+                edits.push((assumption, value));
+            }
+        }
+    }
+    if fold.lead.is_none() && !fold.basic {
         Text::new(summary(figures)).shade(Shade::Muted).show(ui);
     }
-    let mut edits = Vec::new();
     let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
         if let Some(lead) = fold.lead {
             lead(ui);
+        }
+        // With the basic figures above it, the summary of every figure goes in the fold with the rest (#558).
+        if fold.lead.is_some() || fold.basic {
             Text::new(summary(figures)).shade(Shade::Muted).show(ui);
         }
         Text::new(tr(
@@ -62,7 +80,7 @@ pub(crate) fn assumptions(
             .show(ui);
         }
         let before = edits.len();
-        for assumption in asked() {
+        for assumption in asked().filter(|a| !(fold.basic && is_basic(*a))) {
             if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers) {
                 edits.push((assumption, value));
             }
@@ -70,8 +88,11 @@ pub(crate) fn assumptions(
         // A figure typed is the user's own until the form reads it.
         (edits.len() > before).then_some(true)
     };
-    let questions =
-        Questions { valued: fold.valued, alerts: asked().map(|a| (fold.field)(a)).collect(), body: &mut body };
+    let questions = Questions {
+        valued: fold.valued,
+        alerts: asked().filter(|a| !(fold.basic && is_basic(*a))).map(|a| (fold.field)(a)).collect(),
+        body: &mut body,
+    };
     questions_fold(ui, fold.key, fold.title, questions, buffers);
     edits
 }

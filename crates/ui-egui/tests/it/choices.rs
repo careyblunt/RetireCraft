@@ -15,6 +15,7 @@ use retirecraft_ui::ProjectionScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::data::{FieldSet, FieldSpec, FieldType};
 use retirecraft_ui::screens::fields::{Buffers, pack_form};
+use retirecraft_ui::screens::scenarios::PlanTaskKind;
 use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
@@ -119,8 +120,10 @@ fn a_household_saved_with_a_person_s_id_shows_that_person_on_plans_and_a_choice_
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
+    crate::scenarios::open_task(&mut window, PlanTaskKind::Rules)?;
     assert_eq!(value_shown(&window, MARRIAGE)?, "Morgan (sample)", "the stored id shows as its person");
     pick(&mut window, MARRIAGE, "Ellis (sample)")?;
+    crate::scenarios::confirm(&mut window, "Save the changes")?;
     window.idle(4);
     let pack = current_scenario(&shell.borrow().model)?.get("pack").cloned().unwrap_or(Value::Null);
     assert_eq!(pack.get("marriage_allowance_from"), Some(&json!("ellis")), "the id is stored: {pack}");
@@ -154,12 +157,15 @@ fn the_move_form_offers_the_pack_s_regions_by_name_and_stores_the_code() -> Got<
     let mut window = measured_window(shell, move |ui, shell| shown.borrow_mut().show(ui, shell));
     // Tall enough for the open list of regions to show below the form, at the foot of the screen.
     window.window(vec2(1280.0, 2400.0)).idle(4);
-    add_form_takes_the_focus(&mut window, "Add a move", "Region moved to");
+    add_form_takes_the_focus(&mut window, "Moves between regions", "Plans: moves between regions");
     let offered = offered_by(&mut window, "Region moved to")?;
     assert!(offered.iter().any(|o| o == "Scotland"), "the regions by name: {offered:?}");
     assert!(!offered.iter().any(|o| o == "sct" || o == "eng"), "no code is offered: {offered:?}");
     pick(&mut window, "Region moved to", "Scotland")?;
-    let region = screen.borrow().model.new_move().map(|m| m.region.clone());
+    let region = match screen.borrow().model.task().map(|t| t.draft.clone()) {
+        Some(retirecraft_ui::screens::scenarios::PlanDraft::Moves(moves)) => Some(moves.new.region),
+        _ => None,
+    };
     assert_eq!(region.as_deref(), Some("sct"), "the move keeps the pack's code");
     Ok(())
 }
