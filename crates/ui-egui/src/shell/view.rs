@@ -781,10 +781,16 @@ impl Shell {
                 }
             }
             View::Uncertainty => {
+                let mut to_overview = false;
                 if let Some(screen) = self.model.uncertainty() {
                     screen.set_needs(needs.clone());
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                     asked = screen.take_form_request();
+                    // Its link to the Overview, where the share of paths that last is said once, opens it.
+                    to_overview = screen.take_overview_request();
+                }
+                if to_overview {
+                    self.model.go_to(View::Overview);
                 }
             }
             View::Accounts => {

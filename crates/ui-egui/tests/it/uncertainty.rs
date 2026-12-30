@@ -1,6 +1,7 @@
 //! The Uncertainty screen on a UK household: its view model run headless (docs/07 §11.7 C11), and what a keyboard and
 //! a screen reader reach in it (C9, rule 21).
 
+use crate::overview::{expanded, open_fold};
 use crate::uk::{self, scrolled};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -9,6 +10,7 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use craft::ui::testing::focus::AccessActionKind;
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::MAX_PATHS;
 use retirecraft_ops::{Session, sample, scenarios};
@@ -91,6 +93,43 @@ fn the_screen_names_its_charts_and_tables_and_says_what_is_not_built() {
     assert!(labels.iter().any(|l| l.contains("Back-test cohorts are not built")), "{labels:?}");
     assert!(labels.iter().any(|l| l.contains("stress-test editor is not built")), "{labels:?}");
     assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R18)");
+}
+
+#[test]
+fn the_screen_does_not_repeat_the_share_of_paths_that_last_and_links_to_the_overview_that_says_it() {
+    let (mut window, screen) = window();
+    let spoken: Vec<String> = [AccessRole::Label, AccessRole::Heading, AccessRole::Image, AccessRole::Group]
+        .into_iter()
+        .flat_map(|role| names(&window, role))
+        .filter(|n| n.contains("paths last to the end of the plan") || n.starts_with("Simulated paths that last"))
+        .collect();
+    assert!(spoken.is_empty(), "the share is the Overview's figure, said there once: {spoken:?}");
+    let buttons = names(&window, AccessRole::Button);
+    let link = buttons.iter().find(|n| n.starts_with("See the share of simulated paths that last"));
+    assert!(link.is_some(), "a link back to the Overview: {buttons:?}");
+    assert!(!screen.borrow_mut().take_overview_request(), "nothing is asked until the link is pressed");
+    let Some(button) = window
+        .by_role(Role::Node(AccessRole::Button))
+        .into_iter()
+        .find(|b| window.tree().name_of(b.node).is_some_and(|n| n.starts_with("See the share of simulated paths")))
+    else {
+        panic!("the link is a button")
+    };
+    window.access(AccessActionKind::Click, &button).idle(2);
+    assert!(screen.borrow_mut().take_overview_request(), "pressed, it asks the shell for the Overview");
+}
+
+#[test]
+fn the_about_fold_of_the_histogram_starts_closed_and_opens_only_on_a_click() {
+    let (mut window, _) = window();
+    assert_eq!(expanded(&window, "About this chart"), Some(false), "it starts closed");
+    window.idle(10);
+    assert_eq!(expanded(&window, "About this chart"), Some(false), "and nothing opens it by itself");
+    let text =
+        |window: &Fixture| window.texts().iter().any(|t| t.text.contains("first tax year in which its spending"));
+    assert!(!text(&window), "its text is not shown while it is closed");
+    open_fold(&mut window, "About this chart");
+    assert!(text(&window), "opened, it says what a path that ran short is");
 }
 
 #[test]

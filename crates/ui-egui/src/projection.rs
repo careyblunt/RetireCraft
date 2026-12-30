@@ -1,10 +1,11 @@
-//! The projection screen, which shows the Overview (docs/07 §11.2, §11.4): a scenario's pack decisions as a form
-//! generated from the pack's fields, and the result as [`crate::overview`] draws it, with the figures behind it and the
-//! disclaimer (R18).
+//! The projection screen, which shows the Overview (docs/07 §11.2, §11.4): the result as [`crate::overview`] draws it,
+//! with the figures behind it and the disclaimer (R18). It has no input of its own: the scenario's pack decisions are
+//! made on Plans (and by `set_scenario_pack` for the CLI and MCP), and a script sets one here with
+//! [`ProjectionScreen::set_field`].
 //!
-//! On its own, the screen holds a draft of the scenario's pack values. A committed edit runs `project` again with the
+//! On its own, the screen holds a draft of the scenario's pack values. A field set runs `project` again with the
 //! draft as its `scenario_pack`; nothing is saved (docs/07 §9.1). In the shell it is hosted
-//! ([`ProjectionScreen::hosted`]): a committed edit is handed to the shell as a `set_scenario_pack` command, which the
+//! ([`ProjectionScreen::hosted`]): a field set is handed to the shell as a `set_scenario_pack` command, which the
 //! shell sends to the session, or holds in its what-if edit list (§11.7 C4, C5). With a what-if edit list the screen
 //! projects through `what_if` instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a
 //! thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
@@ -16,31 +17,26 @@ use crate::outline;
 use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
-use crate::screens::data::{CmpOp, Condition, FieldValue};
-use crate::screens::fields::{
-    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, choice, holds, number_field_at, person_field, settled_by,
-};
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
+use crate::uncertainty::{DiagnosticsOut, run_monte_carlo, spending_rule};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::sections::Section;
 use retirecraft_ops::project::{
-    Args, ConditionOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut,
-    RunControl, TaxYear, TextOut,
+    Args, DEFAULT_PATHS, DISCLAIMER_CODE, FiguresOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut, RunControl,
+    TaxYear, TextOut,
 };
 use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -98,9 +94,33 @@ impl Failure {
 /// through `what_if` (each edit `{op, args}`).
 type Edits = Option<Vec<Value>>;
 
+/// What a run on its own thread gives: its result, and `monte_carlo`'s diagnostics of the same run when it has them.
+type Ran = (Output, Option<DiagnosticsOut>);
+
+/// The single path `single` with the fan of `monte_carlo`, as `project` gives it, and `monte_carlo`'s diagnostics: the
+/// Monte Carlo runs once, through the operation the CLI and MCP call, and the bands, the share of paths that last and the
+/// seed are its own.
+fn with_monte_carlo(session: &Session, args: &Args, single: Output, control: &RunControl) -> Result<Ran, OpError> {
+    let run = run_monte_carlo(session, &args.household, &args.scenario, args.paths, Some(control))?.result;
+    let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
+    let mut output = single;
+    output.method = Method::MonteCarlo;
+    // The bands' basis, real or nominal, is the one the paths ran with: the figures they give are in it.
+    output.real = run.real;
+    output.monte_carlo = Some(MonteCarloOut {
+        paths: run.paths,
+        seed: run.seed,
+        success_rate: run.success_rate,
+        cut_share: run.cut_share,
+        spending_rule,
+        bands: run.bands.iter().map(|b| b.band.clone()).collect(),
+    });
+    Ok((output, Some(run.diagnostics)))
+}
+
 /// A run of `project` on its own thread.
 struct Job {
-    handle: JoinHandle<Result<Output, OpError>>,
+    handle: JoinHandle<Result<Ran, OpError>>,
     control: CancelOnDrop<RunControl>,
     /// The paths it runs, for its progress.
     paths: u32,
@@ -158,21 +178,13 @@ pub struct ProjectionScreen {
     scenario: String,
     /// The pack values edited and not saved, by field name.
     draft: Map<String, Value>,
-    /// What each field holds as typed, kept between frames under the field's name, with why a typed value was refused:
-    /// the shared fields' buffers, so the form's fields take and refuse values as every other form's do (#327).
-    inputs: Buffers,
-    /// The fields whose committed edits went into a run that has not landed yet, with what each showed when it was
-    /// committed. When a run lands, a field that still shows that is reset to the value the run used; one typed in
-    /// since keeps what it holds.
-    sent: BTreeMap<String, Typed>,
-    /// The fields filled from the value in force since the last run landed, with what each was filled with. When a run
-    /// lands, a field that still holds that is filled again from the run, whose value an undo or a redo may have changed
-    /// (#340); one typed in since keeps what it holds.
-    filled: BTreeMap<String, Typed>,
     /// The Monte Carlo paths a run asks for; the operation's default unless set.
     paths: Option<u32>,
     /// The last result that ran.
     output: Option<Output>,
+    /// What `monte_carlo` found of the run shown, for when its paths that ran short first did so; `None` for the single
+    /// path alone, a what-if or an edited draft, whose runs have none, and a run whose diagnostics could not be had.
+    diagnostics: Option<DiagnosticsOut>,
     /// Why the last run failed, while it stands.
     failure: Option<Failure>,
     /// The period the year slider is on.
@@ -237,11 +249,9 @@ impl ProjectionScreen {
             household,
             scenario,
             draft: Map::new(),
-            inputs: Buffers::default(),
-            sent: BTreeMap::new(),
-            filled: BTreeMap::new(),
             paths: None,
             output: None,
+            diagnostics: None,
             failure: None,
             selected: 0.0,
             job: None,
@@ -290,7 +300,9 @@ impl ProjectionScreen {
     /// The Overview of the result shown, if a run succeeded: what the screen draws, as plain data.
     pub fn overview(&self) -> Option<OverviewModel> {
         let edited = self.shown_what_if || !self.draft.is_empty();
-        self.output.as_ref().map(|output| OverviewModel::of(output, self.facts.as_ref(), edited))
+        self.output.as_ref().map(|output| {
+            OverviewModel::with_diagnostics(output, self.facts.as_ref(), edited, self.diagnostics.as_ref())
+        })
     }
 
     /// Sets how many warnings the shell's panel lists for the scenario, so "Show all warnings (n)" says the same `n`.
@@ -365,8 +377,6 @@ impl ProjectionScreen {
     /// in a later frame, or at [`ProjectionScreen::wait`]. A hosted screen makes the `set_scenario_pack` command the
     /// form would, for the shell to take ([`ProjectionScreen::take_commits`]), and runs again when the shell says so.
     pub fn set_field(&mut self, name: &str, value: Value) {
-        // The field shows the value set, not what it held before.
-        self.inputs.forget(name);
         if self.hosted {
             let mut changes = Map::new();
             changes.insert(name.to_owned(), value);
@@ -375,14 +385,6 @@ impl ProjectionScreen {
         }
         self.draft.insert(name.to_owned(), value);
         self.start(true);
-    }
-
-    /// The shell refused the commands the form's last edits made: each field shows the value in force again, not the
-    /// one refused.
-    pub fn refused(&mut self) {
-        for (name, _) in std::mem::take(&mut self.sent) {
-            self.inputs.forget(&name);
-        }
     }
 
     /// One `set_scenario_pack` command for `changes` over the pack of the result shown, for the shell to take.
@@ -439,8 +441,11 @@ impl ProjectionScreen {
             seed: None,
         };
         // The single path first. If it fails, so would Monte Carlo: the failure is shown, and the last result stays.
-        match call(&self.session, &args, edits.as_deref(), None) {
-            Ok(single) => self.take(single, what_if),
+        let single = match call(&self.session, &args, edits.as_deref(), None) {
+            Ok(single) => {
+                self.take(single.clone(), what_if, None);
+                single
+            }
             Err(error) => {
                 self.failure = Some(Failure::of(&error));
                 self.announce_failure = announce;
@@ -448,12 +453,21 @@ impl ProjectionScreen {
                 self.runs += 1;
                 return;
             }
-        }
+        };
         let args = Args { method: Some(Method::MonteCarlo), paths: self.paths, ..args };
         let paths = args.paths.unwrap_or(DEFAULT_PATHS);
         let control = CancelOnDrop::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.share());
-        let handle = std::thread::spawn(move || call(&session, &args, edits.as_deref(), Some(&shared)));
+        // The household as saved runs `monte_carlo` itself, which says when the paths that ran short first did, as the
+        // Uncertainty screen's run does. A what-if or an edited draft runs through `project` or `what_if`, which give no
+        // such diagnostics: `monte_carlo` takes no edits and no draft of the pack.
+        let diagnose = edits.is_none() && args.scenario_pack.is_none();
+        let handle = std::thread::spawn(move || {
+            if diagnose {
+                return with_monte_carlo(&session, &args, single, &shared);
+            }
+            call(&session, &args, edits.as_deref(), Some(&shared)).map(|output| (output, None))
+        });
         self.job = Some(Job { handle, control, paths, announce, what_if });
     }
 
@@ -474,7 +488,7 @@ impl ProjectionScreen {
     }
 
     /// Takes a finished run's result. A failure keeps the last result on screen beside it.
-    fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>, what_if: bool) {
+    fn land(&mut self, joined: std::thread::Result<Result<Ran, OpError>>, what_if: bool) {
         // A run whose thread panicked is a bug; it is shown as a failure rather than taking the window down.
         self.runs += 1;
         self.cancelled = false;
@@ -490,28 +504,22 @@ impl ProjectionScreen {
             return;
         };
         match result {
-            Ok(output) => self.take(output, what_if),
+            Ok((output, diagnostics)) => self.take(output, what_if, diagnostics),
             // A run the user cancelled is no failure: the result before it stays, as it was.
             Err(OpError::Cancelled) => self.cancelled = true,
             Err(error) => self.failure = Some(Failure::of(&error)),
         }
     }
 
-    /// Shows `output`: the single path of an edit, then the run that adds its fan.
-    fn take(&mut self, output: Output, what_if: bool) {
+    /// Shows `output`: the single path of an edit, then the run that adds its fan. `diagnostics` are `monte_carlo`'s for
+    /// the same run, which say when the paths that ran short first did; the single path has none.
+    fn take(&mut self, output: Output, what_if: bool, diagnostics: Option<DiagnosticsOut>) {
         let last = output.periods.len().saturating_sub(1) as f64;
         self.selected = self.selected.clamp(0.0, last);
         self.output = Some(output);
+        self.diagnostics = diagnostics;
         self.shown_what_if = what_if;
         self.failure = None;
-        // The fields whose edits ran, and those not typed in, show the values the result ran with; one still being typed
-        // in is kept. Why a typed value was refused stays beside its field until it is typed in again (C9).
-        let sent = std::mem::take(&mut self.sent);
-        for (name, held) in std::mem::take(&mut self.filled).into_iter().chain(sent) {
-            if self.inputs.typed(&name) == held {
-                self.inputs.refill(&name);
-            }
-        }
     }
 
     /// Takes the run's result if it has finished, and announces it if an edit started it. The edit's single path is
@@ -548,14 +556,14 @@ impl ProjectionScreen {
         }
     }
 
-    /// Shows the screen: the Overview of the result, the form of the pack's decisions among its cards.
+    /// Shows the screen: the Overview of the result, with its key figures first. The scenario's own choices are on Plans,
+    /// where they are made.
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
         let progress = self.job.as_ref().map(|job| (job.control.progress.load(Ordering::Relaxed), job.paths));
         let model = self.overview();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
-            // The body may run twice in a pass, measuring and then real: the edits are each run's own.
-            let mut edits: Vec<(String, Value)> = Vec::new();
+            // The body may run twice in a pass, measuring and then real: the presses are each run's own.
             let mut panel = false;
             let mut form = None;
             let mut net_worth = false;
@@ -575,13 +583,11 @@ impl ProjectionScreen {
             if let (Some(output), Some(model)) = (&self.output, &model) {
                 // One column: a chart that fills its width is drawn whole only outside a grid's cells.
                 Stack::new().gap(Gap::Section).show(ui, |ui, _| {
-                    // The choices first, as #171 put them, then what they give.
-                    scenario_form(ui, output, &self.draft, &mut self.inputs, &mut self.filled, &mut edits);
-                    if spending {
-                        overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
-                    } else {
+                    if !spending {
                         needs::needs_spending(ui);
                     }
+                    // The key figures first: the share of paths that last, said here once, and the median at the end.
+                    overview::show_key_figures(ui, model, spending, progress.is_some());
                     overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table);
                     // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
                     if self.hosted {
@@ -599,35 +605,13 @@ impl ProjectionScreen {
                 });
                 figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
-            (edits, panel, form, net_worth)
+            (panel, form, net_worth)
         });
-        // The real run's edits, once, after it (`Inner::settle`).
-        let (edits, panel, form, net_worth) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
+        // The real run's presses, once, after it (`Inner::settle`).
+        let (panel, form, net_worth) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
         self.wants_panel |= panel;
         self.wants_net_worth |= net_worth;
         self.wants_form = self.wants_form.or(form);
-        let edits = match &self.output {
-            Some(output) => scenario_edits(&output.scenario_fields, &values(output, &self.draft), edits),
-            None => edits,
-        };
-        if edits.is_empty() {
-            return;
-        }
-        let mut changes = Map::new();
-        for (name, value) in edits {
-            // An emptied field keeps what it holds, empty, until the run lands; then it shows what the run used. Forgot
-            // now, it would fill again from the result still shown, and keep the old value after the run (#327).
-            changes.insert(name.clone(), value);
-            let typed = self.inputs.typed(&name);
-            self.sent.insert(name, typed);
-        }
-        if self.hosted {
-            // One command for the pass's edits: the shell sends it on, and the run that follows lands the values.
-            self.commit(changes);
-            return;
-        }
-        self.draft.extend(changes);
-        self.start(true);
     }
 }
 
@@ -664,213 +648,6 @@ fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
             tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome."),
         )
         .show(ui);
-    }
-}
-
-/// The value a pack field has: the draft's, else the result's. A field the draft empties has none.
-fn current<'a>(name: &str, output: &'a Output, draft: &'a Map<String, Value>) -> Option<&'a Value> {
-    match draft.get(name) {
-        Some(Value::Null) => None,
-        Some(value) => Some(value),
-        None => output.scenario_pack.get(name),
-    }
-}
-
-/// The values the form has: the result's pack with the draft over it, less the fields the draft empties.
-fn values(output: &Output, draft: &Map<String, Value>) -> Value {
-    let mut values = output.scenario_pack.as_object().cloned().unwrap_or_default();
-    for (name, value) in draft {
-        if value.is_null() {
-            values.remove(name);
-        } else {
-            values.insert(name.clone(), value.clone());
-        }
-    }
-    Value::Object(values)
-}
-
-/// A field's `shown_when` as the shared forms read it. One `ops` would not write is read as no condition, so the field
-/// stays shown rather than hidden for a reason the person can't see.
-fn condition(wire: &ConditionOut) -> Option<Condition> {
-    let op = match wire.op.as_str() {
-        "eq" => CmpOp::Eq,
-        "ne" => CmpOp::Ne,
-        "lt" => CmpOp::Lt,
-        "le" => CmpOp::Le,
-        "gt" => CmpOp::Gt,
-        "ge" => CmpOp::Ge,
-        _ => return None,
-    };
-    let value = match &wire.value {
-        Value::Number(n) => FieldValue::Number(n.as_f64()?),
-        Value::Bool(b) => FieldValue::Bool(*b),
-        Value::String(code) => FieldValue::Choice(code.clone()),
-        _ => return None,
-    };
-    Some(Condition { field: wire.field.clone(), op, value })
-}
-
-/// Whether a field's condition holds for the values the form has, by the rules the other pack forms use.
-fn shown(field: &FieldOut, values: &Value) -> bool {
-    field.shown_when.as_ref().and_then(condition).is_none_or(|c| holds(&c, values))
-}
-
-/// The edits the scenario's form sends once `edits` are made to `values`, as every pack form does (#219, #262): an edit
-/// to a field the values no longer show is dropped, and a field they hide that holds a value comes back as `null`, for
-/// the pack to have no value for it.
-pub fn scenario_edits(fields: &[FieldOut], values: &Value, edits: Vec<(String, Value)>) -> Vec<(String, Value)> {
-    let conditions: Vec<(String, Option<Condition>)> =
-        fields.iter().map(|f| (f.name.clone(), f.shown_when.as_ref().and_then(condition))).collect();
-    let conditions: Vec<(&str, Option<&Condition>)> =
-        conditions.iter().map(|(name, c)| (name.as_str(), c.as_ref())).collect();
-    settled_by(&conditions, values, edits)
-}
-
-/// The scenario's pack fields, one control each, generated from the pack's field set (docs/07 §11.3).
-fn scenario_form(
-    ui: &mut Ui,
-    output: &Output,
-    draft: &Map<String, Value>,
-    inputs: &mut Buffers,
-    filled: &mut BTreeMap<String, Typed>,
-    edits: &mut Vec<(String, Value)>,
-) {
-    if output.scenario_fields.is_empty() {
-        return;
-    }
-    outline::subheading(ui, tr("Choices for this plan"));
-    // A choice that names a person offers the household's people by name (#434).
-    inputs.offer_people(output.people.iter().map(|p| (p.id.clone(), p.name.clone())));
-    let values = values(output, draft);
-    let (advanced, basic): (Vec<&FieldOut>, Vec<&FieldOut>) =
-        output.scenario_fields.iter().filter(|f| shown(f, &values)).partition(|f| f.advanced);
-    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-        for field in &basic {
-            field_control(ui, field, current(&field.name, output, draft), &output.currency, inputs, filled, edits);
-        }
-    });
-    // The advanced fields after the basic ones, folded away as on every other pack form (§11.3, #428).
-    if !advanced.is_empty() {
-        let held = |edits: &[(String, Value)], inputs: &Buffers| {
-            let alerted = advanced.iter().any(|f| inputs.alert_of(&f.name).is_some());
-            let valued = advanced.iter().any(|f| {
-                let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
-                edited.unwrap_or_else(|| current(&f.name, output, draft).is_some_and(|v| !v.is_null()))
-            });
-            Holds { any: valued || alerted, alerted }
-        };
-        // Keyed by the scenario, so a fold left closed in one is not carried to another, and apart from every field,
-        // whose key is its name.
-        let key = format!("#{}", output.scenario.id);
-        let more = advanced_fold(ui, &key, tr("Advanced"), &held, inputs, |ui, inputs| {
-            let mut more = Vec::new();
-            for field in &advanced {
-                field_control(
-                    ui,
-                    field,
-                    current(&field.name, output, draft),
-                    &output.currency,
-                    inputs,
-                    filled,
-                    &mut more,
-                );
-            }
-            more
-        });
-        edits.extend(more);
-    }
-}
-
-/// The control of one pack field. A number is drawn by the shared fields ([`number_field_at`]), so a value outside the
-/// field's range, a fraction in a whole-number field and an emptied field that needs a value are refused as every form
-/// refuses them: said beside the field and announced, with nothing committed (C9, #327).
-fn field_control(
-    ui: &mut Ui,
-    field: &FieldOut,
-    value: Option<&Value>,
-    currency: &str,
-    inputs: &mut Buffers,
-    filled: &mut BTreeMap<String, Typed>,
-    edits: &mut Vec<(String, Value)>,
-) {
-    let label = tr_text(&field.label);
-    let number = value.and_then(Value::as_f64);
-    let unit = field.unit.as_deref().map(tr_text);
-    let kind = match field.kind.as_str() {
-        "rate" => Some(Number::Percent),
-        "money" => Some(Number::Money(currency)),
-        "integer" => Some(Number::Whole(unit.as_deref())),
-        _ => None,
-    };
-    if let Some(kind) = kind {
-        // A rate with no range of its own takes a share from none to all of it, as it always has on this screen.
-        let (min, max) = match kind {
-            Number::Percent => (field.min.or(Some(0.0)), field.max.or(Some(1.0))),
-            _ => (field.min, field.max),
-        };
-        let help = field.help.as_deref().map(tr_text);
-        let mut input = NumberInput::new(&label, &field.name, number, kind).range(min, max);
-        if let Some(help) = &help {
-            input = input.help(help);
-        }
-        if field.required {
-            input = input.required();
-        }
-        // A field with nothing typed is filled from the value in force as it is drawn.
-        let empty = inputs.typed(&field.name) == Typed::default();
-        let committed = number_field_at(ui, inputs, input).0;
-        if empty {
-            filled.insert(field.name.clone(), inputs.typed(&field.name));
-        }
-        if let Some(v) = committed {
-            let v = match (v, kind) {
-                (None, _) => Value::Null,
-                (Some(v), Number::Whole(_)) => json!(v.round() as i64),
-                (Some(v), _) => json!(v),
-            };
-            edits.push((field.name.clone(), v));
-        }
-        return;
-    }
-    match field.kind.as_str() {
-        "bool" => {
-            let mut on = value.and_then(Value::as_bool).unwrap_or(false);
-            let out = Checkbox::new(Bind::bound(&mut on)).label(label).show(ui);
-            if let Some(v) = out.events.committed() {
-                edits.push((field.name.clone(), json!(*v)));
-            }
-            if let Some(help) = &field.help {
-                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
-            }
-        }
-        "choice" if !field.choices.is_empty() => {
-            let entries: Vec<Entry<String>> =
-                field.choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label))).collect();
-            let now = value.and_then(Value::as_str).unwrap_or_default().to_owned();
-            if let Some(code) = choice(ui, &label, now, &entries) {
-                edits.push((field.name.clone(), json!(code)));
-            }
-            if let Some(help) = &field.help {
-                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
-            }
-        }
-        "person" => {
-            if let Some(v) =
-                person_field(ui, &label, &field.name, value.and_then(Value::as_str), field.required, inputs)
-            {
-                edits.push((field.name.clone(), v));
-            }
-            if let Some(help) = &field.help {
-                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
-            }
-        }
-        _ => {
-            // Dates, text, groups and a choice with no options have no control here yet: say so rather than hide them (rule
-            // 15).
-            Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
-                .shade(Shade::Muted)
-                .show(ui);
-        }
     }
 }
 
@@ -999,15 +776,8 @@ pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &Te
 #[cfg(test)]
 mod tests {
     use super::ProjectionScreen;
-    use crate::i18n::set_lang;
-    use craft::egui::{Key, Modifiers, vec2};
-    use craft::ui::runtime::frame::take_output;
-    use craft::ui::testing::Fixture;
-    use retirecraft_ops::project::FieldOut;
     use retirecraft_ops::project::MAX_PATHS;
     use retirecraft_ops::{Session, sample};
-    use std::cell::RefCell;
-    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -1033,61 +803,5 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(Arc::strong_count(&control), 1, "the run's thread ends once cancelled");
-    }
-
-    /// A money or whole-number choice typed outside its range, or a fraction in a whole-number one, and left with Tab is
-    /// refused as every other form refuses it: nothing is committed or run, and the field says why beside it and
-    /// announces it, once (C9, #327). No pack has such a scenario choice yet, so the test gives the result one; the
-    /// private result is reached here for that.
-    #[test]
-    fn a_money_or_whole_number_choice_out_of_its_range_is_refused_said_and_announced_once() {
-        set_lang(craft::i18n::Lang::EN);
-        for (kind, label, max, typed, said_word) in [
-            ("money", "Yearly gift", 100.0, "150", "outside what Yearly gift takes"),
-            ("integer", "Age it stops", 120.0, "130", "outside what Age it stops takes"),
-            ("integer", "Age it stops", 120.0, "70.5", "Age it stops takes whole numbers only"),
-        ] {
-            let session = Session::without_store();
-            session.hold(sample::household().unwrap()).unwrap();
-            let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
-            screen.set_paths(40);
-            screen.wait();
-            let field = FieldOut {
-                name: "choice".to_owned(),
-                label: label.to_owned(),
-                kind: kind.to_owned(),
-                min: Some(0.0),
-                max: Some(max),
-                required: false,
-                advanced: false,
-                regions: Vec::new(),
-                choices: Vec::new(),
-                fields: Vec::new(),
-                shown_when: None,
-                help: None,
-                unit: None,
-            };
-            screen.output.as_mut().unwrap().scenario_fields.push(field);
-            let screen = Rc::new(RefCell::new(screen));
-            let shown = screen.clone();
-            let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-            window.window(vec2(1000.0, 1400.0)).idle(4);
-            let field = window.by_label(label).unwrap();
-            window.click(&field);
-            window.key(Key::A, Modifiers::COMMAND).type_text(typed);
-            take_output(window.ctx());
-            window.key(Key::Tab, Modifiers::NONE);
-            let mut said = take_output(window.ctx()).announcements;
-            for _ in 0..6 {
-                window.frame(vec![]);
-                said.extend(take_output(window.ctx()).announcements);
-            }
-            let screen = screen.borrow();
-            assert!(!screen.running() && screen.draft.is_empty(), "{typed} in {kind}: nothing is committed or run");
-            let refused: Vec<&String> = said.iter().filter(|s| s.contains(said_word)).collect();
-            assert_eq!(refused.len(), 1, "{typed} in {kind}: the refusal is announced, once: {said:?}");
-            let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
-            assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
-        }
     }
 }

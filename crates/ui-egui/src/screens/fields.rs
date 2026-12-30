@@ -640,8 +640,8 @@ fn settled(fields: &FieldSet, values: &Value, edits: Vec<(String, Value)>) -> Ve
 }
 
 /// [`settled`] for a form whose fields are given as each one's name and the condition that shows it, if any: an
-/// emptied field comes back as `null`, which the caller reads as "remove". The scenario's form on the projection
-/// screen, whose fields come from `ops` in another shape, uses it too (#262).
+/// emptied field comes back as `null`, which the caller reads as "remove". It is public so a form whose fields come
+/// from `ops` in another shape can use it, and its rules are tested apart from a form (#262).
 pub fn settled_by(
     fields: &[(&str, Option<&Condition>)],
     values: &Value,

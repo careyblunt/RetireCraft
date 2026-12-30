@@ -1121,7 +1121,7 @@ fn pack_with_rate(session: &Session, household: &str, rate: f64) -> Result<Value
     Ok(pack)
 }
 
-/// Commits a change of the current scenario's tax rate, as the Overview's form does.
+/// Commits a change of the current scenario's tax rate through `set_scenario_pack`, as Plans' form and the CLI do.
 fn pack_edit(model: &mut ShellModel, rate: f64) -> Result<Committed, retirecraft_ops::OpError> {
     let household = model.household().unwrap_or_default().to_owned();
     let pack = pack_with_rate(model.session(), &household, rate)?;
@@ -1463,39 +1463,26 @@ fn overview_window() -> Result<Opened, Box<dyn std::error::Error>> {
     Ok((dir, window, shell))
 }
 
+/// A rate set through `set_scenario_pack`, the command the CLI and MCP send and Plans' form sends, is journalled: Undo and
+/// Redo take it back and make it again, outside the what-if mode. Overview has no field for it (#561).
 #[test]
-fn a_rate_typed_on_overview_is_a_journalled_command_outside_the_mode() {
-    let (_dir, mut window, shell) = overview_window().expect("the stored household on Overview");
+fn a_rate_set_through_the_command_is_journalled_and_undo_and_redo_take_it_back_and_make_it_again() {
+    let (_dir, _window, shell) = overview_window().expect("the stored household on Overview");
     let original = rate_of(shell.borrow().model.session(), "first", sample::SCENARIO);
-    let type_rate = |window: &mut Fixture, text: &str| {
-        let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the rate field") };
-        window.click(&field);
-        window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).idle(3);
-    };
-    type_rate(&mut window, "35");
+    let set = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(matches!(set, Ok(Committed::Applied { .. })), "{set:?}");
     let rate = || rate_of(shell.borrow().model.session(), "first", sample::SCENARIO);
-    assert_eq!(rate(), Some(json!(0.35)), "the commit reached the session");
+    assert_eq!(rate(), Some(json!(0.35)), "the command reached the session");
     assert!(shell.borrow().model.unsaved(), "the household is unsaved");
     shell.borrow_mut().model.apply(Intent::Undo);
     assert_eq!(rate(), original, "undo reverts it");
     shell.borrow_mut().model.apply(Intent::Redo);
     assert_eq!(rate(), Some(json!(0.35)), "redo makes it again");
-    // The same value again changes nothing, so one undo goes back past it to the value before.
-    window.idle(3);
-    type_rate(&mut window, "35");
+    // The same value again journals nothing, so one Undo still takes the rate back.
+    let again = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(again.is_ok(), "{again:?}");
     shell.borrow_mut().model.apply(Intent::Undo);
-    assert_eq!(rate(), original, "the repeated commit made no journal entry");
-}
-
-#[test]
-fn a_drag_on_the_rate_commits_once_on_release() {
-    let (_dir, mut window, shell) = overview_window().expect("the stored household on Overview");
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the rate field") };
-    let at = field.rect.center();
-    window.drag_hold_at(at, vec2(30.0, 0.0)).idle(2);
-    assert_eq!(shell.borrow().model.session().can_undo_redo(), (false, false), "nothing is committed mid-drag");
-    window.release_at(at + vec2(30.0, 0.0)).idle(3);
-    assert_eq!(shell.borrow().model.session().can_undo_redo(), (true, false), "the release commits it");
+    assert_eq!(rate(), original, "the unchanged value added no step to undo");
 }
 
 /// The flat tax rate the Overview's shown result ran with.
@@ -1515,51 +1502,32 @@ fn draw_until_run_with(window: &mut Fixture, shell: &RefCell<Shell>, rate: &Opti
     landed
 }
 
-/// Whether the Overview's Flat tax rate field shows the rate `shown` and not `not`, with what it shows.
-fn rate_field_shows(window: &Fixture, shown: &Option<Value>, not: &Option<Value>) -> (bool, Option<String>) {
-    let whole = |rate: &Option<Value>| rate.as_ref().and_then(Value::as_f64).map(|r| (r * 100.0).round().to_string());
-    let value = window.by_label("Flat tax rate").and_then(|f| window.tree().value_of(f.node).map(str::to_owned));
-    let ok = match (whole(shown), whole(not), value.as_deref()) {
-        (Some(shown), Some(not), Some(v)) => v.contains(&shown) && !v.contains(&not),
-        _ => false,
-    };
-    (ok, value)
-}
-
-/// In the what-if mode, the shell's Undo and Redo take back and make again a rate typed on Overview, and the field
-/// shows the rate in force after each, not the one shown before (#340, AGENTS 15).
+/// In the what-if mode, the shell's Undo and Redo take back and make again a rate set through the command, and the Overview runs
+/// with the rate in force after each, not the one shown before (#340, AGENTS 15).
 #[test]
-fn in_the_what_if_mode_undo_and_redo_leave_the_rate_field_showing_the_rate_in_force() {
+fn in_the_what_if_mode_undo_and_redo_run_the_overview_with_the_rate_in_force() {
     let (mut window, shell) = landed_window(View::Overview);
     shell.borrow_mut().model.apply(Intent::SetWhatIf(true));
     let before = overview_rate(&shell);
     let typed = Some(json!(0.35));
-    assert!(before.is_some() && before != typed, "the sample's rate is not the one typed: {before:?}");
+    assert!(before.is_some() && before != typed, "the sample's rate is not the one set: {before:?}");
     assert!(draw_until_run_with(&mut window, &shell, &before), "the what-if run lands");
-    let (ok, value) = rate_field_shows(&window, &before, &typed);
-    assert!(ok, "the field shows the rate in force: {value:?}");
 
-    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the rate field") };
-    window.click(&field);
-    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(3);
+    let held = pack_edit(&mut shell.borrow_mut().model, 0.35);
+    assert!(matches!(held, Ok(Committed::Held(1))), "{held:?}");
+    window.idle(3);
     assert_eq!(shell.borrow().model.what_if_edits().len(), 1, "the edit is held");
-    assert!(draw_until_run_with(&mut window, &shell, &typed), "the run with the typed rate lands");
-    let (ok, value) = rate_field_shows(&window, &typed, &before);
-    assert!(ok, "the field shows the typed rate: {value:?}");
+    assert!(draw_until_run_with(&mut window, &shell, &typed), "the run with the set rate lands");
 
     let Some(undo) = window.by_label("Undo") else { panic!("the top bar has Undo") };
     window.click(&undo).idle(2);
     assert!(shell.borrow().model.what_if_edits().is_empty(), "Undo takes back the held edit");
     assert!(draw_until_run_with(&mut window, &shell, &before), "the run after Undo has the rate before");
-    let (ok, value) = rate_field_shows(&window, &before, &typed);
-    assert!(ok, "the field shows the rate in force after Undo: {value:?}");
 
     let Some(redo) = window.by_label("Redo") else { panic!("the top bar has Redo") };
     window.click(&redo).idle(2);
     assert_eq!(shell.borrow().model.what_if_edits().len(), 1, "Redo makes the edit again");
-    assert!(draw_until_run_with(&mut window, &shell, &typed), "the run after Redo has the typed rate");
-    let (ok, value) = rate_field_shows(&window, &typed, &before);
-    assert!(ok, "the field shows the rate in force after Redo: {value:?}");
+    assert!(draw_until_run_with(&mut window, &shell, &typed), "the run after Redo has the set rate");
 }
 
 #[test]

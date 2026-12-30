@@ -16,6 +16,7 @@ pub(crate) mod run_guard;
 pub mod screens;
 pub mod sentences;
 pub mod shell;
+pub mod tile;
 pub mod uncertainty;
 
 pub use projection::ProjectionScreen;
