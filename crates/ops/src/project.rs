@@ -46,6 +46,19 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
      shortfall for each tax year on the deterministic path, with each tax year's net worth in parts \
      (`accounts`, `properties` and `debts`: each one's id and amount at the year's end; their names are in the \
      top-level lists of the same names), the figures' tax years and sources, the warnings and the disclaimer. \
+     Its `summary` also has key figures of the deterministic path, in the output's money (#638). \
+     `retirement_cover_years`: the accounts' total (no property or debts) at the start of the first full tax year in \
+     which everyone has retired, divided by that year's spending; a household already retired takes its first full \
+     year; null when nobody has a retirement, someone living retires only at or after the plan's end, no full tax year \
+     follows the last retirement, or that year's spending is 0. \
+     `withdrawals_exceed_income`: the first tax year in which withdrawals from accounts are larger than the year's \
+     income, that is `explain_year`'s `income.total` (streams, plus one-off lump sums from events and entitlements; \
+     never withdrawals or growth); null if never. \
+     `largest_withdrawal`: the largest yearly total withdrawn from accounts and its tax year; null when nothing is \
+     withdrawn. \
+     `at_milestones`: net worth at the end of the tax year of each person's retirement (not for someone who dies \
+     before retiring), of the first assumed death and of the plan's end, in tax-year order, each with its `kind`, its \
+     `person` where there is one and its `tax_year`. \
      Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
      simulated paths that last to the end of the plan, the share of those with a spending cut, and net-worth \
      percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. A run that \
@@ -286,6 +299,62 @@ pub struct Summary {
     pub first_shortfall: Option<TaxYear>,
     /// Tax over the whole projection.
     pub total_tax: f64,
+    /// How many years of spending the accounts alone would cover when everyone has retired (#638): the accounts' total
+    /// at the start of the first full tax year in which every person has retired, divided by that year's spending.
+    /// Property and debts are not counted. A household already retired at the plan's start takes its first full year.
+    /// `None` when nobody has a retirement, when someone living retires only at or after the plan's end, when no full
+    /// tax year follows the last retirement, or when that year's spending is 0. A person who dies before retiring is
+    /// not waited for. A number of years, not money.
+    #[serde(default)]
+    pub retirement_cover_years: Option<f64>,
+    /// The first tax year in which the withdrawals from accounts are larger than the year's income (#638): the income
+    /// is the period's `income`, as `explain_year`'s `income.total`: streams (pay, pensions, benefits), plus one-off
+    /// lump sums from events and entitlements; not withdrawals or investment growth. `None` if that never happens.
+    #[serde(default)]
+    pub withdrawals_exceed_income: Option<TaxYear>,
+    /// The largest yearly total withdrawn from accounts, and its tax year (#638); the earliest if several tie. `None`
+    /// when nothing is withdrawn. In the output's money.
+    #[serde(default)]
+    pub largest_withdrawal: Option<YearAmount>,
+    /// Net worth at each person's retirement within the plan, at the first assumed death and at the plan's end, in tax
+    /// year order (#638). Each is the net worth at the end of the tax year the milestone falls in, as `periods` shows
+    /// it. In the output's money.
+    #[serde(default)]
+    pub at_milestones: Vec<Milestone>,
+}
+
+/// An amount in one tax year (#638).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct YearAmount {
+    /// The tax year.
+    pub tax_year: TaxYear,
+    /// The amount, in the output's money.
+    pub amount: f64,
+}
+
+/// What a milestone is (#638).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MilestoneKind {
+    /// A person's retirement.
+    Retirement,
+    /// The first assumed death.
+    FirstDeath,
+    /// The end of the plan.
+    End,
+}
+
+/// Net worth at a milestone of the plan (#638).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Milestone {
+    /// What the milestone is.
+    pub kind: MilestoneKind,
+    /// The person it is about; `None` for the end of the plan.
+    pub person: Option<Named>,
+    /// The tax year it falls in.
+    pub tax_year: TaxYear,
+    /// Net worth at the end of that tax year, in the output's money.
+    pub net_worth: f64,
 }
 
 /// A comparison in a field's `shown_when`.
@@ -548,6 +617,7 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
     let digits = i32::from(currency.minor_digits());
     let words = Words::of_run(jurisdiction, &plan, run.periods());
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
+    crate::key_figures::fill(&mut out.summary, &run, &projection, jurisdiction, real, digits)?;
     let warnings = words.all(figure_warnings.iter().chain(&projection.warnings));
     out.method = method;
     let names = PartNames::of(&plan);
@@ -797,6 +867,11 @@ fn output(
         end_net_worth: periods.last().map_or(0.0, |p| p.net_worth),
         first_shortfall: periods.iter().find(|p| p.shortfall > 0.0).map(|p| tax_year(pack, p.tax_year)),
         total_tax: round(periods.iter().map(|p| p.taxes).sum(), digits),
+        // The key figures (#638) need the run's plan, so `run_warned` fills them in.
+        retirement_cover_years: None,
+        withdrawals_exceed_income: None,
+        largest_withdrawal: None,
+        at_milestones: Vec::new(),
     };
     let figures_out = figures_out(pack, figures, projection.figures_edited);
     Ok(Output {

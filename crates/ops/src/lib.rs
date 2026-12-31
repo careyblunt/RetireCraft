@@ -21,6 +21,7 @@ pub mod figures;
 pub mod history;
 pub mod households;
 pub mod import;
+mod key_figures;
 pub mod pack_lists;
 pub mod packs;
 pub mod project;
