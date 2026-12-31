@@ -12,17 +12,19 @@
 //! | Inflation and returns | `set_assumptions` |
 //! | Country rules for this plan | `set_scenario_pack` |
 //! | Moves between regions | `set_moves` |
-//! | Try a change | `set_policy`, `update_stream` and `set_assumptions`, held on the what-if copy |
+//! | Try a change | `set_policy`, `update_stream`, `set_assumptions` and `add_event`, `update_event` or `remove_event` (Stop saving from…), held on the what-if copy |
 //!
 //! "Try a change" holds [`TryDraft`], one field for each change it can try, so another is added as another field of
 //! the draft, another control in its view and another step of its confirm.
 
 use super::super::common::{Names, boundary_words, people_names};
 use super::super::data::{Assumptions, RegionMoveData};
+use super::super::stop_saving::{self, Outcome as Stopped};
 use super::super::task::{TaskPlace, TileStatus};
 use super::{MoveDraft, PersonDates, ScenariosModel};
 use crate::i18n::{tr, trf, trn};
 use crate::shell::model::create::{Figure, Figures, asked};
+use crate::shell::results::Month;
 use crate::shell::{Intent, ShellModel};
 use retirecraft_ops::Assumption;
 use serde_json::Value;
@@ -134,6 +136,10 @@ pub struct TryDraft {
     pub spending: f64,
     /// The shift of every mean return from the saved one.
     pub shift: f64,
+    /// The month every contribution stops from ("Stop saving from…"); `None` when they do not stop.
+    pub stop: Option<Month>,
+    /// The stop held leaves out an account that has a contribution now, and the confirm is to bring it up to date.
+    pub refresh_stop: bool,
 }
 
 /// What an open task's fields hold.
@@ -239,7 +245,13 @@ impl ScenariosModel {
                 .then(|| PlanDraft::Moves(MovesDraft { moves: plan.moves.clone(), new: MoveDraft::default() })),
             PlanTaskKind::Try => self.sliders().map(|s| {
                 let ages = s.ages.iter().map(|a| (a.person.clone(), a.age)).collect();
-                PlanDraft::Try(TryDraft { ages, spending: s.spending, shift: s.return_shift })
+                PlanDraft::Try(TryDraft {
+                    ages,
+                    spending: s.spending,
+                    shift: s.return_shift,
+                    stop: self.stopped(),
+                    refresh_stop: false,
+                })
             }),
         }
     }
@@ -309,6 +321,7 @@ impl ScenariosModel {
         });
         // A problem the hub showed is not the task's.
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Takes what the open task's fields hold. What was said about the draft before no longer stands once the user
@@ -320,6 +333,20 @@ impl ScenariosModel {
         }
         if task.draft != draft {
             self.problem = None;
+            self.stop_problem = None;
+        }
+        // Emptying the month, by keyboard or with "Don't stop saving", is said, and what it does with it.
+        if let (PlanDraft::Try(was), PlanDraft::Try(now)) = (&task.draft, &draft)
+            && was.stop.is_some()
+            && now.stop.is_none()
+        {
+            self.said.push(tr("The month to stop saving from is empty. Confirm to take the stop back.").to_owned());
+        }
+        if let (PlanDraft::Try(was), PlanDraft::Try(now)) = (&task.draft, &draft)
+            && now.refresh_stop
+            && !was.refresh_stop
+        {
+            self.said.push(tr("The change will cover every account when you confirm.").to_owned());
         }
         task.draft = draft;
     }
@@ -328,6 +355,7 @@ impl ScenariosModel {
     pub(super) fn close_task(&mut self) {
         self.task = None;
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Closes the task once the household, the plan or the what-if mode is another than the one it was opened in, and
@@ -338,6 +366,7 @@ impl ScenariosModel {
             self.said.push(said.to_owned());
             self.task = None;
             self.problem = None;
+            self.stop_problem = None;
         }
     }
 
@@ -354,13 +383,7 @@ impl ScenariosModel {
         }
         // The commits of a confirm refused partway are the task's own: it starts again from what they left.
         if self.task.as_ref().is_some_and(|t| t.rebase || t.confirming) {
-            let fresh = self.task.as_ref().and_then(|t| self.start_draft(t.kind()));
-            if let Some(task) = self.task.as_mut() {
-                task.rebase = false;
-                if let Some(fresh) = fresh {
-                    task.start = fresh;
-                }
-            }
+            self.rebase_task();
             return;
         }
         // What the task started from was changed elsewhere, by Undo, another screen or a command: what it holds is stale.
@@ -368,6 +391,19 @@ impl ScenariosModel {
             self.said.push(self.changed_text());
             self.task = None;
             self.problem = None;
+            self.stop_problem = None;
+        }
+    }
+
+    /// Takes what the plan holds now as what the open task started from, so what its own commits made is not taken for
+    /// a change elsewhere.
+    fn rebase_task(&mut self) {
+        let fresh = self.task.as_ref().and_then(|t| self.start_draft(t.kind()));
+        if let Some(task) = self.task.as_mut() {
+            task.rebase = false;
+            if let Some(fresh) = fresh {
+                task.start = fresh;
+            }
         }
     }
 
@@ -416,10 +452,14 @@ impl ScenariosModel {
         }
         if !done {
             // Steps that were taken before the refusal are the task's own commits.
-            if super::stamp(shell) != before
-                && let Some(open) = self.task.as_mut()
-            {
-                open.rebase = true;
+            // They are taken as the task's start at once, not left for a later read, so an Undo afterwards is a change
+            // elsewhere.
+            if super::stamp(shell) != before {
+                if let Some(open) = self.task.as_mut() {
+                    open.rebase = true;
+                }
+                self.refresh(shell);
+                self.rebase_task();
             }
             return;
         }
@@ -428,6 +468,7 @@ impl ScenariosModel {
         }
         self.task = None;
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Runs the commands of `task`, each only if it changes something. Whether none was refused.
@@ -540,7 +581,34 @@ impl ScenariosModel {
         if moved(draft.shift, start.shift) && !self.set_return(shell, draft.shift) {
             return false;
         }
+        if (draft.stop != start.stop || draft.refresh_stop) && !self.confirm_stop(shell, draft.stop) {
+            return false;
+        }
         true
+    }
+
+    /// Stops saving from the month the draft holds, or takes the stop back: one held event, changed or removed, never
+    /// a second. Whether nothing stood in the way.
+    fn confirm_stop(&mut self, shell: &mut ShellModel, stop: Option<Month>) -> bool {
+        let outcome = match stop {
+            Some(month) => stop_saving::stop_from(shell, month),
+            None => stop_saving::clear(shell),
+        };
+        // The commit is the task's own: read it, so the held month is the one the next step and the view see.
+        self.refresh(shell);
+        match outcome {
+            Stopped::Held(said) => {
+                self.said.push(said);
+                true
+            }
+            Stopped::Unchanged => true,
+            Stopped::Refused(why) => {
+                // Said beside the field and announced, not at the top of the task.
+                self.said.push(why.clone());
+                self.stop_problem = Some(why);
+                false
+            }
+        }
     }
 
     /// A move's point in words, as the household's people and milestones name it.

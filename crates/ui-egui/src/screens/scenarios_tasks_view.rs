@@ -11,8 +11,8 @@ use super::assumptions_view::{Fold, assumptions};
 use super::data::{PersonPolicyItem, Source};
 use super::event_fields::{Anchors, EditorState, point_field};
 use super::fields::{
-    Folded, Number, NumberInput, choice, choice_at, field_key, form, merged, month_field, number_field, pack_form_with,
-    reading_notices, text_field_at,
+    Folded, Number, NumberInput, choice, choice_at, field_key, form, merged, month_field, month_field_clearable,
+    number_field, pack_form_with, reading_notices, text_field_at,
 };
 use super::scenarios::{
     ManageDraft, MoveDraft, MovesDraft, PlanAssumption, PlanDraft, PlanTask, PlanTaskKind, RETIRE_FROM, RETIRE_TO,
@@ -118,7 +118,7 @@ pub(super) fn page(
             PlanDraft::Figures(draft) => figures(ui, model, state, &prefix, draft),
             PlanDraft::Rules(draft) => rules(ui, model, state, &prefix, draft),
             PlanDraft::Moves(draft) => moves(ui, model, state, &prefix, draft),
-            PlanDraft::Try(draft) => try_a_change(ui, model, draft),
+            PlanDraft::Try(draft) => try_a_change(ui, model, state, &prefix, draft),
         };
     });
     out.frame = Some(drawn);
@@ -508,8 +508,15 @@ fn moves(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &
 
 /// "Try a change": each person's retirement age, the spending and the return, as the what-if sliders. Another change
 /// to try is another control here, a field of [`TryDraft`] and a step of its confirm (`ScenariosModel::confirm_try`).
-fn try_a_change(ui: &mut Ui, model: &ScenariosModel, draft: &TryDraft) -> Fields {
+fn try_a_change(
+    ui: &mut Ui,
+    model: &ScenariosModel,
+    state: &mut EditorState,
+    prefix: &str,
+    draft: &TryDraft,
+) -> Fields {
     let Some(sliders) = model.sliders() else { return Fields::default() };
+    let buffers = &mut state.buffers;
     form(ui, SUBSECTION_LEVEL, tr("What to try"), |ui| {
         let mut out = Fields::default();
         let mut next = draft.clone();
@@ -577,7 +584,60 @@ fn try_a_change(ui: &mut Ui, model: &ScenariosModel, draft: &TryDraft) -> Fields
         if let Some(picked) = slider.inner.and_then(|s| s.events.committed().copied()) {
             next.shift = picked;
         }
-        // Another change to try goes here: a control, and the field of `TryDraft` it sets.
+        match model.stop_facts() {
+            Some(facts) if facts.offered() => {
+                let key = field_key(prefix, 1);
+                let lines = facts.lines();
+                let shown =
+                    month_field_clearable(ui, tr("Stop saving from"), buffers, &key, draft.stop, &lines.join(" "));
+                match shown.committed {
+                    Some(Some(month)) => next.stop = Some(month),
+                    // Emptied by keyboard: the same as "Don't stop saving".
+                    Some(None) => next.stop = None,
+                    None => {}
+                }
+                if let Some(problem) = model.stop_problem() {
+                    Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+                }
+                for line in &lines {
+                    Text::new(line.clone()).shade(Shade::Muted).show(ui);
+                }
+                if model.stop_stale() {
+                    Text::new(tr(
+                        "The change held leaves out an account that has a contribution now, so it does not stop every contribution.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                    if !draft.refresh_stop
+                        && flat::button(tr("Bring the change up to date"))
+                            .description(tr(
+                                "Stops the contributions to every account that has one, from the month held.",
+                            ))
+                            .show(ui)
+                            .clicks
+                            > 0
+                    {
+                        next.refresh_stop = true;
+                    }
+                }
+                if draft.stop.is_some()
+                    && flat::button(tr("Don't stop saving"))
+                        .description(tr("Takes the month out of this change, so contributions are not stopped."))
+                        .show(ui)
+                        .clicks
+                        > 0
+                {
+                    buffers.forget_date(&key);
+                    // The button is gone once the month is, so the focus goes to the field it belonged to.
+                    buffers.focus_on(&key);
+                    next.stop = None;
+                }
+            }
+            Some(facts) => {
+                Text::new(facts.none_line()).shade(Shade::Muted).show(ui);
+            }
+            None => {}
+        }
         if next != *draft {
             out.next = Some(PlanDraft::Try(next));
         }

@@ -66,6 +66,8 @@ pub struct Buffers {
     views: BTreeMap<String, ChartView>,
     /// Why a field's last typed value was not taken, by the field's key, until it is typed in again.
     alerts: BTreeMap<String, String>,
+    /// The month field that is to take the focus once it is drawn, by its key.
+    focus: Option<String>,
     /// The view model's revision the buffers were filled under.
     seen: u64,
     /// The keys of the money fields, whose text is written for a region.
@@ -94,6 +96,17 @@ struct Fold {
 }
 
 impl Buffers {
+    /// Puts the focus on the month field drawn under `key` once it is drawn.
+    pub fn focus_on(&mut self, key: &str) {
+        self.focus = Some(key.to_owned());
+    }
+
+    /// Forgets the date a field holds, so it shows what it is given again.
+    pub fn forget_date(&mut self, key: &str) {
+        self.dates.remove(key);
+        self.alerts.remove(key);
+    }
+
     /// Gives the household's people, each as their id and name in household order, to the pack fields that name a
     /// person (`FieldType::Person`, #434): such a field offers them by name and stores the id chosen. A screen that
     /// draws a form with one calls this first; until it does, the field says it can't be changed there (rule 15).
@@ -505,6 +518,37 @@ pub fn month_field(
     Some(Month { year: picked.0, month: picked.1 })
 }
 
+/// What a month field that can be emptied drew: the month typed when an edit commits, `Some(None)` when the field was
+/// emptied, and the id of the field, so the focus can be put on it.
+pub struct MonthDrawn {
+    /// What the edit committed.
+    pub committed: Option<Option<Month>>,
+    /// The field's id.
+    pub id: Option<Id>,
+}
+
+/// A month field labelled `label` that can be emptied: an emptied field commits `Some(None)`. `describe` is said with
+/// its help, as its description. The field takes the focus once when [`Buffers::focus_on`] named `key`.
+pub fn month_field_clearable(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<Month>,
+    describe: &str,
+) -> MonthDrawn {
+    let drawn = date_field_at(ui, label, buffers, key, current.map(|m| (m.year, m.month, None)), MONTH, describe);
+    let id = drawn.1;
+    if let Some(id) = id
+        && buffers.focus.as_deref() == Some(key)
+        && craft::ui::runtime::focus::request(ui.ctx(), craft::ui::runtime::focus::FocusTarget::Id(id))
+    {
+        buffers.focus = None;
+    }
+    let committed = drawn.0.map(|date| date.map(|(year, month, _)| Month { year, month }));
+    MonthDrawn { committed, id }
+}
+
 /// A date field labelled `label`, showing `current` (year, month, day) until picked; the date when an edit commits.
 pub fn day_field(
     ui: &mut Ui,
@@ -529,6 +573,23 @@ fn date_field(
     current: Option<(i32, u32, Option<u32>)>,
     precisions: &'static [DatePrecision],
 ) -> Option<(i32, u32, Option<u32>)> {
+    date_field_at(ui, label, buffers, key, current, precisions, "").0.flatten()
+}
+
+/// A date as year, month and, for a day, the day.
+type DateParts = (i32, u32, Option<u32>);
+
+/// [`date_field`] that says when the field was emptied (`Some(None)`) and gives the field's id; `describe` follows the
+/// help in the description.
+fn date_field_at(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<(i32, u32, Option<u32>)>,
+    precisions: &'static [DatePrecision],
+    describe: &str,
+) -> (Option<Option<DateParts>>, Option<Id>) {
     let picked = |(year, month, day): (i32, u32, Option<u32>)| {
         let month = u8::try_from(month).ok()?;
         Some(match day.and_then(|d| u8::try_from(d).ok()) {
@@ -552,13 +613,17 @@ fn date_field(
     } else {
         tr("Type it as YYYY-MM, for example 2035-09").to_owned()
     };
+    let tip = if describe.is_empty() { tip } else { format!("{tip} {describe}") };
     let out = labelled(label, alert.as_ref(), Some(&tip)).show(ui, |ui, _| {
         craft::ui::pickers::DatePicker::new(label.to_owned(), Bind::bound(value)).precisions(precisions).show(ui)
     });
-    let date = out.inner.and_then(|o| o.events.committed().copied()).flatten()?;
-    // A date picked again is no longer the one a problem was found with.
+    let id = out.inner.as_ref().map(|o| o.response.id);
+    let Some(committed) = out.inner.and_then(|o| o.events.committed().copied()) else { return (None, id) };
+    // A date picked again, or emptied, is no longer the one a problem was found with.
     buffers.alerts.remove(key);
-    Some((date.year, u32::from(date.month?), date.day.map(u32::from)))
+    let Some(date) = committed else { return (Some(None), id) };
+    let picked = date.month.map(|month| (date.year, u32::from(month), date.day.map(u32::from)));
+    (picked.map(Some), id)
 }
 
 /// A choice labelled `label` among `entries`, showing `current`; the value picked.

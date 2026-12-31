@@ -62,6 +62,7 @@ pub mod settings_view;
 pub mod spending;
 pub mod spending_run;
 pub mod spending_view;
+pub mod stop_saving;
 pub mod task;
 pub mod timeline;
 pub mod timeline_view;
