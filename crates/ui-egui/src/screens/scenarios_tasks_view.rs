@@ -11,8 +11,8 @@ use super::assumptions_view::{Fold, assumptions};
 use super::data::{PersonPolicyItem, Source};
 use super::event_fields::{Anchors, EditorState, point_field};
 use super::fields::{
-    Folded, Number, NumberInput, choice, choice_at, field_key, form, merged, month_field, number_field, pack_form_with,
-    reading_notices, text_field_at,
+    Folded, Number, NumberInput, choice, choice_at, field_key, form, merged, month_field, month_field_clearable,
+    number_field, pack_form_with, reading_notices, text_field_at,
 };
 use super::scenarios::{
     ManageDraft, MoveDraft, MovesDraft, PlanAssumption, PlanDraft, PlanTask, PlanTaskKind, RETIRE_FROM, RETIRE_TO,
@@ -587,25 +587,54 @@ fn try_a_change(
         match model.stop_facts() {
             Some(facts) if facts.offered() => {
                 let key = field_key(prefix, 1);
-                if let Some(month) = month_field(ui, tr("Stop saving from"), buffers, &key, draft.stop) {
-                    next.stop = Some(month);
+                let lines = facts.lines();
+                let shown =
+                    month_field_clearable(ui, tr("Stop saving from"), buffers, &key, draft.stop, &lines.join(" "));
+                match shown.committed {
+                    Some(Some(month)) => next.stop = Some(month),
+                    // Emptied by keyboard: the same as "Don't stop saving".
+                    Some(None) => next.stop = None,
+                    None => {}
                 }
-                for line in facts.lines() {
-                    Text::new(line).shade(Shade::Muted).show(ui);
+                if let Some(problem) = model.stop_problem() {
+                    Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+                }
+                for line in &lines {
+                    Text::new(line.clone()).shade(Shade::Muted).show(ui);
+                }
+                if model.stop_stale() {
+                    Text::new(tr(
+                        "The change held leaves out an account that has a contribution now, so it does not stop every contribution.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                    if !draft.refresh_stop
+                        && flat::button(tr("Bring the change up to date"))
+                            .description(tr(
+                                "Stops the contributions to every account that has one, from the month held.",
+                            ))
+                            .show(ui)
+                            .clicks
+                            > 0
+                    {
+                        next.refresh_stop = true;
+                    }
                 }
                 if draft.stop.is_some()
                     && flat::button(tr("Don't stop saving"))
-                        .description(tr("Takes the stop back, so the plan saves as it did."))
+                        .description(tr("Takes the month out of this change, so contributions are not stopped."))
                         .show(ui)
                         .clicks
                         > 0
                 {
                     buffers.forget_date(&key);
+                    // The button is gone once the month is, so the focus goes to the field it belonged to.
+                    buffers.focus_on(&key);
                     next.stop = None;
                 }
             }
-            Some(_) => {
-                Text::new(super::stop_saving::Facts::none_to_stop()).shade(Shade::Muted).show(ui);
+            Some(facts) => {
+                Text::new(facts.none_line()).shade(Shade::Muted).show(ui);
             }
             None => {}
         }

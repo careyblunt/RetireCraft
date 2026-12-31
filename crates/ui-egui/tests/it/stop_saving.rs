@@ -139,7 +139,7 @@ fn a_plan_with_no_contributions_says_so_and_holds_no_change() -> Got<()> {
     let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": UK }))?;
     let accounts = household["household"]["scenarios"][0]["accounts"].as_object().cloned().unwrap_or_default();
     for (id, mut policy) in accounts {
-        policy["contributions"] = json!([]);
+        put(&mut policy, "contributions", json!([]));
         let args = json!({ "household": UK, "scenario": plan(&shell), "kind": "account", "id": id, "policy": policy });
         shell.command(retirecraft_ops::scenarios::SET_POLICY, args)?;
     }
@@ -148,7 +148,7 @@ fn a_plan_with_no_contributions_says_so_and_holds_no_change() -> Got<()> {
     assert!(facts.lines().is_empty());
     assert!(facts.event(FROM).is_none());
     let outcome = stop_saving::stop_from(&mut shell, FROM);
-    assert_eq!(outcome, Outcome::Refused(Facts::none_to_stop()));
+    assert_eq!(outcome, Outcome::Refused(facts.none_line()));
     assert!(!shell.what_if(), "no mode was started for a change that does nothing");
     assert!(shell.what_if_edits().is_empty());
     Ok(())
@@ -299,7 +299,7 @@ fn cancelling_after_choosing_a_month_asks_first() -> Got<()> {
 
 #[test]
 fn a_plan_with_no_contributions_says_so_in_the_task_and_offers_no_month() -> Got<()> {
-    let (_dir, mut window, _shell) = window_after(|shell| {
+    let (_dir, mut window, shell) = window_after(|shell| {
         let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": UK }));
         let accounts = household
             .ok()
@@ -307,14 +307,304 @@ fn a_plan_with_no_contributions_says_so_in_the_task_and_offers_no_month() -> Got
             .unwrap_or_default();
         let plan = shell.scenario().unwrap_or_default().to_owned();
         for (id, mut policy) in accounts {
-            policy["contributions"] = json!([]);
+            put(&mut policy, "contributions", json!([]));
             let args = json!({ "household": UK, "scenario": plan, "kind": "account", "id": id, "policy": policy });
             let _ = shell.command(retirecraft_ops::scenarios::SET_POLICY, args);
         }
     })?;
     open_task(&mut window, PlanTaskKind::Try)?;
     assert!(window.by_label("Stop saving from").is_none(), "no month control");
-    let said = window.texts().iter().any(|t| t.text == Facts::none_to_stop());
+    let line = screen(&shell.borrow().model).stop_facts().map(Facts::none_line).unwrap_or_default();
+    let said = window.texts().iter().any(|t| t.text == line);
     assert!(said, "the sentence is shown");
+    Ok(())
+}
+
+// ---- the plan's own events and policies ----
+
+use retirecraft_ui::screens::common::new_id;
+use retirecraft_ui::screens::stop_saving::state_of;
+
+/// The current plan's JSON, as saved or on the what-if copy: the shell's session when the mode is off.
+fn plan_json(shell: &ShellModel) -> Got<Value> {
+    let reading = retirecraft_ui::screens::common::read_household(shell)?;
+    let id = plan(shell);
+    // Read the raw household, which keeps every field, from the session the screens read.
+    let raw = call(&reading.session, retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": UK }))?;
+    raw.pointer("/household/scenarios")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(id.as_str())))
+        .cloned()
+        .ok_or_else(|| "the plan".into())
+}
+
+/// The policy of each account of the plan, by account id.
+fn policies(shell: &ShellModel) -> Got<Vec<(String, Value)>> {
+    let plan = plan_json(shell)?;
+    Ok(plan
+        .get("accounts")
+        .and_then(Value::as_object)
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default())
+}
+
+/// Sets the policy of account `id` of the plan, as an edit: held in the what-if mode, made for real outside it.
+fn set_policy(shell: &mut ShellModel, id: &str, policy: Value) -> Got<()> {
+    let args = json!({ "household": UK, "scenario": plan(shell), "kind": "account", "id": id, "policy": policy });
+    shell.command(retirecraft_ops::scenarios::SET_POLICY, args)?;
+    Ok(())
+}
+
+/// Leaves only the first account that has a contribution with one, and no employer or one-time money anywhere:
+/// returns its id and the contribution.
+fn one_contributor(shell: &mut ShellModel) -> Got<(String, Value)> {
+    let mut kept = None;
+    for (id, mut policy) in policies(shell)? {
+        let contribution = policy.pointer("/contributions/0").cloned();
+        let keep = kept.is_none() && contribution.is_some();
+        if keep {
+            kept = contribution.map(|c| (id.clone(), c));
+        } else {
+            put(&mut policy, "contributions", json!([]));
+        }
+        put(&mut policy, "employer", Value::Null);
+        put(&mut policy, "one_time", json!([]));
+        set_policy(shell, &id, policy)?;
+    }
+    kept.ok_or_else(|| "an account with a contribution".into())
+}
+
+/// Sets field `key` of the JSON object `value`.
+fn put(value: &mut Value, key: &str, to: Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.insert(key.to_owned(), to);
+    }
+}
+
+fn user_event(start: Value, factor: f64, account: &str) -> Value {
+    json!({ "id": EVENT_ID, "name": "My own pause", "category": "Other", "about": null, "start": start, "end": null,
+        "effects": [{ "ScaleContribution": { "account": account, "factor": factor } }], "note": "" })
+}
+
+fn add_event(shell: &mut ShellModel, event: Value) -> Got<()> {
+    let args = json!({ "household": UK, "scope": "scenario", "scenario": plan(shell), "event": event });
+    shell.command(events::ADD_EVENT, args)?;
+    Ok(())
+}
+
+fn event_ids(shell: &ShellModel) -> Got<Vec<String>> {
+    let reading = retirecraft_ui::screens::common::read_household(shell)?;
+    let listed = call(&reading.session, events::LIST_EVENTS, json!({ "household": UK, "scenario": plan(shell) }))?;
+    Ok(listed
+        .get("events")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter().filter_map(|r| r.pointer("/event/id").and_then(Value::as_str).map(str::to_owned)).collect()
+        })
+        .unwrap_or_default())
+}
+
+#[test]
+fn the_changes_id_can_never_be_one_an_event_named_by_the_user_gets() {
+    assert!(EVENT_ID.chars().any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')));
+    for name in ["Stop saving", "stop_saving", "STOP SAVING", "stop-saving", "stop.saving"] {
+        assert_ne!(new_id(name, &[]), EVENT_ID, "{name}");
+    }
+}
+
+#[test]
+fn an_event_of_the_users_with_the_changes_id_is_named_and_left_alone_and_nothing_is_held() -> Got<()> {
+    for (start, factor) in
+        [(json!({ "AtRetirement": "ellis" }), 0.0), (json!({ "Date": { "year": 2030, "month": 1 } }), 0.5)]
+    {
+        let (_dir, mut shell) = uk_shell()?;
+        let account = facts(&shell)?.accounts.first().map(|(id, _)| id.clone()).ok_or("an account")?;
+        add_event(&mut shell, user_event(start, factor, &account))?;
+        let before = event_ids(&shell)?;
+        let Outcome::Refused(why) = stop_saving::stop_from(&mut shell, FROM) else { return Err("refused".into()) };
+        assert!(
+            why.contains("My own pause") && why.contains("Events"),
+            "it names the event and points to Events: {why}"
+        );
+        assert!(!shell.what_if() && shell.what_if_edits().is_empty(), "nothing is held, and the mode was not started");
+        assert_eq!(stop_saving::clear(&mut shell), Outcome::Unchanged, "and it is not taken for the stop");
+        assert_eq!(stop_saving::held(&shell), None);
+        assert_eq!(event_ids(&shell)?, before, "the event is still there");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_contribution_added_after_the_stop_is_brought_in_by_the_next_confirm() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (_first, contribution) = one_contributor(&mut shell)?;
+    let other = policies(&shell)?.into_iter().map(|(id, _)| id).find(|id| *id != _first).ok_or("another account")?;
+    let mut model = screen(&shell);
+    crate::scenarios::through_task(&mut model, &mut shell, PlanTaskKind::Try, |d| {
+        if let PlanDraft::Try(t) = d {
+            t.stop = Some(FROM);
+        }
+    });
+    assert_eq!(stop_saving::held(&shell), Some(FROM));
+    assert!(!state_of(&shell).ok_or("state")?.stale(), "the stop covers its one account");
+    // Another account gets a contribution in the same what-if.
+    let mut policy = policies(&shell)?.into_iter().find(|(id, _)| *id == other).map(|(_, p)| p).ok_or("policy")?;
+    put(&mut policy, "contributions", json!([contribution]));
+    set_policy(&mut shell, &other, policy)?;
+    assert!(state_of(&shell).ok_or("state")?.stale(), "the held stop no longer covers every account");
+    model.refresh(&shell);
+    assert!(model.stop_stale(), "the task says so");
+    crate::scenarios::through_task(&mut model, &mut shell, PlanTaskKind::Try, |d| {
+        if let PlanDraft::Try(t) = d {
+            t.refresh_stop = true;
+        }
+    });
+    let now = state_of(&shell).ok_or("state")?;
+    assert!(!now.stale(), "brought up to date");
+    assert_eq!(now.stop.map(|e| e.effects.len()), Some(2), "both accounts, in the one event");
+    assert_eq!(event_ids(&shell)?.iter().filter(|id| *id == EVENT_ID).count(), 1);
+    // The same month, with nothing out of date, changes nothing.
+    assert_eq!(stop_saving::stop_from(&mut shell, FROM), Outcome::Unchanged);
+    Ok(())
+}
+
+#[test]
+fn a_plan_whose_only_contributions_are_an_employers_share_says_it_has_none_of_its_own() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut first = true;
+    for (id, mut policy) in policies(&shell)? {
+        put(&mut policy, "contributions", json!([]));
+        put(&mut policy, "employer", if first { json!({ "fixed_percent": 0.05, "tiers": [] }) } else { Value::Null });
+        first = false;
+        set_policy(&mut shell, &id, policy)?;
+    }
+    let facts = facts(&shell)?;
+    assert!(!facts.offered() && facts.fixed_employer_goes_on);
+    assert_ne!(facts.none_line(), Facts::none_to_stop(), "it does not say there are no contributions");
+    assert_eq!(stop_saving::stop_from(&mut shell, FROM), Outcome::Refused(facts.none_line()));
+    Ok(())
+}
+
+/// The facts of the plan after `change` made to its accounts' policies and assumptions, as edits.
+fn facts_with(change: impl Fn(&mut ShellModel, &str, &str) -> Got<()>) -> Got<Facts> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (first, _) = one_contributor(&mut shell)?;
+    let other = policies(&shell)?.into_iter().map(|(id, _)| id).find(|id| *id != first).ok_or("another account")?;
+    change(&mut shell, &first, &other)?;
+    facts(&shell)
+}
+
+fn with_policy(shell: &mut ShellModel, id: &str, set: impl Fn(&mut Value)) -> Got<()> {
+    let mut policy = policies(shell)?.into_iter().find(|(i, _)| i == id).map(|(_, p)| p).ok_or("policy")?;
+    set(&mut policy);
+    set_policy(shell, id, policy)
+}
+
+fn with_sweep(shell: &mut ShellModel, from: Value, into: Value) -> Got<()> {
+    let mut assumptions = plan_json(shell)?.get("assumptions").cloned().ok_or("assumptions")?;
+    put(&mut assumptions, "sweep_surplus_from", from);
+    put(&mut assumptions, "reinvest_into", into);
+    let args = json!({ "household": UK, "scenario": plan(shell), "assumptions": assumptions });
+    shell.command(retirecraft_ops::scenarios::SET_ASSUMPTIONS, args)?;
+    Ok(())
+}
+
+#[test]
+fn the_lines_follow_what_the_plan_has_an_employers_match_a_fixed_share_one_time_money_and_a_sweep() -> Got<()> {
+    let plain = facts_with(|_, _, _| Ok(()))?;
+    let matched = facts_with(|shell, first, _| {
+        with_policy(shell, first, |p| {
+            p["employer"] =
+                json!({ "fixed_percent": 0.0, "tiers": [{ "employee_percent": 0.05, "match_percent": 0.5 }] })
+        })
+    })?;
+    let fixed = facts_with(|shell, first, _| {
+        with_policy(shell, first, |p| put(p, "employer", json!({ "fixed_percent": 0.03, "tiers": [] })))
+    })?;
+    let one_time = facts_with(|shell, first, _| {
+        with_policy(shell, first, |p| {
+            put(
+                p,
+                "one_time",
+                json!([{ "id": "gift", "name": "Gift", "amount": 1000.0,
+            "growth": { "Fixed": 0.0 }, "date": { "Date": { "year": 2030, "month": 6 } } }]),
+            )
+        })
+    })?;
+    assert!(!plain.match_stops && !plain.fixed_employer_goes_on && !plain.one_time_goes_on);
+    assert!(matched.match_stops && !matched.fixed_employer_goes_on && !matched.one_time_goes_on);
+    assert!(fixed.fixed_employer_goes_on && !fixed.match_stops);
+    assert!(one_time.one_time_goes_on && !one_time.match_stops && !one_time.fixed_employer_goes_on);
+    // Each has a line the plain plan does not, and the three are different lines.
+    let extra = |facts: &Facts| facts.lines().into_iter().filter(|l| !plain.lines().contains(l)).collect::<Vec<_>>();
+    assert!(plain.lines().len() < matched.lines().len());
+    let (a, b, c) = (extra(&matched), extra(&fixed), extra(&one_time));
+    assert!(!a.is_empty() && !b.is_empty() && !c.is_empty());
+    assert!(a != b && b != c && a != c, "{a:?} {b:?} {c:?}");
+
+    // The surplus rule: spent, or reinvested from a point into an account the line names.
+    let spent = facts_with(|shell, _, _| with_sweep(shell, Value::Null, Value::Null))?;
+    let reinvested =
+        facts_with(|shell, _, other| with_sweep(shell, json!({ "Date": { "year": 2031, "month": 3 } }), json!(other)))?;
+    assert_eq!(spent.surplus, Surplus::Spent);
+    assert_ne!(spent.surplus_line(), reinvested.surplus_line());
+    let line = reinvested.surplus_line();
+    let Surplus::Reinvested { from, into } = &reinvested.surplus else { return Err("it reinvests".into()) };
+    assert!(
+        line.contains(from.as_str()) && from.contains("2031")
+            || line.contains(&retirecraft_ui::format::month_text(Month { year: 2031, month: 3 }))
+    );
+    assert!(into.as_ref().is_some_and(|name| line.contains(name.as_str())), "it names the account: {line}");
+    Ok(())
+}
+
+#[test]
+fn a_partial_confirm_refused_at_the_stop_leaves_the_task_open_and_an_undo_after_it_closes_it_as_changed_elsewhere()
+-> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let account = facts(&shell)?.accounts.first().map(|(id, _)| id.clone()).ok_or("an account")?;
+    add_event(&mut shell, user_event(json!({ "Date": { "year": 2030, "month": 1 } }), 0.5, &account))?;
+    let mut model = screen(&shell);
+    crate::scenarios::through_task(&mut model, &mut shell, PlanTaskKind::Try, |d| {
+        if let PlanDraft::Try(t) = d {
+            if let Some(age) = t.ages.first_mut() {
+                age.1 += 2;
+            }
+            t.stop = Some(FROM);
+        }
+    });
+    assert!(model.task().is_some(), "the refusal keeps the task open");
+    assert!(model.stop_problem().is_some_and(|p| p.contains("My own pause")), "and says why beside the field");
+    assert_eq!(shell.what_if_edits().len(), 1, "the age step was taken, the stop was not held");
+    model.take_said();
+    shell.apply(Intent::Undo);
+    model.refresh(&shell);
+    assert!(model.task().is_none(), "the task closed");
+    assert!(model.take_said().iter().any(|s| s.contains("was changed elsewhere")), "and said it was changed elsewhere");
+    Ok(())
+}
+
+#[test]
+fn an_emptied_month_by_keyboard_holds_nothing_and_the_dont_stop_button_gives_the_focus_to_the_field() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    open_task(&mut window, PlanTaskKind::Try)?;
+    type_month(&mut window, FROM);
+    window.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).idle(4);
+    confirm(&mut window, "Try these changes")?;
+    {
+        let model = &shell.borrow().model;
+        assert_eq!(stop_saving::held(model), None, "an emptied field stops nothing");
+        assert!(model.what_if_edits().is_empty());
+    }
+    open_task(&mut window, PlanTaskKind::Try)?;
+    type_month(&mut window, FROM);
+    press(&mut window, "Don't stop saving")?;
+    window.idle(4);
+    assert!(
+        focused_name(&window).starts_with("Stop saving from"),
+        "the focus goes to the field: {}",
+        focused_name(&window)
+    );
+    assert!(window.by_label("Don't stop saving").is_none(), "the month is out of the draft");
     Ok(())
 }

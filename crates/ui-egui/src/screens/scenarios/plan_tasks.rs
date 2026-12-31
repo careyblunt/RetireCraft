@@ -138,6 +138,8 @@ pub struct TryDraft {
     pub shift: f64,
     /// The month every contribution stops from ("Stop saving from…"); `None` when they do not stop.
     pub stop: Option<Month>,
+    /// The stop held leaves out an account that has a contribution now, and the confirm is to bring it up to date.
+    pub refresh_stop: bool,
 }
 
 /// What an open task's fields hold.
@@ -243,7 +245,13 @@ impl ScenariosModel {
                 .then(|| PlanDraft::Moves(MovesDraft { moves: plan.moves.clone(), new: MoveDraft::default() })),
             PlanTaskKind::Try => self.sliders().map(|s| {
                 let ages = s.ages.iter().map(|a| (a.person.clone(), a.age)).collect();
-                PlanDraft::Try(TryDraft { ages, spending: s.spending, shift: s.return_shift, stop: self.stopped })
+                PlanDraft::Try(TryDraft {
+                    ages,
+                    spending: s.spending,
+                    shift: s.return_shift,
+                    stop: self.stopped(),
+                    refresh_stop: false,
+                })
             }),
         }
     }
@@ -324,6 +332,14 @@ impl ScenariosModel {
         }
         if task.draft != draft {
             self.problem = None;
+            self.stop_problem = None;
+        }
+        // Emptying the month, by keyboard or with "Don't stop saving", is said, and what it does with it.
+        if let (PlanDraft::Try(was), PlanDraft::Try(now)) = (&task.draft, &draft)
+            && was.stop.is_some()
+            && now.stop.is_none()
+        {
+            self.said.push(tr("The month to stop saving from is empty. Contributions will not stop.").to_owned());
         }
         task.draft = draft;
     }
@@ -358,13 +374,7 @@ impl ScenariosModel {
         }
         // The commits of a confirm refused partway are the task's own: it starts again from what they left.
         if self.task.as_ref().is_some_and(|t| t.rebase || t.confirming) {
-            let fresh = self.task.as_ref().and_then(|t| self.start_draft(t.kind()));
-            if let Some(task) = self.task.as_mut() {
-                task.rebase = false;
-                if let Some(fresh) = fresh {
-                    task.start = fresh;
-                }
-            }
+            self.rebase_task();
             return;
         }
         // What the task started from was changed elsewhere, by Undo, another screen or a command: what it holds is stale.
@@ -372,6 +382,18 @@ impl ScenariosModel {
             self.said.push(self.changed_text());
             self.task = None;
             self.problem = None;
+        }
+    }
+
+    /// Takes what the plan holds now as what the open task started from, so what its own commits made is not taken for
+    /// a change elsewhere.
+    fn rebase_task(&mut self) {
+        let fresh = self.task.as_ref().and_then(|t| self.start_draft(t.kind()));
+        if let Some(task) = self.task.as_mut() {
+            task.rebase = false;
+            if let Some(fresh) = fresh {
+                task.start = fresh;
+            }
         }
     }
 
@@ -420,10 +442,14 @@ impl ScenariosModel {
         }
         if !done {
             // Steps that were taken before the refusal are the task's own commits.
-            if super::stamp(shell) != before
-                && let Some(open) = self.task.as_mut()
-            {
-                open.rebase = true;
+            // They are taken as the task's start at once, not left for a later read, so an Undo afterwards is a change
+            // elsewhere.
+            if super::stamp(shell) != before {
+                if let Some(open) = self.task.as_mut() {
+                    open.rebase = true;
+                }
+                self.refresh(shell);
+                self.rebase_task();
             }
             return;
         }
@@ -544,7 +570,7 @@ impl ScenariosModel {
         if moved(draft.shift, start.shift) && !self.set_return(shell, draft.shift) {
             return false;
         }
-        if draft.stop != start.stop && !self.confirm_stop(shell, draft.stop) {
+        if (draft.stop != start.stop || draft.refresh_stop) && !self.confirm_stop(shell, draft.stop) {
             return false;
         }
         true
@@ -566,7 +592,9 @@ impl ScenariosModel {
             }
             Stopped::Unchanged => true,
             Stopped::Refused(why) => {
-                self.refuse(why);
+                // Said beside the field and announced, not at the top of the task.
+                self.said.push(why.clone());
+                self.stop_problem = Some(why);
                 false
             }
         }

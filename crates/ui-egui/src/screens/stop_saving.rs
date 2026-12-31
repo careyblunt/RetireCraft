@@ -22,7 +22,7 @@
 //!
 //! Wording (R17): the lines describe what is shown and never advise.
 
-use super::common::{Names, boundary_words, people_names, read_household};
+use super::common::{Names, Reading, boundary_words, commit, people_names, read_household};
 use super::data::{
     AccountItem, Boundary, EffectData, EventCategory, EventData, EventScope, EventsResult, HouseholdData, ListEvents,
     PutEvent, RemoveEvent, ScenarioItem, args,
@@ -31,12 +31,12 @@ use crate::format::month_text;
 use crate::i18n::{tr, trf};
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
-use crate::shell::{Committed, Intent, ShellModel};
+use crate::shell::{Intent, ShellModel};
 use retirecraft_ops::events::{ADD_EVENT, LIST_EVENTS, REMOVE_EVENT, UPDATE_EVENT};
-use serde::Deserialize;
 
-/// The id of the event that holds the change.
-pub const EVENT_ID: &str = "stop-saving";
+/// The id of the event that holds the change. It has an underscore, which an id made from a name never has
+/// ([`super::common::new_id`] writes lower case letters, digits and dashes), so no event the user names can have it.
+pub const EVENT_ID: &str = "stop_saving";
 
 /// What the plan's surplus rule does with money that is no longer saved.
 #[derive(Clone, Debug, PartialEq)]
@@ -59,7 +59,7 @@ pub struct Facts {
     pub accounts: Vec<(String, String)>,
     /// Whether any of them has an employer match.
     pub match_stops: bool,
-    /// Whether any of them has an employer share paid whatever the member pays, which goes on.
+    /// Whether any account at all has an employer share paid whatever the member pays, which goes on.
     pub fixed_employer_goes_on: bool,
     /// Whether any account has a one-time contribution, which goes on.
     pub one_time_goes_on: bool,
@@ -81,14 +81,14 @@ impl Facts {
         // The household's own order of accounts, so the effects come out the same each time.
         for account in &household.accounts {
             let Some(policy) = scenario.accounts.get(&account.id) else { continue };
+            let employer = policy.employer.as_ref();
+            // An employer's fixed share goes on whether or not the member pays: every account counts.
+            facts.fixed_employer_goes_on |= employer.is_some_and(|e| e.fixed_percent > 0.0);
             if policy.contributions.is_empty() {
                 continue;
             }
             facts.accounts.push((account.id.clone(), account.name.clone()));
-            if let Some(employer) = &policy.employer {
-                facts.match_stops |= employer.tiers.iter().any(|t| t.match_percent > 0.0);
-                facts.fixed_employer_goes_on |= employer.fixed_percent > 0.0;
-            }
+            facts.match_stops |= employer.is_some_and(|e| e.tiers.iter().any(|t| t.match_percent > 0.0));
         }
         if let Some(from) = &scenario.assumptions.sweep_surplus_from {
             let names = Names::with_people(people_names(household));
@@ -108,6 +108,30 @@ impl Facts {
     /// The sentence that says there is nothing to stop (rule 15).
     pub fn none_to_stop() -> String {
         tr("This plan has no contributions to stop, so there is no change to show here.").to_owned()
+    }
+
+    /// The sentence for a plan with nothing to stop: with an employer's fixed share it says that the plan has none of
+    /// its own to stop and that the share goes on, since saying there are no contributions would not be true.
+    pub fn none_line(&self) -> String {
+        if self.fixed_employer_goes_on {
+            tr("This plan has no contributions of its own to stop, so there is no change to show here. What an employer pays whatever the member pays goes on.").to_owned()
+        } else {
+            Facts::none_to_stop()
+        }
+    }
+
+    /// Whether the stop `event` holds covers exactly the accounts that have a contribution now.
+    pub fn covers(&self, event: &EventData) -> bool {
+        let held: std::collections::BTreeSet<&str> = event
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                EffectData::ScaleContribution { account, .. } => Some(account.as_str()),
+                _ => None,
+            })
+            .collect();
+        let now: std::collections::BTreeSet<&str> = self.accounts.iter().map(|(id, _)| id.as_str()).collect();
+        held == now
     }
 
     /// What the change shows, in one sentence (R17).
@@ -195,32 +219,95 @@ pub fn clear_edit(household: &str, scenario: &str) -> HeldEdit {
     HeldEdit { op: REMOVE_EVENT.to_owned(), args: args(&request) }
 }
 
-/// The month the held edits stop saving from, if they do: the last held edit of the change decides, so Undo, Redo and
-/// a clearing show through.
-pub fn held(shell: &ShellModel) -> Option<Month> {
-    /// The arguments of the three edits that matter, as far as they say which event and when.
-    #[derive(Deserialize)]
-    struct Of {
-        event: Option<EventData>,
-        id: Option<String>,
-    }
-    let mut found = None;
-    for edit in shell.what_if_edits() {
-        let Ok(of) = serde_json::from_value::<Of>(edit.args.clone()) else { continue };
-        match edit.op.as_str() {
-            ADD_EVENT | UPDATE_EVENT => {
-                if let Some(event) = of.event.filter(|e| e.id == EVENT_ID) {
-                    found = match event.start {
-                        Boundary::Date(month) => Some(month),
-                        _ => None,
-                    };
-                }
-            }
-            REMOVE_EVENT if of.id.as_deref() == Some(EVENT_ID) => found = None,
-            _ => {}
+/// Whether `event` is this change's own: its id, no end, a dated start, and nothing but factor-0 contribution scalings.
+/// An event with the id that is anything else is the user's.
+pub fn is_stop(event: &EventData) -> bool {
+    event.id == EVENT_ID
+        && event.end.is_none()
+        && matches!(event.start, Boundary::Date(_))
+        && !event.effects.is_empty()
+        && event
+            .effects
+            .iter()
+            .all(|e| matches!(e, EffectData::ScaleContribution { factor, .. } if factor.abs() < f64::EPSILON))
+}
+
+/// The change's place in the plan as shown: the facts, the stop the plan holds (on the what-if copy, a held one, or one
+/// a kept plan has) and an event of another kind that has the stop's id.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    /// What is true of the plan.
+    pub facts: Facts,
+    /// The stop the plan holds.
+    pub stop: Option<EventData>,
+    /// An event with the stop's id that is not a stop.
+    pub clash: Option<EventData>,
+}
+
+impl State {
+    /// The month the plan stops saving from.
+    pub fn month(&self) -> Option<Month> {
+        match self.stop.as_ref()?.start {
+            Boundary::Date(month) => Some(month),
+            _ => None,
         }
     }
-    found
+
+    /// Whether the stop the plan holds leaves out an account that has a contribution now, or names one that has none.
+    pub fn stale(&self) -> bool {
+        self.stop.as_ref().is_some_and(|stop| !self.facts.covers(stop))
+    }
+
+    /// Why the change can't be held beside the user's event that has its id, naming it and pointing to Events.
+    pub fn clash_text(&self) -> Option<String> {
+        let event = self.clash.as_ref()?;
+        Some(trf(
+            "This plan has an event called {name} that this change can't be held beside. Change or remove it on Events first.",
+            &[("name", &event.name)],
+        ))
+    }
+}
+
+/// The state of plan `scenario` of household `household` in `reading`, which is the what-if copy in the mode; `None`
+/// when the plan is not in it.
+pub fn state(reading: &Reading, household: &str, scenario: &str) -> Option<State> {
+    let item = reading.household.scenarios.iter().find(|s| s.id == scenario)?;
+    let mut state = State { facts: Facts::of(&reading.household, item), stop: None, clash: None };
+    let request = ListEvents { household, scenario: Some(scenario) };
+    let listed = retirecraft_ops::call(&reading.session, LIST_EVENTS, args(&request)).and_then(read::<EventsResult>);
+    for row in listed.map(|l| l.events).unwrap_or_default() {
+        if row.event.id != EVENT_ID {
+            continue;
+        }
+        if row.scope == EventScope::Scenario && is_stop(&row.event) {
+            state.stop = Some(row.event);
+        } else {
+            state.clash = Some(row.event);
+        }
+    }
+    Some(state)
+}
+
+/// The household and plan the shell works on: the plan the what-if mode works on, else the current one.
+fn place(shell: &ShellModel) -> Option<(String, String)> {
+    let plan = shell.what_if_base().or_else(|| shell.scenario())?;
+    Some((shell.household()?.to_owned(), plan.to_owned()))
+}
+
+/// The state of the plan the shell shows now.
+pub fn state_of(shell: &ShellModel) -> Option<State> {
+    let (household, plan) = place(shell)?;
+    state(&read_household(shell).ok()?, &household, &plan)
+}
+
+/// The month the plan stops saving from, if it does: held on the what-if copy, or a kept plan's own.
+pub fn held(shell: &ShellModel) -> Option<Month> {
+    state_of(shell)?.month()
+}
+
+/// The facts of the plan the shell shows now, read as the screens read it (on the what-if copy in the mode).
+pub fn facts_of(shell: &ShellModel) -> Option<Facts> {
+    state_of(shell).map(|s| s.facts)
 }
 
 /// What stopping saving did.
@@ -234,74 +321,60 @@ pub enum Outcome {
     Refused(String),
 }
 
-/// Shows the plan with every contribution stopped from `from`, on the what-if copy: turns the what-if mode on if it is
-/// off, and holds the change in place of the one held before.
-pub fn stop_from(shell: &mut ShellModel, from: Month) -> Outcome {
-    let held_now = held(shell);
-    if held_now == Some(from) {
-        return Outcome::Unchanged;
-    }
-    let Some(facts) = facts_of(shell) else {
-        return Outcome::Refused(tr("The plan could not be read, so there is no change to show.").to_owned());
-    };
-    if !facts.offered() {
-        return Outcome::Refused(Facts::none_to_stop());
-    }
-    if !shell.what_if() {
+/// Reads what a change needs: the plan's place and state, on the what-if copy once the mode is on.
+fn prepare(shell: &mut ShellModel, turn_on: bool) -> Result<(String, String, Reading, State), String> {
+    if turn_on && !shell.what_if() {
         shell.apply(Intent::SetWhatIf(true));
     }
-    let (Some(household), Some(scenario)) =
-        (shell.household().map(str::to_owned), shell.what_if_base().map(str::to_owned))
-    else {
-        return Outcome::Refused(tr("Try a change needs a plan to work on: add one first.").to_owned());
-    };
-    // An event of the plan's own with this id that the change did not make would be overwritten or refused.
-    if held_now.is_none() && taken(shell, &household, &scenario) {
-        return Outcome::Refused(
-            tr("This plan already has an event that this change would overwrite, so the change can't be held.")
-                .to_owned(),
-        );
+    let unread = || tr("The plan could not be read, so there is no change to show.").to_owned();
+    let (household, plan) =
+        place(shell).ok_or_else(|| tr("Try a change needs a plan to work on: add one first.").to_owned())?;
+    let reading = read_household(shell).map_err(|_| unread())?;
+    let found = state(&reading, &household, &plan).ok_or_else(unread)?;
+    Ok((household, plan, reading, found))
+}
+
+/// Shows the plan with every contribution stopped from `from`, on the what-if copy: turns the what-if mode on if it is
+/// off, and holds the change in place of the one held before. The edit is tried on the copy first, so one that is
+/// refused is never held. A stop that leaves out an account that has a contribution now is brought up to date.
+pub fn stop_from(shell: &mut ShellModel, from: Month) -> Outcome {
+    let found = prepare(shell, false);
+    let Ok((.., first)) = &found else { return Outcome::Refused(found.err().unwrap_or_default()) };
+    if !first.facts.offered() {
+        return Outcome::Refused(first.facts.none_line());
     }
-    let Some(edit) = event_edit(&household, &scenario, &facts, from, held_now.is_some()) else {
-        return Outcome::Refused(Facts::none_to_stop());
+    if let Some(why) = first.clash_text() {
+        return Outcome::Refused(why);
+    }
+    if first.month() == Some(from) && !first.stale() {
+        return Outcome::Unchanged;
+    }
+    let (household, plan, reading, now) = match prepare(shell, true) {
+        Ok(found) => found,
+        Err(why) => return Outcome::Refused(why),
     };
-    match shell.command(&edit.op, edit.args) {
-        Ok(Committed::Held(_) | Committed::Applied { .. }) => {
+    let Some(edit) = event_edit(&household, &plan, &now.facts, from, now.stop.is_some()) else {
+        return Outcome::Refused(now.facts.none_line());
+    };
+    let done = trf("Every contribution stops from {month}.", &[("month", &month_text(from))]);
+    match commit(shell, Some(&reading), &edit.op, edit.args, &done) {
+        Ok(_) => {
             Outcome::Held(trf("Every contribution stops from {month}. Not saved.", &[("month", &month_text(from))]))
         }
-        Err(error) => Outcome::Refused(error.to_string()),
+        Err(why) => Outcome::Refused(why),
     }
 }
 
-/// Takes the change back, if it is held.
+/// Takes the change back, if the plan holds it.
 pub fn clear(shell: &mut ShellModel) -> Outcome {
-    if held(shell).is_none() {
+    let Ok((household, plan, reading, now)) = prepare(shell, false) else { return Outcome::Unchanged };
+    if now.stop.is_none() || !shell.what_if() {
         return Outcome::Unchanged;
     }
-    let (Some(household), Some(scenario)) =
-        (shell.household().map(str::to_owned), shell.what_if_base().map(str::to_owned))
-    else {
-        return Outcome::Unchanged;
-    };
-    let edit = clear_edit(&household, &scenario);
-    match shell.command(&edit.op, edit.args) {
+    let edit = clear_edit(&household, &plan);
+    let done = tr("Contributions are not stopped.");
+    match commit(shell, Some(&reading), &edit.op, edit.args, done) {
         Ok(_) => Outcome::Held(tr("Contributions are not stopped. Not saved.").to_owned()),
-        Err(error) => Outcome::Refused(error.to_string()),
+        Err(why) => Outcome::Refused(why),
     }
-}
-
-/// The facts of the plan the shell shows now, read as the screens read it (on the what-if copy in the mode).
-pub fn facts_of(shell: &ShellModel) -> Option<Facts> {
-    let reading = read_household(shell).ok()?;
-    let id = shell.what_if_base().or_else(|| shell.scenario())?;
-    let scenario = reading.household.scenarios.iter().find(|s| s.id == id)?;
-    Some(Facts::of(&reading.household, scenario))
-}
-
-/// Whether the plan already has an event with the change's id, as the session holds it without the held edits.
-fn taken(shell: &ShellModel, household: &str, scenario: &str) -> bool {
-    let request = ListEvents { household, scenario: Some(scenario) };
-    retirecraft_ops::call(shell.session(), LIST_EVENTS, args(&request))
-        .and_then(read::<EventsResult>)
-        .is_ok_and(|listed| listed.events.iter().any(|row| row.event.id == EVENT_ID))
 }

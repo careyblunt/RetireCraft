@@ -258,16 +258,31 @@ pub struct ScenariosModel {
     /// The household's pack as `describe_pack` gives it: its cited defaults, its regions (which a move goes to) and its
     /// scenario fields, or why it could not be read.
     described: Option<Result<Described, String>>,
-    /// The month the what-if copy stops saving from, if it does (#558).
-    stopped: Option<Month>,
-    /// What the current plan's contributions are, for "Stop saving from…".
-    stop_facts: Option<super::stop_saving::Facts>,
+    /// The current plan's place for "Stop saving from…": its facts, the stop it holds and any event that clashes (#558).
+    stop_state: Option<super::stop_saving::State>,
+    /// Why the stop was refused, said beside its field until the field is changed.
+    stop_problem: Option<String>,
 }
 
 impl ScenariosModel {
     /// What the current plan's contributions are, for "Stop saving from…": `None` until a plan is read.
     pub fn stop_facts(&self) -> Option<&super::stop_saving::Facts> {
-        self.stop_facts.as_ref()
+        self.stop_state.as_ref().map(|s| &s.facts)
+    }
+
+    /// The month the current plan stops saving from, if it does.
+    pub fn stopped(&self) -> Option<Month> {
+        self.stop_state.as_ref().and_then(super::stop_saving::State::month)
+    }
+
+    /// Whether the stop the plan holds no longer covers every account that has a contribution.
+    pub fn stop_stale(&self) -> bool {
+        self.stop_state.as_ref().is_some_and(super::stop_saving::State::stale)
+    }
+
+    /// Why the stop was refused, for the field it is said beside.
+    pub fn stop_problem(&self) -> Option<&str> {
+        self.stop_problem.as_deref()
     }
 
     /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
@@ -279,7 +294,6 @@ impl ScenariosModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.what_if_base = shell.what_if_base().map(str::to_owned);
-        self.stopped = super::stop_saving::held(shell);
         self.close_task_if_moved(shell);
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
@@ -300,11 +314,9 @@ impl ScenariosModel {
             }
         };
         self.error = None;
-        self.stop_facts = self
-            .scenario
-            .as_deref()
-            .and_then(|id| reading.household.scenarios.iter().find(|s| s.id == id))
-            .map(|s| super::stop_saving::Facts::of(&reading.household, s));
+        let (household_id, plan) = (reading.household.id.clone(), self.scenario.clone().unwrap_or_default());
+        let plan = shell.what_if_base().map_or(plan, str::to_owned);
+        self.stop_state = super::stop_saving::state(&reading, &household_id, &plan);
         let household = reading.household.id.clone();
         self.described = Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map_err(|error| {
             trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
