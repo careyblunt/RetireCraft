@@ -13,6 +13,8 @@ mod first_plan;
 #[cfg(test)]
 mod households;
 #[cfg(test)]
+mod key_figures;
+#[cfg(test)]
 mod model;
 #[cfg(test)]
 mod net_worth_parts;
