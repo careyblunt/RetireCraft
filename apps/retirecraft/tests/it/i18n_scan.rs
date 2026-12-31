@@ -162,6 +162,9 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.figures_used_open",
     "assumptions_used",
     "figures_used",
+    // The ids of the Tax year inspector's two folds (#560).
+    "tax_line_by_line",
+    "about_tax_year",
     // The id of the contributions task's "About contributions" fold (#480).
     "about_contributions",
     // The id of Uncertainty's "About this chart" fold (#561).
