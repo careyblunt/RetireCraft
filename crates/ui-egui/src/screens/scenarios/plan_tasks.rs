@@ -321,6 +321,7 @@ impl ScenariosModel {
         });
         // A problem the hub showed is not the task's.
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Takes what the open task's fields hold. What was said about the draft before no longer stands once the user
@@ -339,7 +340,13 @@ impl ScenariosModel {
             && was.stop.is_some()
             && now.stop.is_none()
         {
-            self.said.push(tr("The month to stop saving from is empty. Contributions will not stop.").to_owned());
+            self.said.push(tr("The month to stop saving from is empty. Confirm to take the stop back.").to_owned());
+        }
+        if let (PlanDraft::Try(was), PlanDraft::Try(now)) = (&task.draft, &draft)
+            && now.refresh_stop
+            && !was.refresh_stop
+        {
+            self.said.push(tr("The change will cover every account when you confirm.").to_owned());
         }
         task.draft = draft;
     }
@@ -348,6 +355,7 @@ impl ScenariosModel {
     pub(super) fn close_task(&mut self) {
         self.task = None;
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Closes the task once the household, the plan or the what-if mode is another than the one it was opened in, and
@@ -358,6 +366,7 @@ impl ScenariosModel {
             self.said.push(said.to_owned());
             self.task = None;
             self.problem = None;
+            self.stop_problem = None;
         }
     }
 
@@ -382,6 +391,7 @@ impl ScenariosModel {
             self.said.push(self.changed_text());
             self.task = None;
             self.problem = None;
+            self.stop_problem = None;
         }
     }
 
@@ -458,6 +468,7 @@ impl ScenariosModel {
         }
         self.task = None;
         self.problem = None;
+        self.stop_problem = None;
     }
 
     /// Runs the commands of `task`, each only if it changes something. Whether none was refused.

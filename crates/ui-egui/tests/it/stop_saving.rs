@@ -608,3 +608,44 @@ fn an_emptied_month_by_keyboard_holds_nothing_and_the_dont_stop_button_gives_the
     assert!(window.by_label("Don't stop saving").is_none(), "the month is out of the draft");
     Ok(())
 }
+
+#[test]
+fn a_refusal_of_the_stop_ends_with_its_task_and_is_not_shown_when_it_is_opened_again() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let account = facts(&shell)?.accounts.first().map(|(id, _)| id.clone()).ok_or("an account")?;
+    add_event(&mut shell, user_event(json!({ "Date": { "year": 2030, "month": 1 } }), 0.5, &account))?;
+    let mut model = screen(&shell);
+    crate::scenarios::through_task(&mut model, &mut shell, PlanTaskKind::Try, |d| {
+        if let PlanDraft::Try(t) = d {
+            t.stop = Some(FROM);
+        }
+    });
+    assert!(model.stop_problem().is_some(), "the refusal is shown beside the field");
+    model.apply(&mut shell, ScenariosIntent::CloseTask);
+    model.apply(&mut shell, ScenariosIntent::OpenTask(PlanTaskKind::Try));
+    assert!(model.task().is_some(), "the task opens again");
+    assert_eq!(model.stop_problem(), None, "and shows no refusal from before");
+    Ok(())
+}
+
+#[test]
+fn emptying_the_month_and_asking_for_an_update_are_announced_in_words_that_are_true() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    crate::scenarios::through_task(&mut model, &mut shell, PlanTaskKind::Try, |d| {
+        if let PlanDraft::Try(t) = d {
+            t.stop = Some(FROM);
+        }
+    });
+    model.apply(&mut shell, ScenariosIntent::OpenTask(PlanTaskKind::Try));
+    model.take_said();
+    let Some(PlanDraft::Try(mut draft)) = model.task().map(|t| t.draft.clone()) else { return Err("the draft".into()) };
+    draft.stop = None;
+    model.apply(&mut shell, ScenariosIntent::EditTask(PlanDraft::Try(draft.clone())));
+    let said = model.take_said().join(" ");
+    assert!(said.contains("Confirm") && !said.contains("will not stop"), "{said}");
+    draft.refresh_stop = true;
+    model.apply(&mut shell, ScenariosIntent::EditTask(PlanDraft::Try(draft)));
+    assert!(!model.take_said().is_empty(), "the update is announced");
+    Ok(())
+}
