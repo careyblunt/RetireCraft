@@ -290,6 +290,28 @@ fn a_year_of_no_spending_gives_no_cover() {
     assert_eq!(out.summary.retirement_cover_years, None);
 }
 
+/// A retirement that falls after its person's death but still inside the plan gives no milestone: the Net worth screen
+/// leaves it out too. (The test above puts the retirement after the plan's end, where no period holds it at all.)
+#[test]
+fn a_retirement_after_its_person_s_death_inside_the_plan_has_no_milestone() {
+    let mut h = sample::household_of(sample::US_ILLINOIS_COUPLE).unwrap();
+    let dying = h.people[0].id.clone();
+    let death = h.people[0].birth.year + i32::from(h.scenarios[0].people[&dying].life_expectancy_age);
+    h.scenarios[0].people.get_mut(&dying).unwrap().retirement.year = death + 2;
+    let (id, scenario) = (h.id.clone(), h.scenarios[0].id.clone());
+    let out = project(&held(h), &id, &scenario, false);
+    let after = out.periods.iter().any(|p| p.tax_year == death + 2);
+    assert!(after, "the retirement still falls inside the plan, so a period holds it");
+    let milestones = &out.summary.at_milestones;
+    assert!(milestones.iter().any(|m| m.kind == MilestoneKind::FirstDeath), "the death is a milestone");
+    assert!(
+        !milestones
+            .iter()
+            .any(|m| m.kind == MilestoneKind::Retirement && m.person.as_ref().is_some_and(|p| p.id == dying)),
+        "no retirement milestone for the person who died first: {milestones:?}"
+    );
+}
+
 #[test]
 fn a_person_who_dies_before_retiring_has_no_retirement_milestone_and_is_not_waited_for() {
     let mut h = sample::household_of(sample::US_ILLINOIS_COUPLE).unwrap();
