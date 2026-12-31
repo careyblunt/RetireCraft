@@ -778,11 +778,9 @@ impl ShellModel {
                 .into_iter()
                 .map(|(group, warnings)| (trf("Spending rule: {group}", &[("group", &group.title())]), warnings)),
         );
-        groups.extend(
-            grouped(compare.unwrap_or_default())
-                .into_iter()
-                .map(|(group, warnings)| (trf("Plans side by side: {group}", &[("group", &group.title())]), warnings)),
-        );
+        groups.extend(grouped(compare.unwrap_or_default()).into_iter().map(|(group, warnings)| {
+            (trf("Your plans side by side: {group}", &[("group", &group.title())]), warnings)
+        }));
         groups.extend(
             grouped(purchases.unwrap_or_default())
                 .into_iter()

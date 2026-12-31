@@ -458,13 +458,6 @@ fn moves(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &
             );
             ui.push_id((2u8, index), |ui| {
                 Text::new(text.clone()).show(ui);
-                // A saved move the timeline can't place is set aside by the projection (rule 15).
-                if model.move_month(mv).is_none() {
-                    Text::new(tr(
-                        "The projection sets this move aside, so it does not change where tax is worked out.",
-                    ))
-                    .show(ui);
-                }
                 let remove = flat::icon_button(
                     trf("Remove the move to {region} ({when})", &[("region", &region), ("when", &when)]),
                     flat::REMOVE,

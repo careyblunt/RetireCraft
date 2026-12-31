@@ -258,7 +258,7 @@ fn side_by_side(shell: &ShellModel) -> Vec<String> {
     let groups = shell.current_warnings().unwrap_or_default();
     groups
         .iter()
-        .filter(|(title, _)| title.starts_with("Plans side by side"))
+        .filter(|(title, _)| title.starts_with("Your plans side by side"))
         .flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone()))
         .collect()
 }
@@ -1477,7 +1477,7 @@ fn a_task_closes_when_its_plan_or_the_what_if_mode_changes() -> Got<()> {
 }
 
 /// Removing another move does not make a move read as unplaceable: it is found by the move, not by its place in the
-/// list. (The line for a move with no month is tested in the next test.)
+/// list.
 #[test]
 fn a_move_is_found_by_the_move_not_by_its_place_in_the_list() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
@@ -1500,39 +1500,6 @@ fn a_move_is_found_by_the_move_not_by_its_place_in_the_list() -> Got<()> {
     assert!(model.move_month(&moves[1]).is_some(), "the second move is still placed after the first is taken out");
     let unknown = RegionMoveData { from: Boundary::AtRetirement("ellis".to_owned()), region: "zzz".to_owned() };
     assert!(model.move_month(&unknown).is_none(), "a move not among the plan's has no month");
-    Ok(())
-}
-
-/// A move the timeline has no month for is drawn with the line that says the projection sets it aside; a placed move is
-/// not. (No move made through the commands is left unplaced by the timeline, so the unplaced one is a draft's own.)
-#[test]
-fn a_move_the_timeline_has_no_month_for_says_the_projection_sets_it_aside() -> Got<()> {
-    let aside = "The projection sets this move aside, so it does not change where tax is worked out.";
-    let (_dir, mut shell) = uk_shell()?;
-    let mut setup = screen(&shell);
-    add_move(&mut setup, &mut shell);
-    let screen_of = Rc::new(RefCell::new(ScenariosScreen::default()));
-    let shown = screen_of.clone();
-    let pending: Rc<RefCell<Option<PlanDraft>>> = Rc::new(RefCell::new(None));
-    let edits = pending.clone();
-    let mut window = measured_window(shell, move |ui, shell| {
-        if let Some(draft) = edits.borrow_mut().take() {
-            shown.borrow_mut().model.apply(shell, ScenariosIntent::EditTask(draft));
-        }
-        shown.borrow_mut().show(ui, shell);
-    });
-    window.window(vec2(1280.0, 1400.0)).idle(4);
-    open_task(&mut window, PlanTaskKind::Moves)?;
-    let texts = |window: &Fixture| window.texts().iter().map(|t| t.text.clone()).collect::<Vec<_>>();
-    assert!(!texts(&window).iter().any(|t| t == aside), "a placed move has no such line");
-    // A move among the draft's that the plan does not hold has no month on the timeline.
-    let Some(PlanDraft::Moves(mut draft)) = screen_of.borrow().model.task().map(|t| t.draft.clone()) else {
-        return Err("the moves task is open".into());
-    };
-    draft.moves.push(RegionMoveData { from: Boundary::AtRetirement("morgan".to_owned()), region: "eng".to_owned() });
-    *pending.borrow_mut() = Some(PlanDraft::Moves(draft));
-    window.idle(4);
-    assert!(texts(&window).iter().any(|t| t == aside), "a move with no month says so");
     Ok(())
 }
 
