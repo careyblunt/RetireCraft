@@ -46,6 +46,19 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
      shortfall for each tax year on the deterministic path, with each tax year's net worth in parts \
      (`accounts`, `properties` and `debts`: each one's id and amount at the year's end; their names are in the \
      top-level lists of the same names), the figures' tax years and sources, the warnings and the disclaimer. \
+     Its `summary` also has key figures of the deterministic path, in the output's money (#638). \
+     `retirement_cover_years`: the accounts' total (no property or debts) at the start of the first full tax year in \
+     which everyone has retired, divided by that year's spending; a household already retired takes its first full \
+     year; null when nobody has a retirement, someone living retires only at or after the plan's end, no full tax year \
+     follows the last retirement, or that year's spending is 0. \
+     `withdrawals_exceed_income`: the first tax year in which withdrawals from accounts are larger than the year's \
+     income, that is `explain_year`'s `income.total` (streams, plus one-off lump sums from events and entitlements; \
+     never withdrawals or growth); null if never. \
+     `largest_withdrawal`: the largest yearly total withdrawn from accounts and its tax year; null when nothing is \
+     withdrawn. \
+     `at_milestones`: net worth at the end of the tax year of each person's retirement (not for someone who dies \
+     before retiring), of the first assumed death and of the plan's end, in tax-year order, each with its `kind`, its \
+     `person` where there is one and its `tax_year`. \
      Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
      simulated paths that last to the end of the plan, the share of those with a spending cut, and net-worth \
      percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. A run that \
@@ -288,13 +301,15 @@ pub struct Summary {
     pub total_tax: f64,
     /// How many years of spending the accounts alone would cover when everyone has retired (#638): the accounts' total
     /// at the start of the first full tax year in which every person has retired, divided by that year's spending.
-    /// Property and debts are not counted. `None` when nobody retires within the plan, someone does not, or that
-    /// year's spending is 0. A number of years, not money.
+    /// Property and debts are not counted. A household already retired at the plan's start takes its first full year.
+    /// `None` when nobody has a retirement, when someone living retires only at or after the plan's end, when no full
+    /// tax year follows the last retirement, or when that year's spending is 0. A person who dies before retiring is
+    /// not waited for. A number of years, not money.
     #[serde(default)]
     pub retirement_cover_years: Option<f64>,
     /// The first tax year in which the withdrawals from accounts are larger than the year's income (#638): the income
-    /// is the period's `income`, that is pay, pensions and benefits, and the year's other income lines, not
-    /// withdrawals or investment growth. `None` if that never happens.
+    /// is the period's `income`, as `explain_year`'s `income.total`: streams (pay, pensions, benefits), plus one-off
+    /// lump sums from events and entitlements; not withdrawals or investment growth. `None` if that never happens.
     #[serde(default)]
     pub withdrawals_exceed_income: Option<TaxYear>,
     /// The largest yearly total withdrawn from accounts, and its tax year (#638); the earliest if several tie. `None`

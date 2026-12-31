@@ -66,6 +66,28 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() <= 0.02
 }
 
+/// The accounts as the household opens them: each account's latest balance observed at or before the plan's start.
+fn opening_accounts(h: &Household) -> f64 {
+    let start = h.as_of.year * 12 + i32::from(h.as_of.month) - 1;
+    let at =
+        |o: &&retirecraft_core::model::account::Observation| o.as_of.year * 12 + i32::from(o.as_of.month) - 1 <= start;
+    h.accounts
+        .iter()
+        .filter_map(|a| a.observations.iter().filter(at).max_by_key(|o| (o.as_of.year, o.as_of.month)))
+        .map(|o| o.balance)
+        .sum()
+}
+
+/// The cover worked out plainly: the first period that starts on or after `latest` and is followed by one that starts
+/// twelve months on is a full year (the last period is never taken, since nothing says where it ends); the accounts at
+/// its start are the one before's closing, or `opening` for the first; spending is the year's.
+fn expected_cover(cash: &[Year], starts: &[i32], latest: i32, opening: f64) -> Option<f64> {
+    let i =
+        (0..starts.len()).find(|&i| starts[i] >= latest && starts.get(i + 1).is_some_and(|n| n - starts[i] == 12))?;
+    let accounts = if i == 0 { opening } else { cash[i - 1].accounts_at_end };
+    (cash[i].spending > 0.0).then(|| accounts / cash[i].spending)
+}
+
 const SAMPLES: [&str; 2] = [sample::US_ILLINOIS_COUPLE, sample::UK_ENGLAND_COUPLE];
 
 #[test]
@@ -106,18 +128,13 @@ fn each_figure_equals_the_same_figure_worked_out_from_the_cash_flow_of_each_year
                     scenario.people.values().map(|p| p.retirement.year * 12 + i32::from(p.retirement.month) - 1);
                 let latest = latest.max().unwrap();
                 let starts: Vec<i32> = out.periods.iter().map(|p| months(&p.start)).collect();
-                let at = (0..out.periods.len()).find(|&i| {
-                    let full = starts.get(i + 1).is_none_or(|next| next - starts[i] == 12);
-                    starts[i] >= latest && full
-                });
-                match (s.retirement_cover_years, at) {
-                    (Some(cover), Some(i)) if i > 0 => {
-                        let want = cash[i - 1].accounts_at_end / cash[i].spending;
+                let want = expected_cover(&cash, &starts, latest, opening_accounts(&household));
+                match (s.retirement_cover_years, want) {
+                    (Some(cover), Some(want)) => {
                         assert!((cover - want).abs() <= 0.001 * want.abs().max(1.0), "{what}: {cover} vs {want}");
                     }
-                    (Some(_), Some(_)) => {}
                     (None, None) => {}
-                    (got, want) => panic!("{what}: cover {got:?}, year index {want:?}"),
+                    (got, want) => panic!("{what}: cover {got:?}, expected {want:?}"),
                 }
                 assert!(s.retirement_cover_years.is_some(), "{what}: the sample retires inside its plan");
 
@@ -209,4 +226,83 @@ fn older_output_without_the_key_figures_still_reads() {
     assert_eq!(old.summary.withdrawals_exceed_income, None);
     assert_eq!(old.summary.largest_withdrawal, None);
     assert!(old.summary.at_milestones.is_empty());
+}
+
+fn cover_of(h: Household, skip: Option<&str>) -> (Output, Vec<Year>, Vec<i32>, Option<f64>) {
+    let latest = h.scenarios[0]
+        .people
+        .iter()
+        .filter(|(id, _)| Some(id.as_str()) != skip)
+        .map(|(_, p)| p.retirement.year * 12 + i32::from(p.retirement.month) - 1);
+    let latest = latest.max().unwrap();
+    let opening = opening_accounts(&h);
+    let (id, scenario) = (h.id.clone(), h.scenarios[0].id.clone());
+    let session = held(h);
+    let out = project(&session, &id, &scenario, false);
+    let cash = years(&session, &out, &scenario, false);
+    let starts: Vec<i32> = out.periods.iter().map(|p| months(&p.start)).collect();
+    let want = expected_cover(&cash, &starts, latest, opening);
+    (out, cash, starts, want)
+}
+
+/// The flat sample with its pay gone and its one person retired well before the plan starts.
+fn retired_flat() -> Household {
+    let mut h = flat();
+    h.scenarios[0].streams.retain(|s| s.id != "pay");
+    for policy in h.scenarios[0].people.values_mut() {
+        policy.retirement.year = 2020;
+    }
+    h
+}
+
+#[test]
+fn a_household_already_retired_at_the_start_takes_its_first_full_year_from_the_opening_accounts() {
+    let (out, cash, starts, want) = cover_of(retired_flat(), None);
+    assert_eq!(starts[1] - starts[0], 12, "the first period is a full year");
+    let want = want.expect("an already retired household has a cover");
+    let opening = opening_accounts(&retired_flat());
+    assert!((want - opening / cash[0].spending).abs() < 1e-9, "the first year is the one taken");
+    let got = out.summary.retirement_cover_years.expect("the summary has it");
+    assert!((got - want).abs() <= 0.001 * want, "{got} vs {want}");
+    // Nobody retires inside the plan, so there is no retirement milestone.
+    assert!(out.summary.at_milestones.iter().all(|m| m.kind != MilestoneKind::Retirement));
+}
+
+#[test]
+fn a_short_first_year_is_skipped() {
+    let mut h = retired_flat();
+    h.as_of.month = 6;
+    let (out, cash, starts, want) = cover_of(h, None);
+    assert_ne!(starts[1] - starts[0], 12, "the plan starts part way through a tax year");
+    assert_eq!(starts[2] - starts[1], 12);
+    let want = want.expect("the first full year gives a cover");
+    assert!((want - cash[0].accounts_at_end / cash[1].spending).abs() < 1e-9, "the year after the short one is taken");
+    let got = out.summary.retirement_cover_years.expect("the summary has it");
+    assert!((got - want).abs() <= 0.001 * want, "{got} vs {want}");
+}
+
+#[test]
+fn a_year_of_no_spending_gives_no_cover() {
+    let mut h = flat();
+    h.scenarios[0].streams.retain(|s| s.direction != retirecraft_core::model::stream::StreamDirection::Expense);
+    let out = project(&held(h), sample::ID, sample::SCENARIO, false);
+    assert!(out.periods.iter().all(|p| p.expenses == 0.0));
+    assert_eq!(out.summary.retirement_cover_years, None);
+}
+
+#[test]
+fn a_person_who_dies_before_retiring_has_no_retirement_milestone_and_is_not_waited_for() {
+    let mut h = sample::household_of(sample::US_ILLINOIS_COUPLE).unwrap();
+    let dying = h.people[0].id.clone();
+    let death = h.people[0].birth.year + i32::from(h.scenarios[0].people[&dying].life_expectancy_age);
+    h.scenarios[0].people.get_mut(&dying).unwrap().retirement.year = death + 10;
+    let other = h.people[1].id.clone();
+    let (out, _, _, want) = cover_of(h, Some(dying.as_str()));
+    let retirements: Vec<_> =
+        out.summary.at_milestones.iter().filter(|m| m.kind == MilestoneKind::Retirement).collect();
+    assert_eq!(retirements.len(), 1);
+    assert_eq!(retirements[0].person.as_ref().map(|p| p.id.as_str()), Some(other.as_str()));
+    // The cover waits for the one who retires only: it is the figure for that person's retirement, not `None`.
+    assert!(out.summary.retirement_cover_years.is_some());
+    assert!(want.is_some());
 }

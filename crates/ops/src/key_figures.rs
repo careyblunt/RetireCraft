@@ -43,7 +43,8 @@ pub(crate) fn fill(
     // year wins a tie.
     let mut largest: Option<(&PeriodSnapshot, f64)> = None;
     for p in periods {
-        let w = withdrawn(p) / flow_scale(p);
+        // Compared as rounded into the output's money, so the earliest year wins a tie as the amounts show it.
+        let w = round(withdrawn(p) / flow_scale(p), digits);
         if w > 0.0 && largest.is_none_or(|(_, best)| w > best) {
             largest = Some((p, w));
         }
@@ -61,15 +62,28 @@ pub(crate) fn fill(
         milestones.push(Milestone { kind, person, tax_year: year(p), net_worth: money(p.net_worth, scale, p)? });
         Ok(())
     };
+    let deaths = |person: &retirecraft_core::model::plan::PlanPerson| {
+        person.person.birth.month_reaching_age(person.policy.life_expectancy_age)
+    };
+    let index_of = |month: YearMonth| periods.iter().position(|p| p.start <= month && month < p.end);
+    // Someone whose death falls in an earlier tax year than their retirement dies first: they do not retire in the plan.
+    // Compared by tax year, as the Net worth screen does, so the figures match it.
+    let dies_first = |person: &retirecraft_core::model::plan::PlanPerson| {
+        let Some(died) = deaths(person).and_then(index_of) else { return false };
+        match index_of(person.policy.retirement) {
+            Some(retired) => died < retired,
+            None => person.policy.retirement >= periods.last().map_or(person.policy.retirement, |p| p.end),
+        }
+    };
     for person in &plan.people {
+        if dies_first(person) {
+            continue;
+        }
         if let Some(p) = holding(periods, person.policy.retirement) {
             let who = Named { id: person.person.id.clone(), name: person.person.name.clone() };
             milestone(MilestoneKind::Retirement, Some(who), p)?;
         }
     }
-    let deaths = |person: &retirecraft_core::model::plan::PlanPerson| {
-        person.person.birth.month_reaching_age(person.policy.life_expectancy_age)
-    };
     let first_death = plan.people.iter().filter_map(|p| deaths(p).map(|d| (d, p))).min_by_key(|(d, _)| *d);
     if let Some((month, person)) = first_death
         && let Some(p) = holding(periods, month)
@@ -83,27 +97,20 @@ pub(crate) fn fill(
     milestones.sort_by_key(|m| m.tax_year.tax_year);
     summary.at_milestones = milestones;
 
-    // Retirement cover: the accounts at the start of the first full tax year in which everyone has retired.
-    // Someone who retires only after the plan ends, or never retires, means nobody has "everyone retired"; someone
-    // who dies before retiring does not retire and is not waited for.
+    // Retirement cover: the accounts at the start of the first full tax year in which everyone has retired. A person
+    // who retires before the plan starts has retired; one who dies before retiring is not waited for. `None` when
+    // nobody has a retirement, when someone living retires only at or after the plan's end, when no full tax year
+    // follows the last retirement, or when that year's spending is 0.
     let Some(end) = periods.last().map(|p| p.end) else { return Ok(()) };
     let mut latest: Option<YearMonth> = None;
-    let mut retires_in_plan = false;
     let mut everyone = true;
-    for person in &plan.people {
+    for person in plan.people.iter().filter(|p| !dies_first(p)) {
         let retirement = person.policy.retirement;
-        if deaths(person).is_some_and(|d| d < retirement) {
-            continue;
-        }
-        if retirement >= end {
-            everyone = false;
-        } else if holding(periods, retirement).is_some() {
-            retires_in_plan = true;
-        }
+        everyone &= retirement < end;
         latest = latest.max(Some(retirement));
     }
     summary.retirement_cover_years = match latest {
-        Some(latest) if everyone && retires_in_plan => {
+        Some(latest) if everyone => {
             periods.iter().enumerate().find(|(_, p)| p.start >= latest && p.start.months_until(p.end) == 12).and_then(
                 |(i, p)| {
                     let accounts: f64 = match i.checked_sub(1).and_then(|before| periods.get(before)) {
@@ -120,7 +127,8 @@ pub(crate) fn fill(
 }
 
 /// The accounts' total as the run opens: each account's latest observation at or before the plan's start, as the
-/// projection takes it.
+/// projection takes it. This mirrors core's opening rule (`sim/mod.rs`, where each account's `balance` is set up), so
+/// the two must change together.
 fn opening_accounts(run: &PreparedRun) -> f64 {
     let plan = run.plan();
     plan.accounts
