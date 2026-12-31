@@ -389,7 +389,7 @@ fn each_key_figure_is_the_summary_s_own() -> Got<()> {
     let overtake = find("Withdrawals overtake income");
     match &summary.withdrawals_exceed_income {
         Some(year) => assert!(overtake.starts_with(&format!("Withdrawals overtake income: Tax year {}. ", year.label))),
-        None => assert!(overtake.contains("stay below income in every tax year"), "{overtake}"),
+        None => assert!(overtake.contains("never exceed income in any tax year"), "{overtake}"),
     }
     Ok(())
 }
@@ -403,7 +403,7 @@ fn a_plan_whose_withdrawals_never_overtake_income_says_so_in_words() -> Got<()> 
     output.summary.largest_withdrawal = None;
     let tiles = key_figure_tiles(&output);
     let sentences: Vec<String> = tiles.iter().map(|t| t.sentence()).collect();
-    assert!(sentences.iter().any(|s| s.contains("withdrawals from accounts stay below income in every tax year")));
+    assert!(sentences.iter().any(|s| s.contains("withdrawals from accounts never exceed income in any tax year")));
     assert!(sentences.iter().any(|s| s.contains("nothing is taken out of accounts in any tax year")));
     for tile in &tiles {
         for text in [tile.figure(), tile.line()] {
@@ -456,10 +456,47 @@ fn the_readout_leaves_out_the_layers_that_are_zero_in_the_year() -> Got<()> {
         .iter()
         .find(|t| t.starts_with(&format!("{label}: ")) && t.contains("Spending (below zero)"))
         .ok_or_else(|| format!("the readout of {label}: {texts:?}"))?;
+    let parts = readout_parts(readout, &label);
     for name in zero {
-        assert!(!readout.contains(name), "{name} is zero in {label}, so the readout leaves it out: {readout}");
+        let named = parts.iter().any(|p| *p == name || p.starts_with(&format!("{name} ")));
+        assert!(!named, "{name} is zero in {label}, so the readout leaves it out: {readout}");
     }
-    assert!(readout.contains("nothing from any other layer"), "and says it did: {readout}");
+    assert!(parts.iter().any(|p| p == "nothing from any other layer"), "and says it did: {readout}");
+    Ok(())
+}
+
+/// The comma-separated parts of a readout of `label`'s year, after "label: ".
+fn readout_parts(readout: &str, label: &str) -> Vec<String> {
+    let rest = readout.strip_prefix(&format!("{label}: ")).unwrap_or(readout);
+    rest.split(", ").map(str::to_owned).collect()
+}
+
+#[test]
+fn with_a_layer_switched_off_the_readout_does_not_say_the_hidden_one_is_nothing() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::CashFlow)?;
+    let (model, index) = {
+        let mut shell = shell.borrow_mut();
+        let run = shell.model.cash_flow().ok_or("the run")?;
+        (run.model().ok_or("a result")?, run.selected())
+    };
+    let label = model.years.get(index).map(|y| y.label.clone()).ok_or("a year")?;
+    let hidden = "Tax (below zero)";
+    assert!(
+        model.series.iter().any(|s| s.name == hidden && s.values.get(index).is_some_and(|v| *v != 0.0)),
+        "the layer to hide is not zero in {label}"
+    );
+    let reached = tab_to(&mut window, hidden);
+    assert!(focused_name(&window).starts_with(hidden), "Tab reaches its switch: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let readout = texts
+        .iter()
+        .find(|t| t.starts_with(&format!("{label}: ")) && t.contains("Spending (below zero)"))
+        .ok_or_else(|| format!("the readout of {label}: {texts:?}"))?;
+    let parts = readout_parts(readout, &label);
+    assert!(!parts.iter().any(|p| p.starts_with(hidden)), "the hidden layer is not in it: {readout}");
+    assert!(parts.iter().any(|p| p == "nothing from any other shown layer"), "{readout}");
+    assert!(!readout.contains("any other layer"), "a hidden layer may not be nothing: {readout}");
     Ok(())
 }
 
