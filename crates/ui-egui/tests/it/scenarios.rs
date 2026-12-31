@@ -1323,8 +1323,8 @@ fn the_keyboard_goes_through_the_output_and_its_fold_then_the_tiles_in_order() -
     Ok(())
 }
 
-/// No user-visible word on the hub or in a task says "scenario" (#558, the lead's word is plan). The shell's own plan
-/// chooser, drawn above every screen and outside this screen's files, is not this screen's.
+/// No user-visible word on the hub or in a task says "scenario" (#558, the lead's word is plan), the shell's plan
+/// chooser included.
 #[test]
 fn no_user_visible_word_on_the_hub_or_in_a_task_says_scenario() -> Got<()> {
     let (_dir, mut window, _shell) = window()?;
@@ -1339,7 +1339,6 @@ fn no_user_visible_word_on_the_hub_or_in_a_task_says_scenario() -> Got<()> {
                 .into_iter()
                 .filter_map(|k| tree.name_of(k).map(str::to_owned)),
         );
-        words.retain(|w| w != "Scenario");
         words.into_iter().filter(|w| w.to_lowercase().contains("scenario")).collect()
     };
     assert_eq!(said(&window), Vec::<String>::new(), "the hub");
