@@ -13,6 +13,7 @@
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
 use crate::format::{basis, integer, money, percent, rate};
+use crate::header::Header;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
 use crate::overview::{self, Gauge};
@@ -725,13 +726,13 @@ impl UncertaintyScreen {
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(landed) = &self.landed {
                 let output = &landed.output;
-                outline::title(ui, trf(
-                    "{household}: {scenario}",
-                    &[("household", &output.household.name), ("scenario", &output.scenario.name)],
-                ));
-                if output.household.sample {
-                    Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+                Header {
+                    household: &output.household.name,
+                    plan: &output.scenario.name,
+                    sample: output.household.sample,
+                    one_path: false,
                 }
+                .show(ui);
                 if self.shows_other_mode() {
                     // A result of the other mode stays only until its rerun lands; it says whose it is.
                     let text = if landed.what_if {

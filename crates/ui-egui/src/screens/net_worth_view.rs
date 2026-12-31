@@ -13,14 +13,14 @@ use super::chart_parts::{AxisRow, Divider, EventMark, Overline, Stage};
 use super::common::{Stamp, stamp};
 use super::events::{EventKey, EventsModel};
 use super::fields::{
-    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, reading_notices, series_chart_headed,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, series_chart_headed, what_if_notices,
 };
 use super::needs;
 use super::net_worth::{Dated, NetWorthModel, debts_layer, property_layer};
 use crate::flat;
 use crate::format::{basis, money, month_text};
+use crate::header::Header;
 use crate::i18n::{tr, trf};
-use crate::outline;
 use crate::pass;
 use crate::projection::{Failure, ProjectionScreen, failure_notice, figures_and_disclaimer};
 use crate::shell::{ShellModel, View};
@@ -43,8 +43,8 @@ type Key = (Option<Stamp>, bool, u64, bool);
 /// What the screen shows, built once for each result.
 #[derive(Default)]
 struct Built {
-    /// The household and the plan the result is of.
-    title: Option<String>,
+    /// The household's name, the plan's name and whether the household is a sample.
+    header: Option<(String, String, bool)>,
     /// The chart and the figures, once a result and the household are read.
     model: Option<NetWorthModel>,
     /// The figures and disclaimer of the result.
@@ -130,11 +130,11 @@ impl NetWorthScreen {
             if let Some(error) = events.error() {
                 Notice::new(Tone::Bad, error.to_owned()).show(ui);
             }
-            if let Some(title) = built.and_then(|b| b.title.clone()) {
-                outline::title(ui, title);
+            if let Some(header) = built.and_then(|b| b.header.as_ref()) {
+                Header { household: &header.0, plan: &header.1, sample: header.2, one_path: true }.show(ui);
             }
             if let Some(reading) = events.reading() {
-                reading_notices(ui, reading);
+                what_if_notices(ui, reading);
             }
             if let Some(failure) = built.and_then(|b| b.failure.as_ref()) {
                 failure_notice(ui, failure);
@@ -143,7 +143,7 @@ impl NetWorthScreen {
                 Some(model) => page(ui, model, buffers, &mut drawn),
                 // A result with no household read to draw it over: say what that means, under the notice saying why,
                 // rather than wait for ever (rule 15).
-                None if built.is_some_and(|b| b.title.is_some()) => {
+                None if built.is_some_and(|b| b.header.is_some()) => {
                     Notice::new(Tone::Bad, tr("The household could not be read, so its net worth can't be shown."))
                         .show(ui);
                 }
@@ -190,12 +190,11 @@ struct Drawn {
 fn build(events: &EventsModel, screen: &ProjectionScreen) -> Built {
     let failure = screen.failure().cloned();
     let Some(output) = screen.output() else { return Built { failure, ..Built::default() } };
-    let title =
-        trf("{household}: {scenario}", &[("household", &output.household.name), ("scenario", &output.scenario.name)]);
+    let header = (output.household.name.clone(), output.scenario.name.clone(), output.household.sample);
     let model = events
         .reading()
         .map(|reading| NetWorthModel::of(output, &reading.household, &output.scenario.id, &dated_events(events)));
-    Built { title: Some(title), model, figures: Some((output.figures.clone(), output.disclaimer.clone())), failure }
+    Built { header: Some(header), model, figures: Some((output.figures.clone(), output.disclaimer.clone())), failure }
 }
 
 /// The money of `model` in words.
@@ -352,7 +351,6 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
     let figures = key_figures(model);
     let head = |ui: &mut Ui| {
         // The Overview's words for the single path are the model (#537).
-        Text::new(tr("One path at your plan's assumptions, not a forecast.")).shade(Shade::Muted).show(ui);
         // One row of labelled figures (#549 review), each label kept with its amount; it wraps when it must.
         Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
             for figure in &figures {
