@@ -514,12 +514,12 @@ pub fn key_figure_tiles(output: &Output) -> Vec<KeyFigure> {
         Some(year) => KeyFigure::new(
             tr("Withdrawals overtake income"),
             trf("Tax year {year}", &[("year", &year.label)]),
-            tr("From this tax year on the path, more is taken out of accounts than comes in as income."),
+            tr("The first tax year on this path in which more is taken out of accounts than comes in as income."),
         ),
         None => KeyFigure::new(
             tr("Withdrawals overtake income"),
             tr("Never"),
-            tr("On this path, withdrawals from accounts stay below income in every tax year."),
+            tr("On this path, withdrawals from accounts never exceed income in any tax year."),
         ),
     };
     let largest = match &summary.largest_withdrawal {
