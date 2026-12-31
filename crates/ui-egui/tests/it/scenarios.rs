@@ -58,7 +58,7 @@ pub fn copy_through_task(model: &mut ScenariosModel, shell: &mut ShellModel, fro
     });
 }
 
-fn screen(shell: &ShellModel) -> ScenariosModel {
+pub fn screen(shell: &ShellModel) -> ScenariosModel {
     let mut model = ScenariosModel::default();
     model.refresh(shell);
     assert!(model.error().is_none(), "{:?}", model.error());
@@ -357,7 +357,7 @@ fn a_warning_an_edit_brings_is_still_said_by_the_next_comparison() -> Got<()> {
 }
 
 /// The heading of a task's screen: the hub's name, then the task in lower case.
-fn task_heading(kind: PlanTaskKind) -> &'static str {
+pub fn task_heading(kind: PlanTaskKind) -> &'static str {
     match kind {
         PlanTaskKind::Manage => "Your plans: copy, rename or delete a plan",
         PlanTaskKind::Dates => "Your plans: retirement and life expectancy",
@@ -413,12 +413,12 @@ pub fn confirm(window: &mut Fixture, label: &str) -> Got<()> {
 }
 
 /// The shell over the England sample, showing the Scenarios screen, drawn until the comparison has landed.
-fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     window_after(|_| {})
 }
 
 /// [`window`], after `setup` has changed the shell first.
-fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+pub fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     setup(&mut model);
     model.apply(Intent::Show(View::Scenarios));

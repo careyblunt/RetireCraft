@@ -144,6 +144,7 @@ const NOT_TEXT: &[&str] = &[
     "change-plan-figures",
     "change-plan-rules",
     "try-a-change",
+    "try-a-change-stop",
     "new-phase",
     "new-conversion",
     "new-payment-out",

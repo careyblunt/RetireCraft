@@ -12,17 +12,19 @@
 //! | Inflation and returns | `set_assumptions` |
 //! | Country rules for this plan | `set_scenario_pack` |
 //! | Moves between regions | `set_moves` |
-//! | Try a change | `set_policy`, `update_stream` and `set_assumptions`, held on the what-if copy |
+//! | Try a change | `set_policy`, `update_stream`, `set_assumptions` and `add_event`, `update_event` or `remove_event` (Stop saving from…), held on the what-if copy |
 //!
 //! "Try a change" holds [`TryDraft`], one field for each change it can try, so another is added as another field of
 //! the draft, another control in its view and another step of its confirm.
 
 use super::super::common::{Names, boundary_words, people_names};
 use super::super::data::{Assumptions, RegionMoveData};
+use super::super::stop_saving::{self, Outcome as Stopped};
 use super::super::task::{TaskPlace, TileStatus};
 use super::{MoveDraft, PersonDates, ScenariosModel};
 use crate::i18n::{tr, trf, trn};
 use crate::shell::model::create::{Figure, Figures, asked};
+use crate::shell::results::Month;
 use crate::shell::{Intent, ShellModel};
 use retirecraft_ops::Assumption;
 use serde_json::Value;
@@ -134,6 +136,8 @@ pub struct TryDraft {
     pub spending: f64,
     /// The shift of every mean return from the saved one.
     pub shift: f64,
+    /// The month every contribution stops from ("Stop saving from…"); `None` when they do not stop.
+    pub stop: Option<Month>,
 }
 
 /// What an open task's fields hold.
@@ -239,7 +243,7 @@ impl ScenariosModel {
                 .then(|| PlanDraft::Moves(MovesDraft { moves: plan.moves.clone(), new: MoveDraft::default() })),
             PlanTaskKind::Try => self.sliders().map(|s| {
                 let ages = s.ages.iter().map(|a| (a.person.clone(), a.age)).collect();
-                PlanDraft::Try(TryDraft { ages, spending: s.spending, shift: s.return_shift })
+                PlanDraft::Try(TryDraft { ages, spending: s.spending, shift: s.return_shift, stop: self.stopped })
             }),
         }
     }
@@ -540,7 +544,32 @@ impl ScenariosModel {
         if moved(draft.shift, start.shift) && !self.set_return(shell, draft.shift) {
             return false;
         }
+        if draft.stop != start.stop && !self.confirm_stop(shell, draft.stop) {
+            return false;
+        }
         true
+    }
+
+    /// Stops saving from the month the draft holds, or takes the stop back: one held event, changed or removed, never
+    /// a second. Whether nothing stood in the way.
+    fn confirm_stop(&mut self, shell: &mut ShellModel, stop: Option<Month>) -> bool {
+        let outcome = match stop {
+            Some(month) => stop_saving::stop_from(shell, month),
+            None => stop_saving::clear(shell),
+        };
+        // The commit is the task's own: read it, so the held month is the one the next step and the view see.
+        self.refresh(shell);
+        match outcome {
+            Stopped::Held(said) => {
+                self.said.push(said);
+                true
+            }
+            Stopped::Unchanged => true,
+            Stopped::Refused(why) => {
+                self.refuse(why);
+                false
+            }
+        }
     }
 
     /// A move's point in words, as the household's people and milestones name it.

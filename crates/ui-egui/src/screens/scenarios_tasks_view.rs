@@ -118,7 +118,7 @@ pub(super) fn page(
             PlanDraft::Figures(draft) => figures(ui, model, state, &prefix, draft),
             PlanDraft::Rules(draft) => rules(ui, model, state, &prefix, draft),
             PlanDraft::Moves(draft) => moves(ui, model, state, &prefix, draft),
-            PlanDraft::Try(draft) => try_a_change(ui, model, draft),
+            PlanDraft::Try(draft) => try_a_change(ui, model, state, &prefix, draft),
         };
     });
     out.frame = Some(drawn);
@@ -508,8 +508,15 @@ fn moves(ui: &mut Ui, model: &ScenariosModel, state: &mut EditorState, prefix: &
 
 /// "Try a change": each person's retirement age, the spending and the return, as the what-if sliders. Another change
 /// to try is another control here, a field of [`TryDraft`] and a step of its confirm (`ScenariosModel::confirm_try`).
-fn try_a_change(ui: &mut Ui, model: &ScenariosModel, draft: &TryDraft) -> Fields {
+fn try_a_change(
+    ui: &mut Ui,
+    model: &ScenariosModel,
+    state: &mut EditorState,
+    prefix: &str,
+    draft: &TryDraft,
+) -> Fields {
     let Some(sliders) = model.sliders() else { return Fields::default() };
+    let buffers = &mut state.buffers;
     form(ui, SUBSECTION_LEVEL, tr("What to try"), |ui| {
         let mut out = Fields::default();
         let mut next = draft.clone();
@@ -577,7 +584,31 @@ fn try_a_change(ui: &mut Ui, model: &ScenariosModel, draft: &TryDraft) -> Fields
         if let Some(picked) = slider.inner.and_then(|s| s.events.committed().copied()) {
             next.shift = picked;
         }
-        // Another change to try goes here: a control, and the field of `TryDraft` it sets.
+        match model.stop_facts() {
+            Some(facts) if facts.offered() => {
+                let key = field_key(prefix, 1);
+                if let Some(month) = month_field(ui, tr("Stop saving from"), buffers, &key, draft.stop) {
+                    next.stop = Some(month);
+                }
+                for line in facts.lines() {
+                    Text::new(line).shade(Shade::Muted).show(ui);
+                }
+                if draft.stop.is_some()
+                    && flat::button(tr("Don't stop saving"))
+                        .description(tr("Takes the stop back, so the plan saves as it did."))
+                        .show(ui)
+                        .clicks
+                        > 0
+                {
+                    buffers.forget_date(&key);
+                    next.stop = None;
+                }
+            }
+            Some(_) => {
+                Text::new(super::stop_saving::Facts::none_to_stop()).shade(Shade::Muted).show(ui);
+            }
+            None => {}
+        }
         if next != *draft {
             out.next = Some(PlanDraft::Try(next));
         }

@@ -258,9 +258,18 @@ pub struct ScenariosModel {
     /// The household's pack as `describe_pack` gives it: its cited defaults, its regions (which a move goes to) and its
     /// scenario fields, or why it could not be read.
     described: Option<Result<Described, String>>,
+    /// The month the what-if copy stops saving from, if it does (#558).
+    stopped: Option<Month>,
+    /// What the current plan's contributions are, for "Stop saving from…".
+    stop_facts: Option<super::stop_saving::Facts>,
 }
 
 impl ScenariosModel {
+    /// What the current plan's contributions are, for "Stop saving from…": `None` until a plan is read.
+    pub fn stop_facts(&self) -> Option<&super::stop_saving::Facts> {
+        self.stop_facts.as_ref()
+    }
+
     /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
     pub fn typed_at(&self, shell: &ShellModel) -> bool {
         let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
@@ -270,6 +279,7 @@ impl ScenariosModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.what_if_base = shell.what_if_base().map(str::to_owned);
+        self.stopped = super::stop_saving::held(shell);
         self.close_task_if_moved(shell);
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
@@ -290,6 +300,11 @@ impl ScenariosModel {
             }
         };
         self.error = None;
+        self.stop_facts = self
+            .scenario
+            .as_deref()
+            .and_then(|id| reading.household.scenarios.iter().find(|s| s.id == id))
+            .map(|s| super::stop_saving::Facts::of(&reading.household, s));
         let household = reading.household.id.clone();
         self.described = Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map_err(|error| {
             trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])

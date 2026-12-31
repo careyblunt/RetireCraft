@@ -87,6 +87,8 @@ pub enum Form {
     Move,
     /// Plans: the "Try a change" task (#558).
     TryChange,
+    /// Plans: the same task with a month typed into "Stop saving from", as a user types it (#558).
+    TryStop,
     /// Withdrawals: a new phase.
     Phase,
     /// Withdrawals: a new conversion.
@@ -115,7 +117,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 37] = [
+    pub const ALL: [Form; 38] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -141,6 +143,7 @@ impl Form {
         Form::PlanRules,
         Form::Move,
         Form::TryChange,
+        Form::TryStop,
         Form::Phase,
         Form::Conversion,
         Form::PaymentOut,
@@ -183,6 +186,7 @@ impl Form {
             Form::PlanRules => "change-plan-rules",
             Form::Move => "new-move",
             Form::TryChange => "try-a-change",
+            Form::TryStop => "try-a-change-stop",
             Form::Phase => "new-phase",
             Form::Conversion => "new-conversion",
             Form::PaymentOut => "new-payment-out",
@@ -212,9 +216,13 @@ impl Form {
             Form::Income | Form::IncomeChange | Form::Annuity | Form::PensionIncomeChange => View::Income,
             Form::Expense => View::Expenses,
             Form::Rule | Form::Guardrail | Form::Search => View::SpendingRule,
-            Form::PlanCopy | Form::PlanDates | Form::PlanFigures | Form::PlanRules | Form::Move | Form::TryChange => {
-                View::Scenarios
-            }
+            Form::PlanCopy
+            | Form::PlanDates
+            | Form::PlanFigures
+            | Form::PlanRules
+            | Form::Move
+            | Form::TryChange
+            | Form::TryStop => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
             Form::PaymentOut
             | Form::PaymentIn
@@ -252,7 +260,7 @@ impl Form {
             Form::PlanFigures => tr("Inflation and returns"),
             Form::PlanRules => tr("Country rules for this plan"),
             Form::Move => tr("Moves between regions"),
-            Form::TryChange => tr("Try a change"),
+            Form::TryChange | Form::TryStop => tr("Try a change"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
             Form::PaymentOut => tr("Add a one-off payment out"),
@@ -318,7 +326,7 @@ impl Form {
             Form::Search => tr("Search again with these settings"),
             Form::PlanCopy => tr("Rename the plan"),
             Form::PlanDates | Form::PlanFigures | Form::PlanRules | Form::Move => tr("Save the changes"),
-            Form::TryChange => tr("Try these changes"),
+            Form::TryChange | Form::TryStop => tr("Try these changes"),
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
             Form::PaymentOut => tr("Add the one-off payment out"),
@@ -415,6 +423,9 @@ impl Script {
             steps.push_back(Step::Opened(form));
             if form == Form::Guardrail {
                 steps.extend(guardrail_steps());
+            }
+            if form == Form::TryStop {
+                steps.extend(stop_steps());
             }
         }
         if let Some(name) = scroll_to {
@@ -578,6 +589,15 @@ fn guardrail_steps() -> Vec<Step> {
         typed(tr("Cut when the portfolio falls below this share of the plan"), "80"),
         typed(tr("Restore when the portfolio is back above this share of the plan"), "90"),
         typed(tr("Cut to discretionary spending"), "10"),
+    ]
+}
+
+/// The steps that type a month into the open "Try a change" task's "Stop saving from" field and commit it, as a user
+/// does. The sample is held in memory, and the script does not press the task's confirm.
+fn stop_steps() -> Vec<Step> {
+    vec![
+        Step::Type { field: tr("Stop saving from").to_owned(), text: "2027-01".to_owned() },
+        Step::Key(Key::Enter, Mods::default()),
     ]
 }
 

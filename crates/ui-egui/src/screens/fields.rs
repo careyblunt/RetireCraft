@@ -94,6 +94,12 @@ struct Fold {
 }
 
 impl Buffers {
+    /// Forgets the date a field holds, so it shows what it is given again.
+    pub fn forget_date(&mut self, key: &str) {
+        self.dates.remove(key);
+        self.alerts.remove(key);
+    }
+
     /// Gives the household's people, each as their id and name in household order, to the pack fields that name a
     /// person (`FieldType::Person`, #434): such a field offers them by name and stores the id chosen. A screen that
     /// draws a form with one calls this first; until it does, the field says it can't be changed there (rule 15).
