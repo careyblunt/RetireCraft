@@ -134,6 +134,10 @@ impl NetWorthScreen {
                 Header { household: &header.0, plan: &header.1, sample: header.2, one_path: true }.show(ui);
             }
             if let Some(reading) = events.reading() {
+                // With no result (the projection failed) the header is not drawn, but a sample is still said to be one.
+                if built.is_none_or(|b| b.header.is_none()) && reading.household.sample {
+                    Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+                }
                 what_if_notices(ui, reading);
             }
             if let Some(failure) = built.and_then(|b| b.failure.as_ref()) {

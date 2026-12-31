@@ -3,10 +3,10 @@
 //! to show. It changes nothing in the household: both screens only read.
 //!
 //! **Opening a year.** A click on a bar of the chart, or the "Inspect tax year" button for the year the chart's slider
-//! is on, opens the inspector on that year; the focus moves to the inspector's year picker (`focus::request`), and the
-//! change is announced. The picker changes the year there.
+//! is on, opens the inspector on that year; the focus moves to the inspector's year stepper (`focus::request`), and the
+//! change is announced. The stepper changes the year there.
 
-use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel, key_figure_tiles};
+use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel, Landed, key_figure_tiles};
 use super::chart_view::plan_ranges;
 use super::common::{Stamp, read_household, stamp};
 use super::data::HouseholdData;
@@ -42,14 +42,14 @@ const CHART: &str = "cashflow";
 #[derive(Default)]
 pub struct CashFlowScreen {
     buffers: Buffers,
-    /// The inspector was opened and its year picker is to take the focus once it has drawn.
+    /// The inspector was opened and its year stepper is to take the focus once it has drawn.
     focus_picker: bool,
     /// The household as last read, and what the shell showed then: for each person's retirement, a range the chart
     /// offers (#536). Read again when the shell's generation, household or scenario moves on.
     household: Option<(Stamp, Option<HouseholdData>)>,
 }
 
-/// What one pass drew: the year picked, whether the inspector or another run was asked for, and the picker to focus.
+/// What one pass drew: the year picked, whether the inspector or another run was asked for, and the stepper's button to focus.
 #[derive(Default)]
 struct Drawn {
     select: Option<usize>,
@@ -104,7 +104,7 @@ impl CashFlowScreen {
             shell.ask_form(form);
             return None;
         }
-        // The chart and the picker offer only the years of the run shown, so the year is one it has.
+        // The chart and the stepper offer only the years of the run shown, so the year is one it has.
         if let Some(index) = drawn.select {
             run.select(index);
         }
@@ -308,8 +308,7 @@ fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
     };
-    let last = landed.years.len().saturating_sub(1);
-    stepper(ui, &model, last, drawn);
+    stepper(ui, &model, landed, drawn);
     let title = if model.ages.is_empty() {
         trf("Tax year {year}", &[("year", &model.label)])
     } else {
@@ -363,17 +362,22 @@ pub fn inspector_tiles(model: &InspectorModel) -> Vec<KeyFigure> {
         ));
     }
     let tax = KeyFigure::new(tr("Tax"), whole(model.tax), said);
-    let share = if model.income_total > 0.0 {
+    // The year's tax includes the tax on what was taken out of accounts, so it is shared over the income and the
+    // withdrawals together; over income alone it could pass 100%.
+    let money_in = model.income_total + model.withdrawals_total;
+    let share = if money_in > 0.0 {
         KeyFigure::new(
-            tr("Tax as a share of income"),
-            percent(model.tax / model.income_total),
-            tr("The year's tax over the year's income; withdrawals are not income."),
+            tr("Tax as a share of income and withdrawals"),
+            percent(model.tax / money_in),
+            tr("The year's tax over the year's income plus what was taken out of accounts."),
         )
     } else {
         KeyFigure::new(
-            tr("Tax as a share of income"),
-            tr("No income"),
-            tr("There is no income in this tax year, so the tax is not a share of it."),
+            tr("Tax as a share of income and withdrawals"),
+            tr("Nothing in"),
+            tr(
+                "There is no income and nothing was taken out of accounts in this tax year, so the tax is not a share of it.",
+            ),
         )
     };
     vec![income, withdrawals, tax, share]
@@ -382,7 +386,8 @@ pub fn inspector_tiles(model: &InspectorModel) -> Vec<KeyFigure> {
 /// The year chooser: the year shown between "Previous tax year" and "Next tax year". At the plan's first or last year the
 /// button changes nothing and says so, so the focus is never taken from it. The focus on opening goes to "Previous tax
 /// year".
-fn stepper(ui: &mut Ui, model: &InspectorModel, last: usize, drawn: &mut Drawn) {
+fn stepper(ui: &mut Ui, model: &InspectorModel, landed: &Landed, drawn: &mut Drawn) {
+    let last = landed.years.len().saturating_sub(1);
     let (mut previous, mut next) = (false, false);
     Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
         let back = flat::button(tr("Previous tax year"))
@@ -396,18 +401,29 @@ fn stepper(ui: &mut Ui, model: &InspectorModel, last: usize, drawn: &mut Drawn) 
         next = forward.clicks > 0;
     });
     let ctx = ui.ctx().clone();
-    if previous {
+    let stepped = if previous {
         match model.index.checked_sub(1) {
-            Some(index) => drawn.select = Some(index),
-            None => pass::announce(&ctx, || [tr("This is the plan's first tax year.")]),
+            Some(index) => Some(index),
+            None => {
+                pass::announce(&ctx, || [tr("This is the plan's first tax year.")]);
+                None
+            }
         }
-    }
-    if next {
+    } else if next {
         if model.index < last {
-            drawn.select = Some(model.index + 1);
+            Some(model.index + 1)
         } else {
             pass::announce(&ctx, || [tr("This is the plan's last tax year.")]);
+            None
         }
+    } else {
+        None
+    };
+    // The buttons keep their names, so a change of year is said in the live region (rule 21), in a real pass only.
+    if let Some(index) = stepped {
+        drawn.select = Some(index);
+        let year = landed.years.get(index).map(|y| y.tax_year.label.clone()).unwrap_or_default();
+        pass::announce(&ctx, || [trf("Tax year {year}.", &[("year", &year)])]);
     }
 }
 
@@ -452,15 +468,15 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
         "Withdrawals from accounts in tax year {year}, {basis}",
         &[("year", &model.label), ("basis", basis(model.real))],
     );
-    let mut rows: Vec<Vec<String>> =
-        model.withdrawals.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
-    rows.push(vec![tr("All withdrawals").to_owned(), amount(model, model.withdrawals_total)]);
-    let headers = vec![tr("Account").to_owned(), tr("Amount").to_owned()];
     if model.withdrawals.is_empty() {
         // Nothing to tabulate: one sentence, not a panel around it.
         Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
         return;
     }
+    let mut rows: Vec<Vec<String>> =
+        model.withdrawals.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
+    rows.push(vec![tr("All withdrawals").to_owned(), amount(model, model.withdrawals_total)]);
+    let headers = vec![tr("Account").to_owned(), tr("Amount").to_owned()];
     let data = TableData { label: heading.clone(), headers, rows };
     Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| table(ui, &data, &inspector_table()));
 }
@@ -469,11 +485,10 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
 fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
     let heading =
         trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    Panel::at(heading.clone(), SUBSECTION_LEVEL).show(ui, |ui| {
-        // The year's tax is a tile above; the lines behind it open on the user's click, and only then.
-        Section::new(tr("Tax line by line")).id_salt("tax_line_by_line").initially_open(false).show(ui, |ui, _| {
-            tax_lines_body(ui, model, &heading);
-        });
+    // The year's tax is a tile above; the lines behind it are a fold of their own, closed until the user opens it, so a
+    // closed one leaves no panel around nothing.
+    Section::new(tr("Tax line by line")).id_salt("tax_line_by_line").initially_open(false).show(ui, |ui, _| {
+        tax_lines_body(ui, model, &heading);
     });
 }
 

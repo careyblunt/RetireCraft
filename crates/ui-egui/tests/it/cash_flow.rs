@@ -3,7 +3,7 @@
 //! reader reach in them (C9, rule 21).
 
 use crate::RegionGuard;
-use crate::accounts::{Got, UK, focused_name, sample_shell, tab_to, uk_shell, window, window_over};
+use crate::accounts::{Got, UK, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
 use crate::scenarios::{add_backwards_conversion, rename};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
@@ -19,6 +19,7 @@ use retirecraft_ui::screens::cash_flow::{
     CashFlowRun, ExplainOut, Flow, FlowSeries, InspectorModel, LineRow, MOST_INCOME_LAYERS, MarginRow,
     key_figure_tiles, pile_income,
 };
+use retirecraft_ui::screens::cash_flow_view::inspector_tiles;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -579,7 +580,7 @@ fn year_tiles(window: &Fixture) -> Vec<String> {
     names(window, AccessRole::Group)
         .into_iter()
         .filter(|n| {
-            ["Income: ", "Withdrawals from accounts: ", "Tax: ", "Tax as a share of income: "]
+            ["Income: ", "Withdrawals from accounts: ", "Tax: ", "Tax as a share of income and withdrawals: "]
                 .iter()
                 .any(|label| n.starts_with(label))
         })
@@ -604,8 +605,9 @@ fn the_tax_year_key_figures_are_the_totals_of_the_tables_below_them() -> Got<()>
             .starts_with(&format!("Withdrawals from accounts: {}. ", whole(model.withdrawals_total)))
     );
     assert!(find("Tax: ").starts_with(&format!("Tax: {}. ", whole(model.tax))));
-    let share = retirecraft_ui::format::percent(model.tax / model.income_total);
-    assert!(find("Tax as a share of income: ").starts_with(&format!("Tax as a share of income: {share}. ")));
+    let share = retirecraft_ui::format::percent(model.tax / (model.income_total + model.withdrawals_total));
+    let label = "Tax as a share of income and withdrawals";
+    assert!(find(label).starts_with(&format!("{label}: {share}. ")), "{:?}", find(label));
     // The tiles are the first thing under the year's heading: above the tables.
     let tree = window.tree();
     let top_of = |role: AccessRole, start: &str| {
@@ -649,24 +651,34 @@ fn the_stepper_moves_the_year_by_one_both_ways_by_keyboard_and_stops_at_the_ends
     assert!(years > 3);
     shell.borrow_mut().model.cash_flow().map(|r| r.select(0));
     window.idle(3);
-    let press = |window: &mut Fixture, name: &str| {
+    let press = |window: &mut Fixture, name: &str| -> Vec<String> {
         let reached = tab_to(window, name);
         assert!(focused_name(window).starts_with(name), "Tab reaches {name}: {reached:?}");
-        window.key(Key::Enter, Modifiers::NONE).idle(3);
+        said_after(window, 3, |window| {
+            window.key(Key::Enter, Modifiers::NONE);
+        })
     };
-    press(&mut window, "Previous tax year");
+    let label_of = |at: usize| -> String {
+        let mut model = shell.borrow_mut();
+        let landed = model.model.cash_flow().and_then(|r| r.landed());
+        landed.and_then(|l| l.years.get(at)).map(|y| y.tax_year.label.clone()).unwrap_or_default()
+    };
+    let said = press(&mut window, "Previous tax year");
+    assert!(said.iter().any(|s| s == "This is the plan's first tax year."), "the end is said: {said:?}");
     assert_eq!(inspected_year(&shell), Some(0), "stops at the first year");
     assert!(focused_name(&window).starts_with("Previous tax year"), "the focus stays on the button");
-    press(&mut window, "Next tax year");
+    let said = press(&mut window, "Next tax year");
     assert_eq!(inspected_year(&shell), Some(1));
+    assert!(said.iter().any(|s| *s == format!("Tax year {}.", label_of(1))), "the new year is said: {said:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     assert_eq!(inspected_year(&shell), Some(2), "Enter again steps again");
     press(&mut window, "Previous tax year");
     assert_eq!(inspected_year(&shell), Some(1));
     shell.borrow_mut().model.cash_flow().map(|r| r.select(years - 1));
     window.idle(3);
-    press(&mut window, "Next tax year");
+    let said = press(&mut window, "Next tax year");
     assert_eq!(inspected_year(&shell), Some(years - 1), "stops at the last year");
+    assert!(said.iter().any(|s| s == "This is the plan's last tax year."), "the end is said: {said:?}");
     Ok(())
 }
 
@@ -698,18 +710,29 @@ fn the_sample_note_and_the_one_path_note_are_each_said_once_on_each_check_screen
         let (_dir, window, _shell) = landed(view)?;
         said_once(&window, name);
     }
-    let (_dir, mut window, shell) = crate::accounts::window(View::NetWorth)?;
-    for _ in 0..6000 {
-        window.idle(1);
-        if window.texts().iter().any(|t| t.text.contains("sample household")) {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    window.idle(3);
+    // Net worth's projection is read as the window draws, as its own tests draw it.
+    let (_dir, shell) = sample_shell(sample::UK_ENGLAND_COUPLE)?;
+    let (window, _shell) = window_over(shell, View::NetWorth);
     said_once(&window, "Net worth");
-    drop(shell);
     Ok(())
+}
+
+#[test]
+fn the_share_of_income_and_withdrawals_stays_within_a_whole_when_withdrawals_are_large() {
+    let mut model = inspected(2500.0, &[2500.0]);
+    model.income_total = 100.0;
+    model.withdrawals_total = 50_000.0;
+    model.currency = "GBP".to_owned();
+    let tiles = inspector_tiles(&model);
+    let share = tiles.iter().find(|t| t.label() == "Tax as a share of income and withdrawals");
+    let Some(share) = share else { panic!("the tile: {tiles:?}") };
+    let percent: f64 = share.figure().trim_end_matches('%').parse().unwrap_or(f64::NAN);
+    assert!((0.0..=100.0).contains(&percent), "a share of the money in: {}", share.figure());
+    assert!(percent > 0.0, "and not nothing: {}", share.figure());
+    // Taxed withdrawals alone, with no income, are still a share of something.
+    model.income_total = 0.0;
+    let tiles = inspector_tiles(&model);
+    assert!(tiles.iter().any(|t| t.figure().ends_with('%')), "withdrawals alone: {tiles:?}");
 }
 
 /// Whether `text` holds a source's id in parentheses, such as "(S56)".
