@@ -343,8 +343,9 @@ fn many_income_streams_pile_their_smallest_as_other_income_and_lose_nothing() {
     assert!(names.iter().all(|n| piled.iter().all(|s| &s.name != n)), "and have no layer of their own");
     assert!(piled.iter().any(|s| s.name == format!("S{}", MOST_INCOME_LAYERS + 2)), "the largest is kept");
     for year in 0..2 {
-        let before: f64 = many.iter().map(|s| s.values[year]).sum();
-        let after: f64 = piled.iter().map(|s| s.values[year]).sum();
+        let at = |s: &FlowSeries| s.values.get(year).copied().unwrap_or_default();
+        let before: f64 = many.iter().map(at).sum();
+        let after: f64 = piled.iter().map(at).sum();
         assert!((before - after).abs() < 1e-9, "year {year}: the income is the same piled");
     }
 }

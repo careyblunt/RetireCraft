@@ -615,7 +615,7 @@ pub struct CashFlowModel {
     /// The chart's series: each income stream that pays anything, then withdrawals, spending and tax. With more income
     /// streams than [`MOST_INCOME_LAYERS`], the smallest are piled as one, "Other income" (#560).
     pub series: Vec<FlowSeries>,
-    /// The income streams "Other income" holds, by name, largest first; none when every stream has a layer of its own.
+    /// The income streams "Other income" holds, by name, in the order they pay; none when every stream has a layer of its own.
     pub other_income: Vec<String>,
 }
 
@@ -702,29 +702,31 @@ impl CashFlowModel {
 
 /// `income`'s layers as the chart draws them: each as it is while there are at most [`MOST_INCOME_LAYERS`]; with more,
 /// the largest by their total over the plan kept in their order, and the rest piled as one last layer, "Other income".
-/// Also the names of the streams piled, largest first.
+/// Also the names of the streams piled, in the order they pay.
 pub fn pile_income(income: Vec<FlowSeries>) -> (Vec<FlowSeries>, Vec<String>) {
     if income.len() <= MOST_INCOME_LAYERS {
         return (income, Vec::new());
     }
-    let total = |s: &FlowSeries| s.values.iter().sum::<f64>();
-    let mut ranked: Vec<usize> = (0..income.len()).collect();
+    let mut ranked: Vec<(usize, f64)> = income.iter().enumerate().map(|(at, s)| (at, s.values.iter().sum())).collect();
     // Largest first; of two the same, the one that pays first.
-    ranked.sort_by(|a, b| total(&income[*b]).total_cmp(&total(&income[*a])).then(a.cmp(b)));
+    ranked.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
     // One place of the five is "Other income" itself.
-    let piled: Vec<usize> = ranked.into_iter().skip(MOST_INCOME_LAYERS - 1).collect();
+    let piled: Vec<usize> = ranked.into_iter().skip(MOST_INCOME_LAYERS - 1).map(|(at, _)| at).collect();
     let years = income.iter().map(|s| s.values.len()).max().unwrap_or(0);
     let mut other = vec![0.0; years];
-    for at in &piled {
-        for (sum, value) in other.iter_mut().zip(&income[*at].values) {
-            *sum += value;
+    let (mut kept, mut names) = (Vec::new(), Vec::new());
+    for (at, series) in income.into_iter().enumerate() {
+        if piled.contains(&at) {
+            for (sum, value) in other.iter_mut().zip(&series.values) {
+                *sum += value;
+            }
+            names.push(series.name);
+        } else {
+            kept.push(series);
         }
     }
-    let names = piled.iter().map(|at| income[*at].name.clone()).collect();
-    let mut out: Vec<FlowSeries> =
-        income.into_iter().enumerate().filter(|(at, _)| !piled.contains(at)).map(|(_, s)| s).collect();
-    out.push(FlowSeries { flow: Flow::Income, name: tr("Other income").to_owned(), values: other });
-    (out, names)
+    kept.push(FlowSeries { flow: Flow::Income, name: tr("Other income").to_owned(), values: other });
+    (kept, names)
 }
 
 /// One line of the tax computation, as the inspector shows it.
