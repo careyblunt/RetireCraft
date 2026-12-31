@@ -15,6 +15,7 @@ use retirecraft_ui::ProjectionScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::data::{FieldSet, FieldSpec, FieldType};
 use retirecraft_ui::screens::fields::{Buffers, pack_form};
+use retirecraft_ui::screens::scenarios::PlanTaskKind;
 use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
@@ -119,8 +120,10 @@ fn a_household_saved_with_a_person_s_id_shows_that_person_on_plans_and_a_choice_
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
+    crate::scenarios::open_task(&mut window, PlanTaskKind::Rules)?;
     assert_eq!(value_shown(&window, MARRIAGE)?, "Morgan (sample)", "the stored id shows as its person");
     pick(&mut window, MARRIAGE, "Ellis (sample)")?;
+    crate::scenarios::confirm(&mut window, "Save the changes")?;
     window.idle(4);
     let pack = current_scenario(&shell.borrow().model)?.get("pack").cloned().unwrap_or(Value::Null);
     assert_eq!(pack.get("marriage_allowance_from"), Some(&json!("ellis")), "the id is stored: {pack}");
@@ -154,12 +157,15 @@ fn the_move_form_offers_the_pack_s_regions_by_name_and_stores_the_code() -> Got<
     let mut window = measured_window(shell, move |ui, shell| shown.borrow_mut().show(ui, shell));
     // Tall enough for the open list of regions to show below the form, at the foot of the screen.
     window.window(vec2(1280.0, 2400.0)).idle(4);
-    add_form_takes_the_focus(&mut window, "Add a move", "Region moved to");
+    add_form_takes_the_focus(&mut window, "Moves between regions", "Your plans: moves between regions");
     let offered = offered_by(&mut window, "Region moved to")?;
     assert!(offered.iter().any(|o| o == "Scotland"), "the regions by name: {offered:?}");
     assert!(!offered.iter().any(|o| o == "sct" || o == "eng"), "no code is offered: {offered:?}");
     pick(&mut window, "Region moved to", "Scotland")?;
-    let region = screen.borrow().model.new_move().map(|m| m.region.clone());
+    let region = match screen.borrow().model.task().map(|t| t.draft.clone()) {
+        Some(retirecraft_ui::screens::scenarios::PlanDraft::Moves(moves)) => Some(moves.new.region),
+        _ => None,
+    };
     assert_eq!(region.as_deref(), Some("sct"), "the move keeps the pack's code");
     Ok(())
 }
@@ -216,4 +222,37 @@ fn a_money_or_whole_number_choice_out_of_its_range_is_refused_said_and_announced
         let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
         assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
     }
+}
+
+/// A drag on a rate field of a pack form commits once, on release, not on each frame of the drag, so a screen that
+/// commits per field has one Undo step for it. (Plans' tasks hold the value until their confirm; this is the field.)
+#[test]
+fn a_drag_on_a_rate_field_commits_once_on_release() {
+    set_lang(craft::i18n::Lang::EN);
+    let spec = FieldSpec {
+        name: "rate".to_owned(),
+        label_key: "Flat tax rate".to_owned(),
+        ty: FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+        required: false,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+        regions: Vec::new(),
+    };
+    let fields = FieldSet { fields: vec![spec] };
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let kept = sent.clone();
+    let mut buffers = Buffers::default();
+    let mut window = Fixture::new(move |ui| {
+        let edits = pack_form(ui, "form", &fields, &json!({ "rate": 0.2 }), &mut buffers, "GBP");
+        kept.borrow_mut().extend(edits);
+    });
+    window.overrides(key_overrides()).window(vec2(800.0, 600.0)).idle(4);
+    let field = window.by_label("Flat tax rate").expect("the field");
+    let at = field.rect.center();
+    window.drag_hold_at(at, vec2(30.0, 0.0)).idle(2);
+    assert!(sent.borrow().is_empty(), "nothing is committed mid-drag");
+    window.release_at(at + vec2(30.0, 0.0)).idle(3);
+    assert_eq!(sent.borrow().len(), 1, "the release commits it once: {:?}", sent.borrow());
 }

@@ -2380,16 +2380,23 @@ fn the_open_question_offers_open_only_when_nothing_is_unsaved() -> Result<(), Bo
 
 #[test]
 fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typed_in() {
-    use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
+    use retirecraft_ui::screens::scenarios::{
+        ManageDraft, MoveDraft, PlanDraft, PlanTaskKind, ScenariosIntent, ScenariosModel,
+    };
     use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
     use retirecraft_ui::shell::model::create::{CreateForm, CreateIntent};
     let mut model = with_sample();
 
     let mut plans = ScenariosModel::default();
     plans.refresh(&model);
-    plans.apply(&mut model, ScenariosIntent::OpenClone(sample::SCENARIO.to_owned()));
-    assert!(!plans.typed_at(&model), "a form opened with nothing typed counts for nothing");
-    plans.apply(&mut model, ScenariosIntent::EditClone("A copy".to_owned()));
+    plans.apply(&mut model, ScenariosIntent::OpenTask(PlanTaskKind::Manage));
+    assert!(!plans.typed_at(&model), "a task opened with nothing typed counts for nothing");
+    let named = plans.name_of(sample::SCENARIO);
+    let mut copy = ManageDraft::of(sample::SCENARIO, &named, true);
+    plans.apply(&mut model, ScenariosIntent::EditTask(PlanDraft::Manage(copy.clone())));
+    assert!(!plans.typed_at(&model), "a copy chosen, with the name it starts with, is nothing typed");
+    copy.name = "A copy".to_owned();
+    plans.apply(&mut model, ScenariosIntent::EditTask(PlanDraft::Manage(copy)));
     assert!(plans.typed_at(&model), "the copy's name typed");
 
     let mut withdrawals = WithdrawalsModel::default();
@@ -2409,16 +2416,16 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     // Any field of a draft counts, compared with the draft as it opened: a move to a region, a phase start.
     withdrawals.apply(&mut model, WithdrawalsIntent::ClosePhase);
     assert!(!withdrawals.typed_at(&model));
-    plans.apply(&mut model, ScenariosIntent::CloseClone);
-    plans.apply(&mut model, ScenariosIntent::OpenMove);
+    plans.apply(&mut model, ScenariosIntent::CloseTask);
+    // The sample's pack has no regions to move between, so its Moves tile is not offered: the England household's is.
+    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
+    plans.apply(&mut model, ScenariosIntent::OpenTask(PlanTaskKind::Moves));
     assert!(!plans.typed_at(&model), "a move opened and left as it is");
-    plans.apply(
-        &mut model,
-        ScenariosIntent::EditMove(retirecraft_ui::screens::scenarios::MoveDraft {
-            region: "eng".to_owned(),
-            ..Default::default()
-        }),
-    );
+    let Some(PlanDraft::Moves(mut moves)) = plans.task().map(|t| t.draft.clone()) else {
+        panic!("the moves task is open");
+    };
+    moves.new = MoveDraft { region: "eng".to_owned(), ..Default::default() };
+    plans.apply(&mut model, ScenariosIntent::EditTask(PlanDraft::Moves(moves)));
     assert!(plans.typed_at(&model), "a move whose region was changed");
 
     let mut form = CreateForm::open(model.session());
@@ -2427,7 +2434,7 @@ fn a_form_for_a_new_household_and_the_plans_and_withdrawals_forms_count_once_typ
     assert!(form.typed(), "the new household's name typed");
 
     // Another household is open now: the forms of the one before count for nothing.
-    model.apply(Intent::Open(Source::Registry("uk-england-couple".to_owned())));
+    model.apply(Intent::Open(Source::Sample));
     assert!(!plans.typed_at(&model) && !withdrawals.typed_at(&model));
 
     // The model says each in a line of its own, the new household's apart.

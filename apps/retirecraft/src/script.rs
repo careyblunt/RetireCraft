@@ -75,8 +75,18 @@ pub enum Form {
     Guardrail,
     /// Spending: the "Change the sustainable spending search" task, on the run's settings (#503).
     Search,
-    /// Scenarios: a new move.
+    /// Plans: the "Copy, rename or delete a plan" task, on the current plan (#558).
+    PlanCopy,
+    /// Plans: the "Retirement and life expectancy" task (#558).
+    PlanDates,
+    /// Plans: the "Inflation and returns" task (#558).
+    PlanFigures,
+    /// Plans: the "Country rules for this plan" task (#558).
+    PlanRules,
+    /// Plans: the "Moves between regions" task (#558).
     Move,
+    /// Plans: the "Try a change" task (#558).
+    TryChange,
     /// Withdrawals: a new phase.
     Phase,
     /// Withdrawals: a new conversion.
@@ -105,7 +115,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 32] = [
+    pub const ALL: [Form; 37] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -125,7 +135,12 @@ impl Form {
         Form::Rule,
         Form::Guardrail,
         Form::Search,
+        Form::PlanCopy,
+        Form::PlanDates,
+        Form::PlanFigures,
+        Form::PlanRules,
         Form::Move,
+        Form::TryChange,
         Form::Phase,
         Form::Conversion,
         Form::PaymentOut,
@@ -162,7 +177,12 @@ impl Form {
             Form::Rule => "set-spending-rule",
             Form::Guardrail => "set-spending-guardrail",
             Form::Search => "change-search",
+            Form::PlanCopy => "copy-plan",
+            Form::PlanDates => "change-plan-dates",
+            Form::PlanFigures => "change-plan-figures",
+            Form::PlanRules => "change-plan-rules",
             Form::Move => "new-move",
+            Form::TryChange => "try-a-change",
             Form::Phase => "new-phase",
             Form::Conversion => "new-conversion",
             Form::PaymentOut => "new-payment-out",
@@ -192,7 +212,9 @@ impl Form {
             Form::Income | Form::IncomeChange | Form::Annuity | Form::PensionIncomeChange => View::Income,
             Form::Expense => View::Expenses,
             Form::Rule | Form::Guardrail | Form::Search => View::SpendingRule,
-            Form::Move => View::Scenarios,
+            Form::PlanCopy | Form::PlanDates | Form::PlanFigures | Form::PlanRules | Form::Move | Form::TryChange => {
+                View::Scenarios
+            }
             Form::Phase | Form::Conversion => View::Withdrawals,
             Form::PaymentOut
             | Form::PaymentIn
@@ -225,7 +247,12 @@ impl Form {
             Form::Expense => tr("Add or change an expense"),
             Form::Rule | Form::Guardrail => tr("Set the spending rule"),
             Form::Search => tr("Change the sustainable spending search"),
-            Form::Move => tr("Add a move"),
+            Form::PlanCopy => tr("Copy, rename or delete a plan"),
+            Form::PlanDates => tr("Retirement and life expectancy"),
+            Form::PlanFigures => tr("Inflation and returns"),
+            Form::PlanRules => tr("Country rules for this plan"),
+            Form::Move => tr("Moves between regions"),
+            Form::TryChange => tr("Try a change"),
             Form::Phase => tr("Add a phase"),
             Form::Conversion => tr("Add a conversion"),
             Form::PaymentOut => tr("Add a one-off payment out"),
@@ -289,7 +316,9 @@ impl Form {
             Form::Expense => tr("Add the expense"),
             Form::Rule | Form::Guardrail => tr("Save the spending rule"),
             Form::Search => tr("Search again with these settings"),
-            Form::Move => tr("Add the move"),
+            Form::PlanCopy => tr("Rename the plan"),
+            Form::PlanDates | Form::PlanFigures | Form::PlanRules | Form::Move => tr("Save the changes"),
+            Form::TryChange => tr("Try these changes"),
             Form::Phase => tr("Add the phase"),
             Form::Conversion => tr("Add the conversion"),
             Form::PaymentOut => tr("Add the one-off payment out"),

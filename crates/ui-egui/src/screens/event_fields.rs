@@ -453,6 +453,11 @@ impl EditorState {
         self.waiting.clear();
     }
 
+    /// Whether the point keyed `key` has had a kind of point chosen.
+    pub fn point_chosen(&self, key: &str) -> bool {
+        self.points.get(key).is_some_and(|point| point.kind.is_some())
+    }
+
     /// Whether a field keyed under `prefix`, drawn since [`EditorState::clear_waiting`], waits for a value before it
     /// changes what it shows: a task counts that as typed, and its confirm refuses while it waits.
     pub fn waiting_under(&self, prefix: &str) -> bool {

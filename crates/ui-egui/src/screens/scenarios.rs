@@ -1,7 +1,9 @@
-//! The Scenarios screen's view model (docs/07 §11.2 "Scenarios", §11.7 C1): the household's scenarios with clone,
-//! rename and delete; the comparison of key results and assumptions; the what-if sliders; and the current scenario's
-//! moves between regions as a dated list. Plain Rust: no egui. The view turns what the user does into a
-//! [`ScenariosIntent`], and [`ScenariosModel::apply`] carries it out through the shell's one command path (C4, C5).
+//! The Plans hub's view model (docs/07 §11.2 "Plans", §11.7 C1, #558): the household's plans; the comparison of key
+//! results and assumptions that is the hub's output; and the six tasks its tiles open, each a draft held in the model
+//! ([`PlanTask`]) and carried out only by its confirm: add (copy), rename or delete a plan, the dates and life
+//! expectancies, the inflation and returns, the country's rules for the plan, the moves between regions, and the
+//! what-if sliders. Plain Rust: no egui. The view turns what the user does into a [`ScenariosIntent`], and
+//! [`ScenariosModel::apply`] carries it out through the shell's one command path (C4, C5).
 //!
 //! **The sliders.** Retirement age, spending and return are edits like any other, sent through
 //! [`super::common::commit`]. Moving one turns the shell's what-if mode on first (C4), so the edit is held on a copy,
@@ -29,6 +31,7 @@ use super::common::{
     warning_text,
 };
 use super::compare::{CompareAsk, Landed, RESULTS, is_share, result_name};
+mod plan_tasks;
 use super::data::{
     Assumptions, Boundary, FieldSet, HouseholdData, HouseholdResult, MilestoneData, MilestonesResult, OfHousehold,
     OfScenario, PersonPolicyItem, PolicyKind, PutStream, RegionMoveData, RemovalPreview, Remove, RenameScenario,
@@ -40,6 +43,7 @@ use crate::sentences::{Context, Raised, Said, said};
 use crate::shell::model::create::{Cited, Defaults, Described, Figure, Figures, RegionItem, asked, describe};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
+pub use plan_tasks::{DatesDraft, ManageDraft, MovesDraft, PlanDraft, PlanTask, PlanTaskKind, TryDraft};
 use retirecraft_money::Style;
 use retirecraft_ops::Assumption;
 use retirecraft_ops::households::GET_HOUSEHOLD;
@@ -70,25 +74,26 @@ pub struct MoveDraft {
     pub region: String,
 }
 
-/// Something the user asked of the Scenarios screen.
+/// Something the user asked of the Plans screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScenariosIntent {
-    /// Open the form that clones a scenario.
-    OpenClone(String),
-    /// Close it, dropping its name.
-    CloseClone,
-    /// The clone's name changed.
-    EditClone(String),
-    /// Make the clone.
-    Clone,
-    /// Rename a scenario.
+    /// Open a task of the hub on the current plan as it is (docs/ui-style-guide.md §4).
+    OpenTask(PlanTaskKind),
+    /// What the open task's fields hold changed.
+    EditTask(PlanDraft),
+    /// Confirm the open task: it runs its commands, each the one the CLI and MCP use.
+    ConfirmTask,
+    /// Close the open task, dropping what was typed.
+    CloseTask,
+    /// Rename a plan.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Rename {
-        /// The scenario's id.
+        /// The plan's id.
         id: String,
         /// Its new name.
         name: String,
     },
-    /// Ask to delete a scenario: its preview first.
+    /// Ask to delete a plan: its preview first.
     AskDelete(String),
     /// Delete it, as the preview said.
     ConfirmDelete,
@@ -97,33 +102,30 @@ pub enum ScenariosIntent {
     /// Compare with simulated paths as well as the single path, or not.
     SetPaths(bool),
     /// Set a person's retirement age, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     RetirementAge {
         /// The person's id.
         person: String,
         /// The age.
         age: u8,
     },
-    /// Set the spending to a share of the scenario's as saved, in what-if mode.
+    /// Set the spending to a share of the plan's as saved, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Spending(f64),
     /// Shift every allocation's mean return from the saved one, in what-if mode.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Return(f64),
-    /// Open the form for a new move.
-    OpenMove,
-    /// Close it, dropping its draft.
-    CloseMove,
-    /// The new move's draft changed.
-    EditMove(MoveDraft),
-    /// Add the new move.
-    AddMove,
-    /// Remove the move at an index of the current scenario's list.
-    RemoveMove(usize),
-    /// Set the current scenario's survivor share; `None` leaves it not entered.
+    /// Set the current plan's survivor share; `None` leaves it not entered.
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     SurvivorShare(Option<f64>),
-    /// Set one of the current scenario's assumptions; `None` leaves it not entered (#433).
+    /// Set one of the current plan's assumptions; `None` leaves it not entered (#433).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Figure(Assumption, Option<f64>),
-    /// Change the current scenario's pack decisions: each field's name and new value, `null` to clear it (#433).
+    /// Change the current plan's pack decisions: each field's name and new value, `null` to clear it (#433).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Decisions(Vec<(String, serde_json::Value)>),
-    /// Set a person's retirement month and life expectancy in the current scenario (#457).
+    /// Set a person's retirement month and life expectancy in the current plan (#457).
+    /// Sent by tests only: the view's tasks reach it through their confirm.
     Dates {
         /// The person's id.
         person: String,
@@ -154,15 +156,6 @@ pub struct PlanAssumption {
     pub source: super::data::Source,
     /// The pack's cited default, when it has one.
     pub default: Option<Cited>,
-}
-
-/// The clone form's state: the scenario it copies and the copy's name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CloneDraft {
-    /// The id of the scenario copied.
-    pub from: String,
-    /// The copy's name.
-    pub name: String,
 }
 
 /// One move of the current scenario, as the list shows it.
@@ -249,8 +242,10 @@ pub struct ScenariosModel {
     /// What placing the moves warned of, in words.
     moves_warnings: Vec<Said>,
     error: Option<String>,
-    clone: Option<CloneDraft>,
-    new_move: Option<MoveDraft>,
+    /// The hub's task that is open, if one is (#558).
+    task: Option<PlanTask>,
+    /// How many tasks have opened, so each opening's fields start afresh.
+    task_serial: u64,
     removal: Option<PendingRemoval>,
     paths: bool,
     problem: Option<String>,
@@ -268,18 +263,14 @@ pub struct ScenariosModel {
 impl ScenariosModel {
     /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
     pub fn typed_at(&self, shell: &ShellModel) -> bool {
-        // The copy's name starts as a default, so only a change of it counts.
         let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
-        here && (self
-            .clone
-            .as_ref()
-            .is_some_and(|draft| draft.name != trf("{scenario} (copy)", &[("scenario", &self.name_of(&draft.from))]))
-            || self.new_move.as_ref().is_some_and(|draft| *draft != MoveDraft::default()))
+        here && self.task.as_ref().is_some_and(PlanTask::typed)
     }
 
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         self.what_if_base = shell.what_if_base().map(str::to_owned);
+        self.close_task_if_moved(shell);
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
             return;
@@ -345,10 +336,8 @@ impl ScenariosModel {
                 .map(|m| m.milestones)
                 .unwrap_or_default();
         }
-        if self.clone.as_ref().is_some_and(|c| !reading.household.scenarios.iter().any(|s| s.id == c.from)) {
-            self.clone = None;
-        }
         self.reading = Some(reading);
+        self.close_task_if_gone();
     }
 
     /// What was read, if it was.
@@ -387,14 +376,9 @@ impl ScenariosModel {
         &self.milestones
     }
 
-    /// The clone form, while it is open.
-    pub fn clone_draft(&self) -> Option<&CloneDraft> {
-        self.clone.as_ref()
-    }
-
-    /// The new move's form, while it is open.
-    pub fn new_move(&self) -> Option<&MoveDraft> {
-        self.new_move.as_ref()
+    /// The task of the hub that is open, if one is.
+    pub fn task(&self) -> Option<&PlanTask> {
+        self.task.as_ref()
     }
 
     /// The deletion waiting for its confirmation.
@@ -468,8 +452,8 @@ impl ScenariosModel {
     pub fn what_if_limits(&self) -> Option<String> {
         let base = self.what_if_base.as_deref()?;
         Some(trf(
-            "What-if mode is on, so only {scenario} can be renamed or copied, and no scenario can be deleted. Keep or discard the what-if edits to do the rest.",
-            &[("scenario", &self.name_of(base))],
+            "What-if mode is on, so only {plan} can be renamed or copied, and no plan can be deleted. Keep or discard the what-if edits to do the rest.",
+            &[("plan", &self.name_of(base))],
         ))
     }
 
@@ -529,6 +513,11 @@ impl ScenariosModel {
     pub fn figures(&self) -> Option<PlanFigures<'_>> {
         let scenario = self.current()?;
         Some(PlanFigures { assumptions: &scenario.assumptions, defaults: self.defaults() })
+    }
+
+    /// `assumptions` as the shared assumption fields read them, over the pack's cited defaults: the task's draft (#558).
+    pub fn figures_of<'a>(&'a self, assumptions: &'a Assumptions) -> PlanFigures<'a> {
+        PlanFigures { assumptions, defaults: self.defaults() }
     }
 
     /// The pack's decisions for the current scenario (docs/07 §11.3): its scenario fields and the values the scenario
@@ -694,7 +683,7 @@ impl ScenariosModel {
                 let raised = Raised { code: &w.code, data: &data, account: w.account.as_deref(), context: &context };
                 let mut said = said(&raised, Some(&w.message), Vec::new());
                 if let Some(scenario) = scenario {
-                    said.sentence = trf("{scenario}: {text}", &[("scenario", scenario), ("text", &said.sentence)]);
+                    said.sentence = trf("{plan}: {text}", &[("plan", scenario), ("text", &said.sentence)]);
                 }
                 said
             })
@@ -712,28 +701,16 @@ impl ScenariosModel {
 
     fn act(&mut self, shell: &mut ShellModel, intent: ScenariosIntent) {
         match intent {
-            ScenariosIntent::OpenClone(from) if !self.can_rename_or_copy(&from) => {
-                self.refuse(self.what_if_limits().unwrap_or_default());
-            }
+            ScenariosIntent::OpenTask(kind) => self.open_task(shell, kind),
+            ScenariosIntent::EditTask(draft) => self.edit_task(draft),
+            ScenariosIntent::ConfirmTask => self.confirm_task(shell),
+            ScenariosIntent::CloseTask => self.close_task(),
             ScenariosIntent::Rename { id, .. } if !self.can_rename_or_copy(&id) => {
                 self.refuse(self.what_if_limits().unwrap_or_default());
             }
-            ScenariosIntent::OpenClone(from) => {
-                let name = trf("{scenario} (copy)", &[("scenario", &self.name_of(&from))]);
-                self.clone = Some(CloneDraft { from, name });
-                self.problem = None;
+            ScenariosIntent::Rename { id, name } => {
+                self.rename(shell, &id, &name);
             }
-            ScenariosIntent::CloseClone => {
-                self.clone = None;
-                self.problem = None;
-            }
-            ScenariosIntent::EditClone(name) => {
-                if let Some(draft) = &mut self.clone {
-                    draft.name = name;
-                }
-            }
-            ScenariosIntent::Clone => self.make_clone(shell),
-            ScenariosIntent::Rename { id, name } => self.rename(shell, &id, &name),
             ScenariosIntent::AskDelete(id) => self.ask_delete(&id),
             ScenariosIntent::ConfirmDelete => self.confirm_delete(shell),
             ScenariosIntent::CancelDelete => {
@@ -742,24 +719,27 @@ impl ScenariosModel {
                 }
             }
             ScenariosIntent::SetPaths(on) => self.paths = on,
-            ScenariosIntent::RetirementAge { person, age } => self.set_age(shell, &person, age),
-            ScenariosIntent::Spending(share) => self.set_spending(shell, share),
-            ScenariosIntent::Return(shift) => self.set_return(shell, shift),
-            ScenariosIntent::OpenMove => {
-                self.new_move = Some(MoveDraft::default());
-                self.problem = None;
+            ScenariosIntent::RetirementAge { person, age } => {
+                self.set_age(shell, &person, age);
             }
-            ScenariosIntent::CloseMove => {
-                self.new_move = None;
-                self.problem = None;
+            ScenariosIntent::Spending(share) => {
+                self.set_spending(shell, share);
             }
-            ScenariosIntent::EditMove(draft) => self.new_move = Some(draft),
-            ScenariosIntent::AddMove => self.add_move(shell),
-            ScenariosIntent::RemoveMove(index) => self.remove_move(shell, index),
-            ScenariosIntent::SurvivorShare(share) => self.set_figure(shell, Assumption::SurvivorExpenseFactor, share),
-            ScenariosIntent::Figure(assumption, value) => self.set_figure(shell, assumption, value),
-            ScenariosIntent::Decisions(edits) => self.set_decisions(shell, edits),
-            ScenariosIntent::Dates { person, dates } => self.set_dates(shell, &person, dates),
+            ScenariosIntent::Return(shift) => {
+                self.set_return(shell, shift);
+            }
+            ScenariosIntent::SurvivorShare(share) => {
+                self.set_figure(shell, Assumption::SurvivorExpenseFactor, share);
+            }
+            ScenariosIntent::Figure(assumption, value) => {
+                self.set_figure(shell, assumption, value);
+            }
+            ScenariosIntent::Decisions(edits) => {
+                self.set_decisions(shell, edits);
+            }
+            ScenariosIntent::Dates { person, dates } => {
+                self.set_dates(shell, &person, dates);
+            }
         }
     }
 
@@ -794,39 +774,38 @@ impl ScenariosModel {
         self.problem = Some(why);
     }
 
-    fn make_clone(&mut self, shell: &mut ShellModel) {
-        let Some(draft) = self.clone.clone() else { return };
-        let name = draft.name.trim().to_owned();
+    /// Makes a copy of plan `from` named `name`, through `clone_scenario`.
+    pub(super) fn make_clone(&mut self, shell: &mut ShellModel, from: &str, name: &str) -> bool {
+        let name = name.trim().to_owned();
         if name.is_empty() {
-            self.refuse(tr("Give the new scenario a name.").to_owned());
-            return;
+            self.refuse(tr("Give the new plan a name.").to_owned());
+            return false;
         }
         let taken: Vec<&str> = self.scenarios().iter().map(|s| s.id.as_str()).collect();
         let id = new_id(&name, &taken);
         let household = self.household();
-        let done =
-            trf("Made {name}, a copy of {scenario}.", &[("name", &name), ("scenario", &self.name_of(&draft.from))]);
-        let request = super::data::CloneScenario { household: &household, from: &draft.from, id: &id, name: &name };
+        let done = trf("Made {name}, a copy of {plan}.", &[("name", &name), ("plan", &self.name_of(from))]);
+        let request = super::data::CloneScenario { household: &household, from, id: &id, name: &name };
         let outcome = commit(shell, self.reading.as_ref(), CLONE_SCENARIO, args(&request), &done);
-        if self.took(outcome) {
-            self.clone = None;
-        }
+        self.took(outcome)
     }
 
-    fn rename(&mut self, shell: &mut ShellModel, id: &str, name: &str) {
+    /// Renames plan `id` through `rename_scenario`. Whether nothing stood in the way: a name it already has changes
+    /// nothing and is no refusal.
+    pub(super) fn rename(&mut self, shell: &mut ShellModel, id: &str, name: &str) -> bool {
         let name = name.trim();
         if name.is_empty() {
-            self.refuse(tr("A scenario needs a name. Nothing was changed.").to_owned());
-            return;
+            self.refuse(tr("A plan needs a name. Nothing was changed.").to_owned());
+            return false;
         }
         if self.name_of(id) == name {
-            return;
+            return true;
         }
         let household = self.household();
         let done = trf("Renamed {old} to {name}.", &[("old", &self.name_of(id)), ("name", name)]);
         let request = RenameScenario { household: &household, id, name };
         let outcome = commit(shell, self.reading.as_ref(), RENAME_SCENARIO, args(&request), &done);
-        self.took(outcome);
+        self.took(outcome)
     }
 
     /// Previews the deletion of scenario `id` in the session the screen reads (the copy, in the what-if mode), so nothing
@@ -864,16 +843,19 @@ impl ScenariosModel {
         let done = trf("Deleted {name}.", &[("name", &removal.name)]);
         let request = Remove { household: &household, id: &removal.id, confirm: true };
         let outcome = commit(shell, self.reading.as_ref(), DELETE_SCENARIO, args(&request), &done);
-        self.took(outcome);
+        // The task that was about the plan is over with it: the hub shows the plans left.
+        if self.took(outcome) {
+            self.drop_task_of(&removal.id);
+        }
     }
 
     /// Turns the shell's what-if mode on, if it is off, and reads the copy it shows: a slider's edit is held there.
     /// Whether the mode is on. The shell announces the mode starting, so the screen does not say it again.
-    fn turn_on_what_if(&mut self, shell: &mut ShellModel) -> bool {
+    pub(super) fn turn_on_what_if(&mut self, shell: &mut ShellModel) -> bool {
         if !shell.what_if() {
             shell.apply(Intent::SetWhatIf(true));
             if !shell.what_if() {
-                self.refuse(tr("The sliders need a scenario to work on: add one first.").to_owned());
+                self.refuse(tr("The sliders need a plan to work on: add one first.").to_owned());
                 return false;
             }
         }
@@ -881,21 +863,22 @@ impl ScenariosModel {
         true
     }
 
-    fn set_age(&mut self, shell: &mut ShellModel, person: &str, age: u8) {
+    /// Sets person `person`'s retirement age in the what-if mode. Whether nothing stood in the way.
+    pub(super) fn set_age(&mut self, shell: &mut ShellModel, person: &str, age: u8) -> bool {
         if !self.turn_on_what_if(shell) {
-            return;
+            return false;
         }
-        let Some(scenario) = self.current() else { return };
+        let Some(scenario) = self.current() else { return true };
         let household = self.household();
         let found = self.reading.as_ref().and_then(|r| r.household.people.iter().find(|p| p.id == person)).cloned();
         let (Some(policy), Some(who)) = (scenario.people.get(person).copied(), found) else {
-            self.refuse(tr("This scenario has no retirement for that person, so the slider can't set one.").to_owned());
-            return;
+            self.refuse(tr("This plan has no retirement for that person, so the slider can't set one.").to_owned());
+            return false;
         };
         let year = who.birth.year.saturating_add(i32::from(age));
         let policy = PersonPolicyItem { retirement: Month { year, month: who.birth.month }, ..policy };
         if scenario.people.get(person) == Some(&policy) {
-            return;
+            return true;
         }
         let scenario = scenario.id.clone();
         let done = trf("{person} retires at {age}.", &[("person", &who.name), ("age", &age.to_string())]);
@@ -907,21 +890,21 @@ impl ScenariosModel {
             policy: args(&policy),
         };
         let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), &done);
-        self.took(outcome);
+        self.took(outcome)
     }
 
-    /// Sets person `person`'s retirement month and life expectancy in the current scenario through `set_policy`, the
-    /// command the CLI and MCP use: in this plan only.
-    fn set_dates(&mut self, shell: &mut ShellModel, person: &str, dates: PersonPolicyItem) {
-        let Some(scenario) = self.current() else { return };
+    /// Sets person `person`'s retirement month and life expectancy in the current plan through `set_policy`, the
+    /// command the CLI and MCP use: in this plan only. Whether nothing stood in the way.
+    pub(super) fn set_dates(&mut self, shell: &mut ShellModel, person: &str, dates: PersonPolicyItem) -> bool {
+        let Some(scenario) = self.current() else { return true };
         if scenario.people.get(person) == Some(&dates) {
-            return;
+            return true;
         }
         let household = self.household();
         let name = self.people().into_iter().find(|(id, _)| id == person).map_or_else(|| person.to_owned(), |(_, n)| n);
         let done = trf(
-            "Changed {name}'s retirement and life expectancy in {scenario}.",
-            &[("name", &name), ("scenario", &scenario.name)],
+            "Changed {name}'s retirement and life expectancy in {plan}.",
+            &[("name", &name), ("plan", &scenario.name)],
         );
         let scenario = scenario.id.clone();
         let request = SetPolicy {
@@ -932,19 +915,20 @@ impl ScenariosModel {
             policy: args(&dates),
         };
         let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), &done);
-        self.took(outcome);
+        self.took(outcome)
     }
 
-    fn set_spending(&mut self, shell: &mut ShellModel, share: f64) {
+    /// Sets the spending in the what-if mode to `share` of the saved. Whether nothing stood in the way.
+    pub(super) fn set_spending(&mut self, shell: &mut ShellModel, share: f64) -> bool {
         if !self.turn_on_what_if(shell) {
-            return;
+            return false;
         }
-        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return };
+        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return true };
         let expenses: Vec<_> =
             saved.streams.iter().filter(|s| s.direction == StreamDirection::Expense && s.annual_amount > 0.0).collect();
         if expenses.is_empty() {
-            self.refuse(tr("This scenario has no spending as saved, so the slider has nothing to scale.").to_owned());
-            return;
+            self.refuse(tr("This plan has no spending as saved, so the slider has nothing to scale.").to_owned());
+            return false;
         }
         let household = self.household();
         let (mut warnings, mut fresh) = (Vec::new(), Vec::new());
@@ -953,10 +937,10 @@ impl ScenariosModel {
             // The rest of the stream is the copy's, so another held edit of it stays; one the copy no longer has is said.
             let Some(mut next) = shown.streams.iter().find(|s| s.id == stream.id).cloned() else {
                 self.refuse(trf(
-                    "The spending {name} is no longer in this scenario, so the slider can't scale it.",
+                    "The spending {name} is no longer in this plan, so the slider can't scale it.",
                     &[("name", &stream.name)],
                 ));
-                return;
+                return false;
             };
             next.annual_amount = stream.annual_amount * share;
             if shown.streams.contains(&next) {
@@ -974,41 +958,47 @@ impl ScenariosModel {
                 // A refusal stops the slider at the stream refused: the ones before it stay held, and are shown.
                 Err(reason) => {
                     self.took(Err(reason));
-                    return;
+                    return false;
                 }
             }
         }
         // One announcement for the slider, however many streams it scaled.
         if let Some(said) = said {
             let context = shell.screen_warning_context();
-            self.took(Ok(Outcome { said, warnings, fresh, context }));
+            return self.took(Ok(Outcome { said, warnings, fresh, context }));
         }
+        true
     }
 
-    fn set_return(&mut self, shell: &mut ShellModel, shift: f64) {
+    /// Shifts the mean returns in the what-if mode to `shift` from the saved. Whether nothing stood in the way.
+    pub(super) fn set_return(&mut self, shell: &mut ShellModel, shift: f64) -> bool {
         if !self.turn_on_what_if(shell) {
-            return;
+            return false;
         }
-        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return };
+        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return true };
         let assumptions =
             Assumptions { returns: saved.assumptions.returns.shifted(shift), ..shown.assumptions.clone() };
         if assumptions == shown.assumptions {
-            return;
+            return true;
         }
         let household = self.household();
         let request = SetAssumptions { household: &household, scenario: &shown.id, assumptions: &assumptions };
         let done = trf("Mean returns set {shift} against those saved.", &[("shift", &points_text(shift))]);
         let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
-        self.took(outcome);
+        self.took(outcome)
     }
 
-    /// Sets one of the current scenario's assumptions through `set_assumptions`, the rest as they are: the pack's
-    /// default typed back is recorded as cited again (§11.8), also over an equal value of the user's own.
-    fn set_figure(&mut self, shell: &mut ShellModel, assumption: Assumption, value: Option<f64>) {
-        let Some(scenario) = self.current().cloned() else { return };
+    /// `assumptions` with `assumption` set to `value` as the user's own figure, or as the pack's cited default again when
+    /// the default is typed back (§11.8), also over an equal value of the user's own. `None` when that changes nothing.
+    pub fn with_figure(
+        &self,
+        assumptions: &Assumptions,
+        assumption: Assumption,
+        value: Option<f64>,
+    ) -> Option<Assumptions> {
         let default = self.defaults().and_then(|d| d.of(assumption)).cloned();
         let pack = self.reading.as_ref().map(|r| r.household.jurisdiction.pack.clone()).unwrap_or_default();
-        let a = &scenario.assumptions;
+        let a = assumptions;
         // The published figure typed over an equal figure of the user's own asks for its citation (§9.2).
         let cite = default
             .filter(|d| value.is_some_and(|v| (v - d.value).abs() <= 1e-12))
@@ -1016,86 +1006,56 @@ impl ScenariosModel {
         let pairs = assumption == Assumption::Correlation && a.pairs();
         // An empty field over a correlation for each pair, which the field can't show, leaves the pairs as they are.
         if pairs && value.is_none() {
-            return;
+            return None;
         }
         if a.value(assumption) == value && !pairs && cite.is_none() {
-            return;
+            return None;
         }
         let source =
             cite.map(|d| super::data::Source::Cited { pack, source: d.source.id, figures_year: d.source.figures_year });
-        let assumptions = a.with(assumption, value, source);
-        let household = self.household();
-        let request = SetAssumptions { household: &household, scenario: &scenario.id, assumptions: &assumptions };
-        let done = figure_said(assumption, value, &scenario.name);
-        let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
-        self.took(outcome);
+        Some(a.with(assumption, value, source))
     }
 
-    /// Sets the current scenario's pack decisions through `set_scenario_pack`: the pack as it is, with each of `edits`
-    /// over it, a `null` taking its field out.
-    fn set_decisions(&mut self, shell: &mut ShellModel, edits: Vec<(String, serde_json::Value)>) {
-        let Some(scenario) = self.current().cloned() else { return };
-        let mut pack = scenario.pack.as_object().cloned().unwrap_or_default();
-        for (name, value) in edits {
-            if value.is_null() {
-                pack.remove(&name);
-            } else {
-                pack.insert(name, value);
-            }
-        }
-        let pack = serde_json::Value::Object(pack);
+    /// Sets one of the current plan's assumptions through `set_assumptions`, the rest as they are. Whether nothing stood
+    /// in the way.
+    fn set_figure(&mut self, shell: &mut ShellModel, assumption: Assumption, value: Option<f64>) -> bool {
+        let Some(scenario) = self.current().cloned() else { return true };
+        let Some(assumptions) = self.with_figure(&scenario.assumptions, assumption, value) else { return true };
+        let done = figure_said(assumption, value, &scenario.name);
+        self.set_assumptions(shell, &assumptions, &done)
+    }
+
+    /// Sets the current plan's assumptions whole through `set_assumptions`, saying `done`.
+    pub(super) fn set_assumptions(&mut self, shell: &mut ShellModel, assumptions: &Assumptions, done: &str) -> bool {
+        let Some(scenario) = self.current().cloned() else { return true };
+        let household = self.household();
+        let request = SetAssumptions { household: &household, scenario: &scenario.id, assumptions };
+        let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), done);
+        self.took(outcome)
+    }
+
+    /// Sets the current plan's pack decisions through `set_scenario_pack`: the pack as it is, with each of `edits`
+    /// over it, a `null` taking its field out. Whether nothing stood in the way.
+    pub(super) fn set_decisions(&mut self, shell: &mut ShellModel, edits: Vec<(String, serde_json::Value)>) -> bool {
+        let Some(scenario) = self.current().cloned() else { return true };
+        let pack = super::fields::merged(&scenario.pack, edits);
         if pack == scenario.pack || (scenario.pack.is_null() && pack.as_object().is_some_and(|p| p.is_empty())) {
-            return;
+            return true;
         }
         let household = self.household();
         let request = serde_json::json!({ "household": household, "scenario": scenario.id, "pack": pack });
-        let done = trf("The country's rules for {scenario} changed.", &[("scenario", &scenario.name)]);
+        let done = trf("The country's rules for {plan} changed.", &[("plan", &scenario.name)]);
         let outcome = commit(shell, self.reading.as_ref(), SET_SCENARIO_PACK, request, &done);
-        self.took(outcome);
+        self.took(outcome)
     }
 
-    fn add_move(&mut self, shell: &mut ShellModel) {
-        let Some(draft) = self.new_move.clone() else { return };
-        let Some(scenario) = self.current().cloned() else {
-            self.refuse(tr("The household has no scenario, so a move can't be added to one.").to_owned());
-            return;
-        };
-        let Some(from) = draft.from else {
-            self.refuse(tr("Choose when the move happens.").to_owned());
-            return;
-        };
-        let region = draft.region.trim().to_owned();
-        if region.is_empty() {
-            self.refuse(tr("Choose the region moved to.").to_owned());
-            return;
-        }
-        let mut moves = scenario.moves.clone();
-        moves.push(RegionMoveData { from, region: region.clone() });
+    /// Sets the current plan's moves whole through `set_moves`, saying `done`. Whether nothing stood in the way.
+    pub(super) fn set_moves(&mut self, shell: &mut ShellModel, moves: &[RegionMoveData], done: &str) -> bool {
+        let Some(scenario) = self.current().cloned() else { return true };
         let household = self.household();
-        let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
-        let name = self.region_name(&region);
-        let done = trf("Added a move to {region} in {scenario}.", &[("region", &name), ("scenario", &scenario.name)]);
-        let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
-        if self.took(outcome) {
-            self.new_move = None;
-        }
-    }
-
-    fn remove_move(&mut self, shell: &mut ShellModel, index: usize) {
-        let Some(scenario) = self.current().cloned() else { return };
-        let mut moves = scenario.moves.clone();
-        if index >= moves.len() {
-            return;
-        }
-        let gone = moves.remove(index);
-        let household = self.household();
-        let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
-        let done = trf(
-            "Removed the move to {region} from {scenario}. Undo puts it back.",
-            &[("region", &self.region_name(&gone.region)), ("scenario", &scenario.name)],
-        );
-        let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
-        self.took(outcome);
+        let request = SetMoves { household: &household, scenario: &scenario.id, moves };
+        let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), done);
+        self.took(outcome)
     }
 }
 
@@ -1148,6 +1108,17 @@ impl PlanFigures<'_> {
             })
     }
 
+    /// [`Self::valued`] for the figures inside the fold only: inflation and the moderate return, which a plan's task asks
+    /// above its fold, do not open it (#558).
+    pub fn valued_inside(&self) -> bool {
+        self.assumptions.pairs()
+            || asked().filter(|a| !super::assumptions_view::is_basic(*a)).any(|a| match self.figure(a) {
+                Figure::Entered(_) => true,
+                Figure::NotEntered => self.default_of(a).is_some(),
+                Figure::Cited => false,
+            })
+    }
+
     /// Whether the plan's single path grows at the rate as entered (`Arithmetic`, docs/07 §7.5).
     pub fn arithmetic(&self) -> bool {
         self.assumptions.deterministic_rate == super::data::DeterministicRate::Arithmetic
@@ -1158,20 +1129,19 @@ impl PlanFigures<'_> {
 fn figure_said(assumption: Assumption, value: Option<f64>, scenario: &str) -> String {
     match (assumption, value) {
         (Assumption::SurvivorExpenseFactor, Some(share)) => trf(
-            "Spending after the first death set to {share} in {scenario}.",
-            &[("share", &share_text(share)), ("scenario", scenario)],
+            "Spending after the first death set to {share} in {plan}.",
+            &[("share", &share_text(share)), ("plan", scenario)],
         ),
         (Assumption::SurvivorExpenseFactor, None) => {
-            trf("Spending after the first death is not entered in {scenario} now.", &[("scenario", scenario)])
+            trf("Spending after the first death is not entered in {plan} now.", &[("plan", scenario)])
         }
         (_, Some(v)) => trf(
-            "In {scenario}, {figure} is now {value}.",
-            &[("figure", &figure_name(assumption)), ("value", &shown(assumption, v)), ("scenario", scenario)],
+            "In {plan}, {figure} is now {value}.",
+            &[("figure", &figure_name(assumption)), ("value", &shown(assumption, v)), ("plan", scenario)],
         ),
-        (_, None) => trf(
-            "In {scenario}, {figure} is not entered now.",
-            &[("figure", &figure_name(assumption)), ("scenario", scenario)],
-        ),
+        (_, None) => {
+            trf("In {plan}, {figure} is not entered now.", &[("figure", &figure_name(assumption)), ("plan", scenario)])
+        }
     }
 }
 

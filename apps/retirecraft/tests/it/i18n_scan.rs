@@ -137,6 +137,11 @@ const NOT_TEXT: &[&str] = &[
     "set-spending-guardrail",
     "change-search",
     "new-move",
+    "copy-plan",
+    "change-plan-dates",
+    "change-plan-figures",
+    "change-plan-rules",
+    "try-a-change",
     "new-phase",
     "new-conversion",
     "new-payment-out",
@@ -160,6 +165,9 @@ const NOT_TEXT: &[&str] = &[
     "about_depletion",
     // The id of Uncertainty's "About these comparisons" fold (#641).
     "about_contrast",
+    // The ids of the Plans hub's folds (#558): the assumptions table, and what the survivor share is.
+    "plans_assumptions",
+    "plan_survivor_about",
     // The id of the rail rows' custom button variant (#386).
     "retirecraft.rail-row",
     // The ids of the hub's tile grid and of a task screen's parts (#455).
@@ -170,6 +178,13 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.homedebts.tiles",
     "retirecraft.spending.tiles",
     "retirecraft.events.tiles",
+    "retirecraft.plans.tiles",
+    // The keys of the Plans tasks' fields, under the task's own prefix, and the path of the figure the Advanced fold leaves
+    // above it (#558).
+    "{prefix}/p{}",
+    "{prefix}/r",
+    "plan_figure_sources",
+    "returns.moderate",
     "retirecraft.spending.rule.tiles",
     // The id of the Home and debts hub's chart of what is owed on each debt (#481).
     "retirecraft.homedebts.owed",

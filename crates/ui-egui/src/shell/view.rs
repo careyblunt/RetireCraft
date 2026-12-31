@@ -852,6 +852,7 @@ impl Shell {
             View::Scenarios => {
                 let Shell { model, scenarios, .. } = self;
                 scenarios.show(ui, model);
+                drawn.first = drawn.first.or(scenarios.first_control());
             }
             View::Withdrawals => {
                 let Shell { model, withdrawals, .. } = self;
