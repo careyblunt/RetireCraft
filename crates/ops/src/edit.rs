@@ -197,7 +197,7 @@ pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         if !h.scenarios.is_empty() {
             let policy = policy.ok_or_else(|| {
                 OpError::BadArgs(
-                    "the household has scenarios, which need the new person's retirement month and life expectancy: \
+                    "the household has plans, which need the new person's retirement month and life expectancy: \
                      pass `policy`"
                         .to_owned(),
                 )
@@ -233,7 +233,7 @@ pub fn update_person(session: &Session, args: Value, _: Option<&RunControl>) -> 
     let PutPerson { household, person, policy } = parse(args)?;
     if policy.is_some() {
         return Err(OpError::BadArgs(
-            "`policy` is for `add_person`; a scenario's policy is changed with `set_policy`".to_owned(),
+            "`policy` is for `add_person`; a plan's policy is changed with `set_policy`".to_owned(),
         ));
     }
     let id = person.id.clone();
@@ -325,7 +325,7 @@ pub fn update_account(session: &Session, args: Value, _: Option<&RunControl>) ->
     let PutAccount { household, mut account, policy } = parse(args)?;
     if policy.is_some() {
         return Err(OpError::BadArgs(
-            "`policy` is for `add_account`; a scenario's policy is changed with `set_policy`".to_owned(),
+            "`policy` is for `add_account`; a plan's policy is changed with `set_policy`".to_owned(),
         ));
     }
     let id = account.id.clone();
@@ -380,7 +380,7 @@ pub fn update_entitlement(session: &Session, args: Value, _: Option<&RunControl>
     let PutEntitlement { household, entitlement, policy } = parse(args)?;
     if policy.is_some() {
         return Err(OpError::BadArgs(
-            "`policy` is for `add_entitlement`; a scenario's policy is changed with `set_policy`".to_owned(),
+            "`policy` is for `add_entitlement`; a plan's policy is changed with `set_policy`".to_owned(),
         ));
     }
     let id = entitlement.id.clone();

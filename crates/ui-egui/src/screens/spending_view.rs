@@ -448,7 +448,7 @@ impl SpendingScreen {
         }
         reading_notices(ui, reading);
         if self.model.scenario().is_none() {
-            Text::new(tr("The household has no scenario, so it has no spending to show.")).show(ui);
+            Text::new(tr("The household has no plan, so it has no spending to show.")).show(ui);
             return;
         }
         if let Some(problem) = self.model.problem() {
@@ -601,7 +601,7 @@ impl SpendingScreen {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             Text::new(tr(
-                "These are the projection's own figures, on its single path at the scenario's own assumptions: each expense as it grows, the spending events add or change, household spending stepped down after the first death by the plan's share for a survivor, and any cut a spending rule makes to discretionary spending. Essential spending is never cut.",
+                "These are the projection's own figures, on its single path at the plan's own assumptions: each expense as it grows, the spending events add or change, household spending stepped down after the first death by the plan's share for a survivor, and any cut a spending rule makes to discretionary spending. Essential spending is never cut.",
             ))
             .shade(Shade::Muted)
             .show(ui);
@@ -808,7 +808,7 @@ fn cut_notes(ui: &mut Ui, results: &SpendingResults, planned_path: bool) {
         Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
         if planned_path {
             Text::new(tr(
-                "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
+                "The portfolio measure compares each path with the plan's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
             ))
             .shade(Shade::Muted)
             .show(ui);

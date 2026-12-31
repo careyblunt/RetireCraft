@@ -420,7 +420,7 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
         dates.push(KeyDate {
             month,
             text: trf(
-                "On the single path at the scenario's assumptions, spending can't be paid in full from tax year {year}.",
+                "On the single path at the plan's assumptions, spending can't be paid in full from tax year {year}.",
                 &[("year", &year.label)],
             ),
             ages: period_ages(output, period),
@@ -448,7 +448,7 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
                 let text = if let Some(id) = &i.retirement {
                     trf("{person} retires.", &[("person", &person(id))])
                 } else if let Some(id) = &i.death {
-                    trf("{person} reaches the life expectancy the scenario assumes.", &[("person", &person(id))])
+                    trf("{person} reaches the life expectancy the plan assumes.", &[("person", &person(id))])
                 } else if let Some(id) = &i.entitlement_start {
                     trf("{entitlement} starts paying.", &[("entitlement", &entitlement(id))])
                 } else if let Some(id) = &i.debt_cleared {
@@ -620,7 +620,7 @@ pub fn gauge_text(gauge: &Gauge) -> String {
     if let Some(cut) = gauge.cut_share.filter(|share| gauge.spending_rule || *share > 0.0) {
         text.push(' ');
         text.push_str(&trf(
-            "In {share} of those, the scenario's spending rule cut spending at least once.",
+            "In {share} of those, the plan's spending rule cut spending at least once.",
             &[("share", &percent(cut))],
         ));
     }
@@ -699,7 +699,7 @@ pub fn point_text(output: &Output, readout: &FanReadout<'_>) -> String {
     let cur = |v: f64| money(&output.currency, v, Style::NoMinor);
     let ages: Vec<String> = period.ages.iter().map(u16::to_string).collect();
     let mut text = trf(
-        "Tax year {year}, age {age}. One path at the scenario's assumptions: net worth {net_worth}, income {income}, spending {spending}, tax {tax}.",
+        "Tax year {year}, age {age}. One path at the plan's assumptions: net worth {net_worth}, income {income}, spending {spending}, tax {tax}.",
         &[
             ("year", &period.label),
             ("age", &ages.join(", ")),
@@ -732,7 +732,7 @@ fn chart_summary(heading: &str, output: &Output, fan: &Fan<'_>) -> String {
     let cur = |v: Option<f64>| v.map(|v| money(&output.currency, v, Style::NoMinor)).unwrap_or_default();
     let text = match (summary.bands.first(), &summary.median) {
         (Some(outer), Some(median)) => trf(
-            "Chart from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the scenario's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
+            "Chart from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the plan's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
             &[
                 ("first", first),
                 ("last", last),
@@ -744,7 +744,7 @@ fn chart_summary(heading: &str, output: &Output, fan: &Fan<'_>) -> String {
         _ => {
             let line = summary.line.unwrap_or_default();
             trf(
-                "Chart of one path at the scenario's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
+                "Chart of one path at the plan's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
                 &[("first", first), ("last", last), ("start", &cur(line.first)), ("end", &cur(line.last))],
             )
         }
@@ -850,10 +850,10 @@ fn fan_body(
         .show(ui);
         // What each mark is, in words, so colour is not the only signal (rule 21).
         let key = if bands.is_empty() {
-            tr("The line is the one path at the scenario's own assumptions.")
+            tr("The line is the one path at the plan's own assumptions.")
         } else {
             tr(
-                "Shaded bands: the outer band holds the middle 80% of simulated paths, the inner band the middle 50%. Solid line: their median. Dashed line: one path at the scenario's own assumptions.",
+                "Shaded bands: the outer band holds the middle 80% of simulated paths, the inner band the middle 50%. Solid line: their median. Dashed line: one path at the plan's own assumptions.",
             )
         };
         Text::new(key).shade(Shade::Muted).show(ui);
@@ -867,7 +867,7 @@ fn fan_body(
     });
     Text::new(current).show(ui);
     if spending && output.summary.first_shortfall.is_none() {
-        Text::new(tr("On the single path at the scenario's assumptions, spending is paid in full in every tax year."))
+        Text::new(tr("On the single path at the plan's assumptions, spending is paid in full in every tax year."))
             .show(ui);
     }
     Text::new(trf(
@@ -923,7 +923,7 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
     });
     let all = trf("Show all warnings ({n})", &[("n", &integer(u64::try_from(total).unwrap_or(u64::MAX)))]);
     let description = tr(
-        "Opens the warnings panel, with every warning of this scenario's runs: the projection and the simulated paths on Uncertainty.",
+        "Opens the warnings panel, with every warning of this plan's runs: the projection and the simulated paths on Uncertainty.",
     );
     flat::icon_button(all, flat::WARNINGS).description(description).show(ui).clicks > 0
 }

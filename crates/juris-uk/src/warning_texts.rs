@@ -147,7 +147,7 @@ pub const WARNING_TEXTS: &[WarningText] = &[
     ),
     WarningText::new(
         "uk.thresholds_held_after_freeze",
-        "This scenario keeps tax thresholds frozen after the freeze in law ends.",
+        "This plan keeps tax thresholds frozen after the freeze in law ends.",
         &[],
     ),
     WarningText::new(

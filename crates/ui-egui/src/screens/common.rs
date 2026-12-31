@@ -425,7 +425,7 @@ pub fn new_id(name: &str, taken: &[&str]) -> String {
 pub fn boundary_text(boundary: &Value, people: &BTreeMap<String, String>) -> String {
     match serde_json::from_value::<Boundary>(boundary.clone()) {
         Ok(boundary) => boundary_words(&boundary, &Names::with_people(people.clone())),
-        Err(_) => tr("a point set in the scenario").to_owned(),
+        Err(_) => tr("a point set in the plan").to_owned(),
     }
 }
 

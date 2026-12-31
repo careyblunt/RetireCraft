@@ -19,7 +19,7 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
 
     let sample = if output.household.sample { " (a sample, not a real household)" } else { "" };
     writeln!(out, "Household: {}{sample}", output.household.name)?;
-    writeln!(out, "Scenario:  {}", output.scenario.name)?;
+    writeln!(out, "Plan:      {}", output.scenario.name)?;
     match (&output.method, &output.monte_carlo) {
         (Method::MonteCarlo, Some(mc)) => {
             writeln!(
@@ -28,9 +28,7 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
                 mc.paths, mc.seed
             )?;
         }
-        _ => {
-            writeln!(out, "Method:    one deterministic path at the scenario's assumptions; no spread or probability")?
-        }
+        _ => writeln!(out, "Method:    one deterministic path at the plan's assumptions; no spread or probability")?,
     }
     let basis = if output.real { "today's money" } else { "the money of each year" };
     writeln!(out, "Amounts:   {} in {basis}", output.currency)?;
@@ -96,11 +94,7 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
         writeln!(out, "{} of simulated paths last to the end of the plan.", percent(mc.success_rate))?;
         // With a spending rule, even no cut is a finding; without one, a cut share would only puzzle.
         if let Some(cut) = mc.cut_share.filter(|share| mc.spending_rule || *share > 0.0) {
-            writeln!(
-                out,
-                "Of those, {} had spending cut at least once by the scenario's spending rule.",
-                percent(cut)
-            )?;
+            writeln!(out, "Of those, {} had spending cut at least once by the plan's spending rule.", percent(cut))?;
         }
         if let Some(last) = mc.bands.last() {
             writeln!(

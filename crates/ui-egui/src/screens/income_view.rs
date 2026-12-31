@@ -1030,7 +1030,7 @@ impl IncomeScreen {
         let heading = trf("When each starts and stops, in {scenario}", &[("scenario", &self.model.scenario_name())]);
         match self.model.timeline() {
             None => {
-                Text::new(tr("The household has no scenario, so no timeline can be worked out.")).show(ui);
+                Text::new(tr("The household has no plan, so no timeline can be worked out.")).show(ui);
                 None
             }
             Some(Err(why)) => {
@@ -1165,7 +1165,7 @@ impl IncomeScreen {
                 }
             }
             Text::new(tr(
-                "These are the projection's own figures, on its single path at the scenario's own assumptions: each income, entitlement and annuity as it is paid, a survivor's share after a death, and income an event brings in. Money taken out of accounts is not income here: Cash flow shows it. The line is the year's spending and its tax. The gap between the bars and the line is not all saving or drawing down: it also holds your own pension contributions and any charges for taking money from a pension early, which the line leaves out. Cash flow shows each year in full.",
+                "These are the projection's own figures, on its single path at the plan's own assumptions: each income, entitlement and annuity as it is paid, a survivor's share after a death, and income an event brings in. Money taken out of accounts is not income here: Cash flow shows it. The line is the year's spending and its tax. The gap between the bars and the line is not all saving or drawing down: it also holds your own pension contributions and any charges for taking money from a pension early, which the line leaves out. Cash flow shows each year in full.",
             ))
             .shade(Shade::Muted)
             .show(ui);

@@ -25,7 +25,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Project one scenario of a household: a table of each tax year, or JSON with `--json`.
+    /// Project one plan of a household: a table of each tax year, or JSON with `--json`.
     ///
     /// The table sums net worth's accounts, property and debts, each kind in its own column; `--json` gives each one.
     /// Debts are written as positive balances and taken away: Net worth = Accounts + Property - Debts. Each amount is
@@ -34,14 +34,14 @@ pub enum Command {
     /// Monte Carlo runs 1,000 simulated paths from a fixed seed unless asked otherwise; the table is the deterministic path.
     /// Results are projections of your own assumptions, not advice.
     Project(ProjectArgs),
-    /// Explain one tax year of a scenario: income and spending by stream, tax lines, withdrawals, net worth by account,
+    /// Explain one tax year of a plan: income and spending by stream, tax lines, withdrawals, net worth by account,
     /// property and debt, and warnings.
     ///
     /// Results are projections of your own assumptions, not advice.
     ExplainYear {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The year the tax year starts in.
@@ -50,13 +50,13 @@ pub enum Command {
         #[command(flatten)]
         basis: Basis,
     },
-    /// Run Monte Carlo on one scenario: the share of paths that last, and net-worth percentiles.
+    /// Run Monte Carlo on one plan: the share of paths that last, and net-worth percentiles.
     ///
     /// Results are projections of your own assumptions, not advice.
     MonteCarlo {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         #[command(flatten)]
@@ -64,13 +64,13 @@ pub enum Command {
         #[command(flatten)]
         run: Paths,
     },
-    /// Run a scenario from each start year of a returns history (see `import history`).
+    /// Run a plan from each start year of a returns history (see `import history`).
     ///
     /// Results are projections of your own assumptions, not advice.
     Backtest {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The history as `import history` gives it: JSON, or `@file`.
@@ -80,13 +80,13 @@ pub enum Command {
         #[arg(long, value_name = "JSON", value_parser = json_parser())]
         stock_share: JsonArg,
     },
-    /// Put several scenarios side by side. It reports differences and does not say which is better.
+    /// Put several plans side by side. It reports differences and does not say which is better.
     ///
     /// Results are projections of your own assumptions, not advice.
     Compare {
         #[command(flatten)]
         at: Hh,
-        /// The scenarios' ids, at least two, comma-separated.
+        /// The plans' ids, at least two, comma-separated.
         #[arg(long, value_name = "IDS", value_delimiter = ',', required = true)]
         scenarios: Vec<String>,
         #[command(flatten)]
@@ -103,7 +103,7 @@ pub enum Command {
     SustainableSpending {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The share of paths that must last, above 0 and at most 1. Without it, 0.80.
@@ -148,12 +148,12 @@ pub enum Command {
         #[command(subcommand)]
         command: PropertyCommand,
     },
-    /// Events: shared by every scenario or in one, with each scenario's overrides.
+    /// Events: shared by every plan or in one, with each plan's overrides.
     Event {
         #[command(subcommand)]
         command: EventCommand,
     },
-    /// Scenarios, and what is decided in each: policies, streams, assumptions and the rest.
+    /// Plans, and what is decided in each: policies, streams, assumptions and the rest.
     Scenario {
         #[command(subcommand)]
         command: ScenarioCommand,
@@ -258,7 +258,7 @@ pub struct Pk {
 /// Today's money or the money of each year.
 #[derive(Debug, clap::Args)]
 pub struct Basis {
-    /// Amounts in today's money. Without `--real` or `--nominal`, the scenario's own setting.
+    /// Amounts in today's money. Without `--real` or `--nominal`, the plan's own setting.
     #[arg(long, conflicts_with = "nominal")]
     pub real: bool,
     /// Amounts in the money of each year.
@@ -298,14 +298,14 @@ fn json_parser() -> impl TypedValueParser<Value = JsonArg> {
 
 #[derive(Debug, Subcommand)]
 pub enum PersonCommand {
-    /// Add a person (one or two planners). Pass `--policy` when the household has scenarios.
+    /// Add a person (one or two planners). Pass `--policy` when the household has plans.
     Add {
         #[command(flatten)]
         at: Hh,
         /// The person as stored: JSON, or `@file`.
         #[arg(value_name = "PERSON", value_parser = json_parser())]
         person: JsonArg,
-        /// The person's policy in each scenario (`retirement`, `life_expectancy_age`): JSON, or `@file`.
+        /// The person's policy in each plan (`retirement`, `life_expectancy_age`): JSON, or `@file`.
         #[arg(long, value_name = "JSON", value_parser = json_parser())]
         policy: Option<JsonArg>,
     },
@@ -419,14 +419,14 @@ pub enum AccountCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum EntitlementCommand {
-    /// Add an entitlement (a right to future income), owned by one person, of one of the pack's kinds. Pass `--policy` for the scenarios' decisions.
+    /// Add an entitlement (a right to future income), owned by one person, of one of the pack's kinds. Pass `--policy` for the plans' decisions.
     Add {
         #[command(flatten)]
         at: Hh,
         /// The entitlement as stored: JSON, or `@file`.
         #[arg(value_name = "ENTITLEMENT", value_parser = json_parser())]
         entitlement: JsonArg,
-        /// The entitlement's policy in each scenario (`pack`: the kind's decision fields): JSON, or `@file`.
+        /// The entitlement's policy in each plan (`pack`: the kind's decision fields): JSON, or `@file`.
         #[arg(long, value_name = "JSON", value_parser = json_parser())]
         policy: Option<JsonArg>,
     },
@@ -438,7 +438,7 @@ pub enum EntitlementCommand {
         #[arg(value_name = "ENTITLEMENT", value_parser = json_parser())]
         entitlement: JsonArg,
     },
-    /// Remove an entitlement and its scenario policies. Without `--confirm`, only shows what would change.
+    /// Remove an entitlement and its plan policies. Without `--confirm`, only shows what would change.
     Remove {
         #[command(flatten)]
         at: Hh,
@@ -494,7 +494,7 @@ pub enum DebtCommand {
     Schedule {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The debt's id.
@@ -549,9 +549,9 @@ pub enum PropertyCommand {
 /// Where an event lives.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum Scope {
-    /// Shared by every scenario.
+    /// Shared by every plan.
     Household,
-    /// In one scenario.
+    /// In one plan.
     Scenario,
 }
 
@@ -566,22 +566,22 @@ impl Scope {
 
 #[derive(Debug, Subcommand)]
 pub enum EventCommand {
-    /// List the household's shared events and, given `--scenario`, that scenario's own, with its overrides applied.
+    /// List the household's shared events and, given `--scenario`, that plan's own, with its overrides applied.
     List {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: Option<String>,
     },
-    /// Add an event, shared by every scenario or in one.
+    /// Add an event, shared by every plan or in one.
     Add {
         #[command(flatten)]
         at: Hh,
-        /// Whether the event is shared or in one scenario.
+        /// Whether the event is shared or in one plan.
         #[arg(long, value_enum)]
         scope: Scope,
-        /// The scenario's id, for `--scope scenario`.
+        /// The plan's id, for `--scope scenario`.
         #[arg(long, value_name = "ID")]
         scenario: Option<String>,
         /// The event as stored: JSON, or `@file`.
@@ -592,10 +592,10 @@ pub enum EventCommand {
     Update {
         #[command(flatten)]
         at: Hh,
-        /// Whether the event is shared or in one scenario.
+        /// Whether the event is shared or in one plan.
         #[arg(long, value_enum)]
         scope: Scope,
-        /// The scenario's id, for `--scope scenario`.
+        /// The plan's id, for `--scope scenario`.
         #[arg(long, value_name = "ID")]
         scenario: Option<String>,
         /// The event as stored: JSON, or `@file`.
@@ -606,10 +606,10 @@ pub enum EventCommand {
     Remove {
         #[command(flatten)]
         at: Hh,
-        /// Whether the event is shared or in one scenario.
+        /// Whether the event is shared or in one plan.
         #[arg(long, value_enum)]
         scope: Scope,
-        /// The scenario's id, for `--scope scenario`.
+        /// The plan's id, for `--scope scenario`.
         #[arg(long, value_name = "ID")]
         scenario: Option<String>,
         /// The event's id.
@@ -617,11 +617,11 @@ pub enum EventCommand {
         #[command(flatten)]
         apply: Apply,
     },
-    /// Set one scenario's override of a shared event: switch it off, move it, or scale its amounts.
+    /// Set one plan's override of a shared event: switch it off, move it, or scale its amounts.
     SetOverride {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The shared event's id.
@@ -631,22 +631,22 @@ pub enum EventCommand {
         #[arg(value_name = "OVERRIDE", value_parser = json_parser())]
         r#override: JsonArg,
     },
-    /// Clear one scenario's override of a shared event.
+    /// Clear one plan's override of a shared event.
     ClearOverride {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The shared event's id.
         #[arg(long, value_name = "ID")]
         event: String,
     },
-    /// Copy a shared event into one scenario, with its override applied, and switch the shared one off there.
+    /// Copy a shared event into one plan, with its override applied, and switch the shared one off there.
     Detach {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The shared event's id.
@@ -657,15 +657,15 @@ pub enum EventCommand {
     Milestones {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
     },
-    /// List every dated entry of a scenario, and each event's span, resolved to months.
+    /// List every dated entry of a plan, and each event's span, resolved to months.
     Timeline {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
     },
@@ -691,53 +691,53 @@ impl PolicyKind {
 
 #[derive(Debug, Subcommand)]
 pub enum ScenarioCommand {
-    /// List a household's scenarios.
+    /// List a household's plans.
     List {
         #[command(flatten)]
         at: Hh,
     },
-    /// Add a scenario, given whole, with a policy for every person, account and entitlement.
+    /// Add a plan, given whole, with a policy for every person, account and entitlement.
     Create {
         #[command(flatten)]
         at: Hh,
-        /// The scenario as stored: JSON, or `@file`.
+        /// The plan as stored: JSON, or `@file`.
         #[arg(value_name = "SCENARIO", value_parser = json_parser())]
         scenario: JsonArg,
     },
-    /// Copy a scenario under a new id and name.
+    /// Copy a plan under a new id and name.
     Clone {
         #[command(flatten)]
         at: Hh,
-        /// The id of the scenario to copy.
+        /// The id of the plan to copy.
         from: String,
-        /// The new scenario's id.
+        /// The new plan's id.
         id: String,
-        /// The new scenario's name.
+        /// The new plan's name.
         name: String,
     },
-    /// Rename a scenario.
+    /// Rename a plan.
     Rename {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         id: String,
         /// The new name.
         name: String,
     },
-    /// Delete a scenario with everything decided in it. Without `--confirm`, only shows what would change.
+    /// Delete a plan with everything decided in it. Without `--confirm`, only shows what would change.
     Delete {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         id: String,
         #[command(flatten)]
         apply: Apply,
     },
-    /// Replace one scenario's policy for a person, an account or an entitlement.
+    /// Replace one plan's policy for a person, an account or an entitlement.
     SetPolicy {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// Whose policy it is.
@@ -750,22 +750,22 @@ pub enum ScenarioCommand {
         #[arg(value_name = "POLICY", value_parser = json_parser())]
         policy: JsonArg,
     },
-    /// Add an income or spending stream to a scenario.
+    /// Add an income or spending stream to a plan.
     AddStream {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The stream as stored: JSON, or `@file`.
         #[arg(value_name = "STREAM", value_parser = json_parser())]
         stream: JsonArg,
     },
-    /// Replace the stream with the same id in a scenario.
+    /// Replace the stream with the same id in a plan.
     UpdateStream {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The stream as stored: JSON, or `@file`.
@@ -776,7 +776,7 @@ pub enum ScenarioCommand {
     RemoveStream {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The stream's id.
@@ -784,7 +784,7 @@ pub enum ScenarioCommand {
         #[command(flatten)]
         apply: Apply,
     },
-    /// Replace a scenario's assumptions (inflation, returns, volatility and the rest).
+    /// Replace a plan's assumptions (inflation, returns, volatility and the rest).
     ///
     /// Inflation, each tier's return and volatility, and the correlation may be `null`: not entered, so a run that
     /// needs one is refused. Their sources are worked out, not taken: a value that changes becomes the user's own
@@ -792,98 +792,98 @@ pub enum ScenarioCommand {
     SetAssumptions {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The assumptions as stored: JSON, or `@file`.
         #[arg(value_name = "ASSUMPTIONS", value_parser = json_parser())]
         assumptions: JsonArg,
     },
-    /// Replace a scenario's drawdown policy.
+    /// Replace a plan's drawdown policy.
     SetDrawdown {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The drawdown policy as stored: JSON, or `@file`.
         #[arg(value_name = "DRAWDOWN", value_parser = json_parser())]
         drawdown: JsonArg,
     },
-    /// Replace a scenario's conversions.
+    /// Replace a plan's conversions.
     SetConversions {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The whole list: JSON, or `@file`.
         #[arg(value_name = "CONVERSIONS", value_parser = json_parser())]
         conversions: JsonArg,
     },
-    /// Replace a scenario's spending rule.
+    /// Replace a plan's spending rule.
     SetSpendingRule {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The spending rule as stored: JSON, or `@file`.
         #[arg(value_name = "RULE", value_parser = json_parser())]
         spending_rule: JsonArg,
     },
-    /// Replace a scenario's stress tests.
+    /// Replace a plan's stress tests.
     SetStress {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The whole list: JSON, or `@file`.
         #[arg(value_name = "STRESS", value_parser = json_parser())]
         stress: JsonArg,
     },
-    /// Replace a scenario's annuity purchases.
+    /// Replace a plan's annuity purchases.
     SetAnnuityPurchases {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The whole list: JSON, or `@file`.
         #[arg(value_name = "ANNUITIES", value_parser = json_parser())]
         annuities: JsonArg,
     },
-    /// Replace a scenario's moves between regions.
+    /// Replace a plan's moves between regions.
     SetMoves {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
         /// The whole list: JSON, or `@file`.
         #[arg(value_name = "MOVES", value_parser = json_parser())]
         moves: JsonArg,
     },
-    /// Replace a scenario's pack decisions; refused if the pack's schema rejects them.
+    /// Replace a plan's pack decisions; refused if the pack's schema rejects them.
     SetPack {
         #[command(flatten)]
         at: Hh,
-        /// The scenario's id.
+        /// The plan's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
-        /// The pack's fields for the scenario: JSON, or `@file`. A field that names a person (type `Person`) takes the id
+        /// The pack's fields for the plan: JSON, or `@file`. A field that names a person (type `Person`) takes the id
         /// of one of the household's people.
         #[arg(value_name = "PACK", value_parser = json_parser())]
         pack: JsonArg,
     },
     /// List the bands and allowances a drawdown phase or a conversion can fill.
     ///
-    /// Give `--pack` for the pack's defaults, or `--household` and `--scenario` for that scenario's own list.
+    /// Give `--pack` for the pack's defaults, or `--household` and `--scenario` for that plan's own list.
     Targets {
         #[command(flatten)]
         of: Pk,
-        /// The scenario's id, with `--household`.
+        /// The plan's id, with `--household`.
         #[arg(long, value_name = "ID", requires = "household")]
         scenario: Option<String>,
         /// The year the tax year starts in, with `--pack`. Without it, the pack's latest.
@@ -892,11 +892,11 @@ pub enum ScenarioCommand {
     },
     /// List the conversions a pack allows, from one account kind to another.
     ///
-    /// Give `--pack` for the pack's defaults, or `--household` and `--scenario` for that scenario's own list.
+    /// Give `--pack` for the pack's defaults, or `--household` and `--scenario` for that plan's own list.
     ConversionPairs {
         #[command(flatten)]
         of: Pk,
-        /// The scenario's id, with `--household`.
+        /// The plan's id, with `--household`.
         #[arg(long, value_name = "ID", requires = "household")]
         scenario: Option<String>,
         /// The year the tax year starts in, with `--pack`. Without it, the pack's latest.
@@ -1014,16 +1014,16 @@ fn month(text: &str) -> Result<Month, String> {
     Ok(Month { year, month })
 }
 
-/// Which household and scenario to project, and how.
+/// Which household and plan to project, and how.
 #[derive(Debug, clap::Args)]
 pub struct ProjectArgs {
     /// The household's id: its file name in the data folder, without `.yaml`.
     #[arg(long, value_name = "ID", env = "RETIRECRAFT_HOUSEHOLD")]
     pub household: String,
-    /// The scenario's id.
+    /// The plan's id.
     #[arg(long, value_name = "ID")]
     pub scenario: String,
-    /// Amounts in today's money. Without `--real` or `--nominal`, the scenario's own setting.
+    /// Amounts in today's money. Without `--real` or `--nominal`, the plan's own setting.
     #[arg(long, conflicts_with = "nominal")]
     pub real: bool,
     /// Amounts in the money of each year.

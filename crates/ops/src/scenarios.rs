@@ -217,7 +217,7 @@ pub fn delete_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
         let gone = h.scenarios.remove(at);
         Ok(vec![Change {
             scenario: Some(gone.id.clone()),
-            item: format!("scenario {:?}", gone.name),
+            item: format!("the plan {:?}", gone.name),
             change: format!(
                 "removed with its {} streams, {} events and every decision in it",
                 gone.streams.len(),

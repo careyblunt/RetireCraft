@@ -554,7 +554,7 @@ impl Script {
     fn check(&self, shell: &ShellModel) -> Result<(), String> {
         if self.what_if && !shell.what_if() {
             return Err(tr(
-                "RETIRECRAFT_WHAT_IF is on, but what-if mode did not turn on. What-if mode needs a household with a scenario.",
+                "RETIRECRAFT_WHAT_IF is on, but what-if mode did not turn on. What-if mode needs a household with a plan.",
             )
             .to_owned());
         }

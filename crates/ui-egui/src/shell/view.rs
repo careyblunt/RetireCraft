@@ -604,11 +604,11 @@ impl Shell {
             Row::new().align(RowAlign::End).fill_width().gap(Gap::Tight).show(ui, |ui, _| {
                 if open {
                     // The what-if mode works on one scenario, so the selector waits until it ends, and says why.
-                    let mut select = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries);
+                    let mut select = Select::new(tr("Plan"), Bind::bound(&mut scenario), &entries);
                     if what_if {
                         select = select
                             .enabled(false)
-                            .description(tr("Finish or discard the what-if edits to change scenario."));
+                            .description(tr("Finish or discard the what-if edits to choose another plan."));
                     }
                     let picked = select.show(ui);
                     // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
@@ -695,9 +695,9 @@ impl Shell {
                 let banner = Notice::new(Tone::Info, message)
                     .title(tr("What-if: not saved"))
                     .lines([tr(
-                        "Keep as new scenario copies this scenario with the edits, and also makes any scenario the edits create. Edits to the household itself, such as its people and accounts, then apply to every scenario.",
+                        "\"Keep as new plan\" copies this plan with the edits, and also makes any other plan the edits create. Edits to the household itself, such as its people and accounts, then apply to every plan.",
                     )])
-                    .action(NoticeAction::new(tr("Keep as new scenario")).enabled(held > 0))
+                    .action(NoticeAction::new(tr("Keep as new plan")).enabled(held > 0))
                     .action(NoticeAction::new(tr("Discard")))
                     .footer_actions()
                     .show(ui);
@@ -1087,7 +1087,7 @@ impl Shell {
                 }
                 let groups = match &groups {
                     None => {
-                        Text::new(tr("This scenario has not run yet, so its warnings are not known."))
+                        Text::new(tr("This plan has not run yet, so its warnings are not known."))
                             .shade(Shade::Muted)
                             .show(ui);
                         return drawn;

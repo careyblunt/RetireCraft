@@ -564,7 +564,7 @@ pub(super) fn point_of(
                 next.milestone = milestone;
             }
             if anchors.milestones.is_empty() {
-                Text::new(tr("The rules set no milestones in this scenario, or they could not be read."))
+                Text::new(tr("The rules set no milestones in this plan, or they could not be read."))
                     .shade(Shade::Muted)
                     .show(ui);
             }
@@ -1052,7 +1052,7 @@ fn id_choice(
 fn shared_streams_note(ui: &mut Ui, anchors: &Anchors) {
     if anchors.shared_streams {
         Text::new(tr(
-            "A shared event can scale only a stream that every scenario that has the event holds, so only those are offered.",
+            "A shared event can scale only a stream that every plan that has the event holds, so only those are offered.",
         ))
         .shade(Shade::Muted)
         .show(ui);

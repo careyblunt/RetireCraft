@@ -810,7 +810,7 @@ fn show_overview_link(ui: &mut Ui, model: &UncertaintyModel) -> bool {
     let gauge = &model.gauge;
     if let Some(cut) = gauge.cut_share.filter(|share| gauge.spending_rule || *share > 0.0) {
         Text::new(trf(
-            "Of the paths that lasted, {share} had the scenario's spending rule cut spending at least once.",
+            "Of the paths that lasted, {share} had the plan's spending rule cut spending at least once.",
             &[("share", &percent(cut))],
         ))
         .show(ui);
@@ -1152,6 +1152,5 @@ fn not_built(ui: &mut Ui) {
         "Back-test cohorts are not built on this screen yet. They need your own history file, which the app can't open yet; retirecraft-cli runs a back-test from one.",
     ))
     .show(ui);
-    Text::new(tr("The stress-test editor is not built yet. Nothing here changes the scenario's stress tests."))
-        .show(ui);
+    Text::new(tr("The stress-test editor is not built yet. Nothing here changes the plan's stress tests.")).show(ui);
 }

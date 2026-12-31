@@ -258,7 +258,7 @@ fn side_by_side(shell: &ShellModel) -> Vec<String> {
     let groups = shell.current_warnings().unwrap_or_default();
     groups
         .iter()
-        .filter(|(title, _)| title.starts_with("Scenarios side by side"))
+        .filter(|(title, _)| title.starts_with("Plans side by side"))
         .flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone()))
         .collect()
 }

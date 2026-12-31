@@ -22,7 +22,7 @@ pub enum OpError {
     #[error("there is no data folder to read households from")]
     NoDataRoot,
     /// The household has no scenario of that id.
-    #[error("the household {household:?} has no scenario {scenario:?}; its scenarios are: {known}")]
+    #[error("the household {household:?} has no plan {scenario:?}; its plans are: {known}")]
     NoScenario {
         /// The household's id.
         household: String,
@@ -165,7 +165,7 @@ pub enum OpError {
     },
     /// A run needs an assumption the scenario has not entered (§11.8, #401): inflation, a used tier's return or
     /// volatility, or the correlation. Nothing was run. [`OpError::data`] gives `{assumption, run}`.
-    #[error("{} can't run until the scenario's {} is entered", run_name(*run), assumption.path())]
+    #[error("{} can't run until the plan's {} is entered", run_name(*run), assumption.path())]
     NotEntered {
         /// The first assumption the run needs that is not entered; in `data`, its path within the scenario's
         /// assumptions, such as `inflation` or `returns.moderate`.

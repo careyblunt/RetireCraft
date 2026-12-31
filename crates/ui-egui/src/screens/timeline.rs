@@ -145,7 +145,7 @@ impl TimelineModel {
             }
         };
         let Some(scenario) = self.scenario.clone() else {
-            self.error = Some(tr("The household has no scenario, so there is no timeline to show.").to_owned());
+            self.error = Some(tr("The household has no plan, so there is no timeline to show.").to_owned());
             self.reading = Some(reading);
             return;
         };

@@ -779,9 +779,9 @@ impl ShellModel {
                 .map(|(group, warnings)| (trf("Spending rule: {group}", &[("group", &group.title())]), warnings)),
         );
         groups.extend(
-            grouped(compare.unwrap_or_default()).into_iter().map(|(group, warnings)| {
-                (trf("Scenarios side by side: {group}", &[("group", &group.title())]), warnings)
-            }),
+            grouped(compare.unwrap_or_default())
+                .into_iter()
+                .map(|(group, warnings)| (trf("Plans side by side: {group}", &[("group", &group.title())]), warnings)),
         );
         groups.extend(
             grouped(purchases.unwrap_or_default())
@@ -1621,11 +1621,10 @@ impl ShellModel {
             // Deleting the scenario the mode works on would leave Keep nothing to clone.
             if op == scenarios::DELETE_SCENARIO && args.get("id").and_then(Value::as_str) == Some(what_if.base.as_str())
             {
-                let error = OpError::BadArgs(
-                    tr("the what-if mode can't hold the deletion of the scenario it works on").to_owned(),
-                );
+                let error =
+                    OpError::BadArgs(tr("the what-if mode can't hold the deletion of the plan it works on").to_owned());
                 let text = tr(
-                    "What-if mode can't hold deleting the scenario it works on. Discard the what-if edits first, then delete it.",
+                    "What-if mode can't hold deleting the plan it works on. Discard the what-if edits first, then delete it.",
                 );
                 self.toast(text.to_owned(), ToastKind::Error);
                 return Err(error);
@@ -1635,10 +1634,10 @@ impl ShellModel {
             let held = HeldEdit { op: op.to_owned(), args };
             if let Some(other) = held.scenarios().into_iter().find(|id| *id != what_if.base) {
                 let error = OpError::BadArgs(
-                    tr("the what-if mode holds edits of its own scenario and the household alone").to_owned(),
+                    tr("the what-if mode holds edits of its own plan and the household alone").to_owned(),
                 );
                 let text = trf(
-                    "What-if mode can't hold {op} of the scenario {scenario}: it holds edits of the scenario it works on and of the household alone. Discard the what-if edits first, then make it.",
+                    "What-if mode can't hold {op} of the plan {scenario}: it holds edits of the plan it works on and of the household alone. Discard the what-if edits first, then make it.",
                     &[("op", op), ("scenario", other)],
                 );
                 self.toast(text, ToastKind::Error);
@@ -2047,7 +2046,7 @@ impl ShellModel {
         }
         // The mode works on one scenario: its edits and Keep are of that one (the view disables the selector).
         if self.what_if.is_some() {
-            let text = tr("Finish or discard the what-if edits to change scenario.");
+            let text = tr("Finish or discard the what-if edits to choose another plan.");
             self.toast(text.to_owned(), ToastKind::Error);
             return;
         }
@@ -2055,13 +2054,13 @@ impl ShellModel {
         // Every screen's cached results are for the other scenario (C4).
         self.generation += 1;
         let name = self.scenario_name(id);
-        self.announcements.push(trf("Scenario switched to {scenario}.", &[("scenario", &name)]));
+        self.announcements.push(trf("Plan switched to {scenario}.", &[("scenario", &name)]));
     }
 
     fn save(&mut self) {
         if self.what_if.is_some() {
             // Nothing of the mode is saved; the view disables Save and says so, and a script that asks is told.
-            let text = tr("Nothing is saved in what-if mode. Keep the edits as a new scenario, or discard them.");
+            let text = tr("Nothing is saved in what-if mode. Keep the edits as a new plan, or discard them.");
             self.toast(text.to_owned(), ToastKind::Error);
             return;
         }
@@ -2171,13 +2170,13 @@ impl ShellModel {
         }
         // The mode works on a scenario: with none, the switch says why it does nothing (rule 15).
         let Some(base) = self.scenario.clone() else {
-            self.toast(tr("Add a scenario before using what-if mode.").to_owned(), ToastKind::Error);
+            self.toast(tr("Add a plan before using what-if mode.").to_owned(), ToastKind::Error);
             return;
         };
         self.what_if = Some(WhatIf { base, edits: Vec::new(), undone: Vec::new(), refused: None });
         self.generation += 1;
         self.announcements.push(
-            tr("What-if mode is on. Edits are held on a copy and not saved, until they are kept as a new scenario. The scenario selector is locked until you keep or discard them.")
+            tr("What-if mode is on. Edits are held on a copy and not saved, until they are kept as a new plan. The plan selector is locked until you keep or discard them.")
                 .to_owned(),
         );
     }
@@ -2288,7 +2287,7 @@ impl ShellModel {
         self.refresh();
         self.scenario = Some(id);
         self.announcements.push(trf(
-            "Kept the what-if edits as a new scenario, {scenario}, and switched to it. What-if mode is off.",
+            "Kept the what-if edits as a new plan, {scenario}, and switched to it. What-if mode is off.",
             &[("scenario", &name)],
         ));
         // Each step is an edit the shell applied, in order: the last one's warnings are kept for the next edit to
@@ -2326,10 +2325,10 @@ impl ShellModel {
         };
         let op = steps.get(at).map(|step| step.op.as_str()).unwrap_or_default();
         let mut text = if at == 0 {
-            trf("The new scenario could not be made, so nothing was kept: {reason}", &[("reason", &reason)])
+            trf("The new plan could not be made, so nothing was kept: {reason}", &[("reason", &reason)])
         } else {
             trf(
-                "What-if edit {n} ({op}) could not be applied to a new scenario, so nothing was kept: {reason}",
+                "What-if edit {n} ({op}) could not be applied to a new plan, so nothing was kept: {reason}",
                 &[("n", &at.to_string()), ("op", op), ("reason", &reason)],
             )
         };
