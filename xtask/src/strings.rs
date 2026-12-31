@@ -14,7 +14,7 @@ type Allowed = (&'static str, &'static str, &'static str);
 /// exactly, so an edit to it is reviewed again) and the reason. A real defect is fixed, never listed. An
 /// entry that matches nothing fails the check, so stale entries do not linger.
 const ALLOWED: &[Allowed] = &[
-    ("apps/retirecraft-cli/src/table.rs", "Scenario:  {}", "the preview's labels are padded to one column"),
+    ("apps/retirecraft-cli/src/table.rs", "Plan:      {}", "the preview's labels are padded to one column"),
     (
         "apps/retirecraft-cli/src/table.rs",
         "Method:    Monte Carlo, {} simulated paths (seed {}); the table is the deterministic path",
@@ -22,7 +22,7 @@ const ALLOWED: &[Allowed] = &[
     ),
     (
         "apps/retirecraft-cli/src/table.rs",
-        "Method:    one deterministic path at the scenario's assumptions; no spread or probability",
+        "Method:    one deterministic path at the plan's assumptions; no spread or probability",
         "the preview's labels are padded to one column",
     ),
     ("apps/retirecraft-cli/src/table.rs", "Amounts:   {} in {basis}", "the preview's labels are padded to one column"),

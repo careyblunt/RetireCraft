@@ -645,7 +645,7 @@ fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
     if output.method == Method::Deterministic {
         Notice::new(
             Tone::Info,
-            tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome."),
+            tr("This is one path at the plan's own assumptions: it shows no spread and no chance of any outcome."),
         )
         .show(ui);
     }
@@ -677,7 +677,7 @@ pub(crate) fn failure_notice(ui: &mut Ui, failure: &Failure) {
             trf("These values can't be projected. {problems}", &[("problems", &lines.join(" "))])
         }
         "household_not_found" => tr("The household was not found.").to_owned(),
-        "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
+        "scenario_not_found" => tr("The household has no such plan.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
         "pack_refused" => tr("This build's rules for the household's country have a fault in their questions, so they can't be used. This is a bug in RetireCraft.").to_owned(),
         STOPPED => tr("The projection stopped before it finished. This is a bug in RetireCraft.").to_owned(),

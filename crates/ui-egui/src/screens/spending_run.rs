@@ -589,7 +589,7 @@ pub struct RuleSetAside {
 pub fn set_aside_why(why: &RuleSetAside) -> (&'static str, &'static str) {
     match (why.code.as_str(), why.reason.as_str()) {
         ("spending_rule_nothing_to_cut", _) => {
-            (tr("no discretionary spending to cut"), tr("the scenario has no discretionary expenses for it to cut"))
+            (tr("no discretionary spending to cut"), tr("the plan has no discretionary expenses for it to cut"))
         }
         (_, "release_on_the_wrong_side") => (
             tr("the release is on the wrong side of the trigger"),

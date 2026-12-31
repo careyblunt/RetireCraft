@@ -62,7 +62,7 @@ fn sentence(error: &OpError) -> Option<String> {
             )
         }
         "household_not_found" => tr("The household was not found.").to_owned(),
-        "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
+        "scenario_not_found" => tr("The household has no such plan.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
         "pack_refused" => tr("This build's rules for the household's country have a fault in their questions, so they can't be used. This is a bug in RetireCraft.").to_owned(),
         "no_data_root" => tr("There is no data folder to read households from or save them to.").to_owned(),
@@ -109,15 +109,15 @@ pub fn not_entered_text(assumption: Assumption, run: RunKind) -> String {
     };
     match run {
         RunKind::Projection => trf(
-            "The projection can't run until {assumption} is entered in the scenario's assumptions.",
+            "The projection can't run until {assumption} is entered in the plan's assumptions.",
             &[("assumption", &what)],
         ),
         RunKind::MonteCarlo => trf(
-            "The simulated paths can't be run until {assumption} is entered in the scenario's assumptions.",
+            "The simulated paths can't be run until {assumption} is entered in the plan's assumptions.",
             &[("assumption", &what)],
         ),
         RunKind::Backtest => trf(
-            "The back-test can't run until {assumption} is entered in the scenario's assumptions.",
+            "The back-test can't run until {assumption} is entered in the plan's assumptions.",
             &[("assumption", &what)],
         ),
     }

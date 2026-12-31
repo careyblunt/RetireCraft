@@ -1312,7 +1312,7 @@ impl IncomeModel {
     fn add_stream(&mut self, shell: &mut ShellModel, draft: StreamDraft) -> bool {
         let Some(amount) = draft.amount else { return false };
         let Some(scenario) = self.scenario() else {
-            self.refuse_task(TaskField::Whole, tr("The household has no scenario to add the income to.").to_owned());
+            self.refuse_task(TaskField::Whole, tr("The household has no plan to add the income to.").to_owned());
             return false;
         };
         let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();

@@ -794,7 +794,7 @@ impl Session {
         if !composed.get() && !after.scenarios.is_empty() {
             warnings.push(OpWarning::new(
                 "pack_check_skipped_no_plan",
-                "No scenario could be composed into a plan, so the pack's checks did not run.",
+                "No plan could be put together to check, so the pack's checks did not run.",
             ));
         }
         Ok(found)
