@@ -1503,15 +1503,20 @@ fn series_body(
     };
     let current = readout
         .map(|mut r| {
-            let mut values: Vec<String> = r
-                .values
-                .iter()
-                .filter(|v| !shown.is_hidden(v.label))
+            let shown_values: Vec<_> = r.values.iter().filter(|v| !shown.is_hidden(v.label)).collect();
+            let kept: Vec<_> =
+                shown_values.iter().filter(|v| !(chart.parts.skip_zero && v.value == Some(0.0))).collect();
+            let left_out = kept.len() < shown_values.len();
+            let mut values: Vec<String> = kept
+                .into_iter()
                 .map(|v| match v.value {
                     Some(value) => trf("{series} {amount}", &[("series", v.label), ("amount", &amount(value))]),
                     None => trf("{series} nothing recorded", &[("series", v.label)]),
                 })
                 .collect();
+            if left_out {
+                values.push(tr("nothing from any other layer").to_owned());
+            }
             if let Some(total) = r.total.filter(|_| total_said) {
                 let total = amount(total);
                 values.push(if some_hidden {

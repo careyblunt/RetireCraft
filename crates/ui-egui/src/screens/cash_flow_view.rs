@@ -6,7 +6,7 @@
 //! is on, opens the inspector on that year; the focus moves to the inspector's year picker (`focus::request`), and the
 //! change is announced. The picker changes the year there.
 
-use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
+use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel, key_figure_tiles};
 use super::chart_view::plan_ranges;
 use super::common::{Stamp, read_household, stamp};
 use super::data::HouseholdData;
@@ -23,6 +23,7 @@ use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
+use crate::tile::key_figures;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -221,6 +222,9 @@ fn cash_flow(
     drawn: &mut Drawn,
 ) {
     let Some(model) = run.model() else { return };
+    if let Some(landed) = run.landed() {
+        key_figures(ui, "cashflow", &key_figure_tiles(&landed.output));
+    }
     let ranges = run
         .landed()
         .map(|landed| {
@@ -242,6 +246,7 @@ fn cash_flow(
         point: tr("Year on the chart"),
         parts: ChartParts {
             controls: Some(ChartControls { ranges: &ranges, kept: None, lead: None }),
+            skip_zero: true,
             ..ChartParts::default()
         },
     };
@@ -253,6 +258,13 @@ fn cash_flow(
         ))
         .shade(Shade::Muted)
         .show(ui);
+        if !model.other_income.is_empty() {
+            let said = trf(
+                "Other income piles the smallest income streams: {streams}.",
+                &[("streams", &model.other_income.join(", "))],
+            );
+            Text::new(said).shade(Shade::Muted).show(ui);
+        }
         let year = labels.get(pick.index).cloned().unwrap_or_default();
         let button = flat::icon_button(trf("Inspect tax year {year}", &[("year", &year)]), flat::INSPECT)
             .description(tr(

@@ -1,0 +1,1 @@
+- **Cash flow opens on key figures (#639, #560).** Three tiles over the chart (when withdrawals overtake income or that they never do, the largest yearly withdrawal, tax over the plan), each `project`'s own summary figure; the Overview no longer repeats the tax total; the chart's readout leaves out zero layers; income streams past five are piled as "Other income".

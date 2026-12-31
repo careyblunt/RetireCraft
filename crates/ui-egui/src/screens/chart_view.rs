@@ -221,6 +221,7 @@ impl<'a> Shown<'a> {
             ages: &self.rows,
             places: self.places,
             controls: None,
+            skip_zero: false,
         }
     }
 
