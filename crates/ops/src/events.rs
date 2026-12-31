@@ -185,7 +185,7 @@ pub fn clear_event_override(session: &Session, args: Value, _: Option<&RunContro
             .event_overrides
             .remove(&event)
             .map(|_| ())
-            .ok_or_else(|| OpError::BadArgs(format!("the scenario has no override of the event {event:?}")))
+            .ok_or_else(|| OpError::BadArgs(format!("the plan has no override of the event {event:?}")))
     })?;
     Ok(added(&event, edited.warnings))
 }
@@ -204,7 +204,7 @@ pub fn detach_event(session: &Session, args: Value, _: Option<&RunControl>) -> R
         let s = scenario_mut(h, &scenario)?;
         let over = s.event_overrides.get(&event).cloned().unwrap_or_default();
         if over.enabled == Some(false) {
-            return Err(OpError::BadArgs(format!("the scenario has already switched the event {event:?} off")));
+            return Err(OpError::BadArgs(format!("the plan has already switched the event {event:?} off")));
         }
         let own = apply_override(&shared, &over).unwrap_or(shared);
         s.events.push(own);

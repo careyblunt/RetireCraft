@@ -674,7 +674,7 @@ fn with_no_expense_and_the_task_open_f6_still_reaches_the_content() -> Got<()> {
         window.key(Key::F6, Modifiers::NONE).idle(2);
         reached.push(focused_name(&window));
     }
-    assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
+    assert!(reached[1].starts_with("Households") && reached[2].starts_with("Plan"), "F6 order {reached:?}");
     // Spending has tabs (#508), so the content's first stop is its tab strip, on the tab shown; the task comes next.
     assert_eq!(reached[3], "Expenses", "F6 lands on the shown tab: {reached:?}");
     window.key(Key::Tab, Modifiers::NONE).idle(2);

@@ -477,7 +477,7 @@ impl WithdrawalsModel {
     /// Sends the whole drawdown policy; `done` names the change, else it is said as the policy changed.
     fn set_drawdown(&mut self, shell: &mut ShellModel, policy: &DrawdownData, done: Option<String>) -> bool {
         let Some(scenario) = self.current().cloned() else {
-            self.refuse(tr("The household has no scenario, so it has no drawdown policy to change.").to_owned());
+            self.refuse(tr("The household has no plan, so it has no drawdown policy to change.").to_owned());
             return false;
         };
         if scenario.drawdown == *policy {
@@ -494,7 +494,7 @@ impl WithdrawalsModel {
     fn add_phase(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new_phase.clone() else { return };
         let Some(scenario) = self.current().cloned() else {
-            self.refuse(tr("The household has no scenario, so it has no drawdown policy to change.").to_owned());
+            self.refuse(tr("The household has no plan, so it has no drawdown policy to change.").to_owned());
             return;
         };
         let name = draft.name.trim().to_owned();
@@ -522,7 +522,7 @@ impl WithdrawalsModel {
     /// Sends the whole list of conversions; `done` names the change, else it is said as the conversions changed.
     fn set_conversions(&mut self, shell: &mut ShellModel, list: &[ConversionData], done: Option<String>) -> bool {
         let Some(scenario) = self.current().cloned() else {
-            self.refuse(tr("The household has no scenario, so it has no conversions to change.").to_owned());
+            self.refuse(tr("The household has no plan, so it has no conversions to change.").to_owned());
             return false;
         };
         if scenario.conversions == list {
@@ -539,7 +539,7 @@ impl WithdrawalsModel {
     fn add_conversion(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new_conversion.clone() else { return };
         let Some(scenario) = self.current().cloned() else {
-            self.refuse(tr("The household has no scenario, so it has no conversions to change.").to_owned());
+            self.refuse(tr("The household has no plan, so it has no conversions to change.").to_owned());
             return;
         };
         let Some(from) = draft.from.filter(|f| self.conversion_sources().iter().any(|(id, _)| id == f)) else {

@@ -539,6 +539,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         valued: form.assumptions_changed(),
         title: tr("Assumptions"),
         lead: Some(&lead),
+        basic: false,
     };
     for (assumption, value) in assumptions(ui, form, &fold, buffers) {
         drawn.intents.push(CreateIntent::SetFigure(assumption, value));

@@ -457,7 +457,7 @@ impl SpendingModel {
         };
         let scenario_id = shell.scenario().unwrap_or_default().to_owned();
         let Some(scenario) = fresh.household.scenarios.iter().find(|s| s.id == scenario_id) else {
-            return self.refuse_rule(whole(tr("The household has no scenario to set the rule of.")));
+            return self.refuse_rule(whole(tr("The household has no plan to set the rule of.")));
         };
         // A backstop to the task closing when it is read so: a rule changed elsewhere since the task opened is not
         // overwritten.
@@ -479,7 +479,7 @@ impl SpendingModel {
             }
             SpendingRuleItem::Guardrail { .. } => match draft.dropped_until() {
                 Some(until) => trf(
-                    "Saved the spending rule of {scenario}. It no longer stops applying at {when}: measured against the plan, it applies to the end of the plan.",
+                    "Saved the spending rule of {scenario}. It no longer stops applying at {when}: it now applies until the plan ends.",
                     &[("scenario", &name), ("when", &self.boundary_text(until))],
                 ),
                 None => trf("Saved the spending rule of {scenario}.", &[("scenario", &name)]),
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn a_confirm_after_the_rule_changed_unread_is_refused_and_the_change_made_stands() -> Got<()> {
         let (_dir, mut shell, mut model) = typed_task()?;
-        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
         // Another screen, the CLI or Undo sets another rule.
         let rule = SpendingRuleItem::Guardrail {
             measure: GuardrailMeasureItem::WithdrawalRate { until: None },

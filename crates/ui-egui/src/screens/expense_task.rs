@@ -309,7 +309,7 @@ impl SpendingModel {
         };
         let scenario_id = shell.scenario().unwrap_or_default().to_owned();
         let Some(scenario) = fresh.household.scenarios.iter().find(|s| s.id == scenario_id) else {
-            let why = tr("The household has no scenario to add the expense to.");
+            let why = tr("The household has no plan to add the expense to.");
             return self.refuse_expense(ExpenseField::Whole, why.to_owned());
         };
         let draft = &task.draft;
@@ -450,7 +450,7 @@ mod tests {
         let mut changed = held(&shell, &id).ok_or("the expense")?;
         // Another screen, the CLI or Undo changes its amount.
         changed.annual_amount += 1_000.0;
-        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
         let request = json!({ "household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "stream": changed });
         shell.command(UPDATE_STREAM, request)?;
         let after = held(&shell, &id);
@@ -471,7 +471,7 @@ mod tests {
     #[test]
     fn a_confirm_after_the_expense_was_removed_unread_is_refused_and_does_not_add_it_back() -> Got<()> {
         let (_dir, mut shell, mut model, id) = typed_task()?;
-        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
         let request =
             json!({ "household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "id": id, "confirm": true });
         shell.command(retirecraft_ops::scenarios::REMOVE_STREAM, request)?;
@@ -485,7 +485,7 @@ mod tests {
     #[test]
     fn another_expense_changed_elsewhere_leaves_the_task_open_with_what_was_typed() -> Got<()> {
         let (_dir, mut shell, mut model, id) = typed_task()?;
-        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
         let other = json!({
             "id": "garden", "name": "Garden", "owner": null, "direction": "Expense", "annual_amount": 500.0,
             "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
@@ -502,7 +502,7 @@ mod tests {
 
     /// Puts `stream` on the current plan whole, as another screen, the command line or an undo would.
     fn put_elsewhere(shell: &mut ShellModel, stream: &StreamItem) -> Got<()> {
-        let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
         let request = json!({ "household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "stream": stream });
         shell.command(UPDATE_STREAM, request)?;
         Ok(())

@@ -182,7 +182,7 @@ impl CompareRun {
             Err(error) => {
                 self.failure = Some(Failure::of(&error));
                 self.runs += 1;
-                self.said = Some(tr("The scenarios could not be compared.").to_owned());
+                self.said = Some(tr("The plans could not be compared.").to_owned());
                 return;
             }
         };
@@ -213,14 +213,10 @@ impl CompareRun {
                     "Comparison updated: {count}.",
                     &[(
                         "count",
-                        &trn(
-                            u64::try_from(landed.result.scenarios.len()).unwrap_or(u64::MAX),
-                            "{n} scenario",
-                            "{n} scenarios",
-                        ),
+                        &trn(u64::try_from(landed.result.scenarios.len()).unwrap_or(u64::MAX), "{n} plan", "{n} plans"),
                     )],
                 ),
-                _ => tr("The scenarios could not be compared.").to_owned(),
+                _ => tr("The plans could not be compared.").to_owned(),
             });
         }
         true

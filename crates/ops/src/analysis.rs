@@ -699,7 +699,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let CompareArgs { household, scenarios, real, method, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
     if scenarios.len() < 2 {
-        return Err(OpError::BadArgs("`scenarios` needs at least two scenario ids to compare".to_owned()));
+        return Err(OpError::BadArgs("`scenarios` needs at least two plan ids to compare".to_owned()));
     }
     let snapshot = Snapshot::take(session, &household)?;
     let h = &snapshot.household;
@@ -763,7 +763,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
         "seed": seed,
         "compared_with": scenarios.first(),
         "scenarios": rows,
-        "note": "Differences are from the first scenario listed. They describe what each scenario's assumptions give; they do not say which to choose. Success rates are shares of simulated paths, not forecasts.",
+        "note": "Differences are from the first plan listed. They describe what each plan's assumptions give; they do not say which to choose. Success rates are shares of simulated paths, not forecasts.",
         "figures": figures,
         "disclaimer": disclaimer(),
     });
