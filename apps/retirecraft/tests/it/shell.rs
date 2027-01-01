@@ -2,8 +2,10 @@
 
 use crate::{RUN_TIMEOUT, region_guard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Key, Modifiers, MouseWheelUnit, ViewportId, pos2, vec2};
+use craft::keymap::Mods;
 use craft::ui::contract::Role;
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::app::ShellApp as _;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
@@ -165,20 +167,65 @@ fn the_sample_opens_on_overview_with_the_projection() {
     });
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "Overview shows the projection's chart");
+    // The simulated paths land after the projection and add the panels above the fold, moving it: wait for them.
+    let landed = |window: &Fixture| {
+        let tree = window.tree();
+        tree.with_role(Role::Node(AccessRole::Label))
+            .into_iter()
+            .chain(tree.with_role(Role::Node(AccessRole::Group)))
+            .any(|key| tree.name_of(key).is_some_and(|n| n.starts_with("Simulated paths that last")))
+    };
+    wait_until(RUN_TIMEOUT, || {
+        if landed(&window) {
+            return true;
+        }
+        window.idle(1);
+        false
+    });
+    window.idle(3);
     // The figures and the disclaimer (R18) are in the chart's fold (#660): closed at first, its header names the tax year.
     assert_eq!(fold_state(&window, "About this chart"), Some(false), "the fold starts closed");
     assert!(!labels(&window).iter().any(|label| label.contains("not advice")), "the disclaimer is inside it");
-    let tree = window.tree();
-    let fold = tree
-        .with_role(Role::Node(AccessRole::Button))
-        .into_iter()
-        .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("About this chart: figures for tax year")))
-        .and_then(|key| window.target(key));
+    let header = |window: &Fixture| {
+        let tree = window.tree();
+        tree.with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("About this chart: figures for tax year")))
+    };
+    let fold = header(&window).and_then(|key| window.target(key));
     assert!(fold.is_some(), "its header names the figures' tax year");
     if let Some(fold) = fold {
         window.access(craft::ui::testing::focus::AccessActionKind::Click, &fold).idle(3);
     }
-    assert!(labels(&window).iter().any(|label| label.contains("not advice")), "opened, it holds the disclaimer (R18)");
+    // The page is longer than the window, and a widget outside it is not on the screen: turn the page down, with the
+    // wheel over the fold's own header (a chart or table under it could take the wheel), until the disclaimer is there.
+    let host = WindowHost::of(window.ctx());
+    for _ in 0..8 {
+        if labels(&window).iter().any(|label| label.contains("not advice")) {
+            break;
+        }
+        let tree = window.tree();
+        let bounds = header(&window).and_then(|key| tree.bounds_of(key));
+        let at = bounds
+            .map_or(pos2(640.0, 360.0), |b| pos2(b.center().x.clamp(1.0, 1279.0), b.center().y.clamp(1.0, 719.0)));
+        host.inject_wheel(ViewportId::ROOT, at, vec2(0.0, -300.0), MouseWheelUnit::Point, Mods::default());
+        window.idle(3);
+    }
+    let seen = {
+        let tree = window.tree();
+        let shown: Vec<String> =
+            labels(&window).into_iter().filter(|l| l.contains("advice") || l.contains("Figures")).collect();
+        let fold_bounds = header(&window).and_then(|key| tree.bounds_of(key));
+        format!(
+            "fold expanded: {:?}; fold bounds: {fold_bounds:?}; the paths landed: {}; labels with advice or Figures: {shown:?}",
+            fold_state(&window, "About this chart"),
+            landed(&window)
+        )
+    };
+    assert!(
+        labels(&window).iter().any(|label| label.contains("not advice")),
+        "opened, it holds the disclaimer (R18): {seen}"
+    );
     // The top bar shows no title (#388): the content's heading names the view.
     let tree = window.tree();
     let headings = tree.with_role(Role::Node(AccessRole::Heading));

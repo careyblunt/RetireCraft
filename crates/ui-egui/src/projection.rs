@@ -524,7 +524,7 @@ impl ProjectionScreen {
                     // The key figures first: the share of paths that last, said here once, and the median at the end.
                     overview::show_key_figures(ui, model, spending, progress.is_some());
                     let still = model.still_paying.as_ref().filter(|s| spending && s.failed() > 0);
-                    let also = |index: usize| still.map(|s| s.readout(index)).unwrap_or_default();
+                    let also = |index: usize| still.map(|s| format!("{} {}", s.first_short_readout(index), s.readout(index))).unwrap_or_default();
                     overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table, &also);
                     // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
                     if self.hosted {

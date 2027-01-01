@@ -126,15 +126,18 @@ fn the_folded_sections_are_opened_for_a_picture_that_asks_and_left_closed_for_on
     let (outcome, closed) = scripted(launch.clone());
     assert_eq!(outcome, Some(Ok(())));
     assert!(fold(&closed, "Assumptions used", false), "without RETIRECRAFT_FOLDS the sections stay closed");
-    let (outcome, opened) = scripted(Launch { folds: true, ..launch });
+    let (outcome, opened) = scripted(Launch { folds: true, ..launch.clone() });
     assert_eq!(outcome, Some(Ok(())));
-    for name in ["Assumptions used", "Figures used"] {
-        assert!(fold(&opened, name, true), "{name} is opened for the picture");
-    }
-    let shows = |prefix: &str| {
-        opened.tree().update().nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with(prefix)))
+    assert!(fold(&opened, "Assumptions used", true), "Assumptions used is opened for the picture");
+    // The page is longer than the window, so what is read is what is in view: each fold is read where it is scrolled to.
+    let launch = Launch { scroll_to: Some("Paths still paying".to_owned()), ..launch };
+    let (outcome, figures) = scripted(Launch { folds: true, ..launch });
+    assert_eq!(outcome, Some(Ok(())));
+    assert!(fold(&figures, "Figures used", true), "Figures used is opened for the picture");
+    let shows = |window: &Fixture, prefix: &str| {
+        window.tree().update().nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with(prefix)))
     };
-    assert!(shows("Inflation: ") && shows("Tax year "), "and what they hold is drawn");
+    assert!(shows(&opened, "Inflation: ") && shows(&figures, "Tax year "), "and what they hold is drawn");
 }
 
 #[test]

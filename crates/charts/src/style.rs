@@ -418,6 +418,14 @@ pub(crate) fn fill_polygon(
     hatch(painter, corners, pattern, edge, style);
 }
 
+/// Paints one bar, `rect`, as the charts' bars are painted: the fill and pattern of series `series`, and its edge. For an
+/// app that lays bars over a chart's own axes, such as counts under a [`crate::Line`] on the same periods.
+pub fn paint_bar(painter: &Painter, rect: egui::Rect, style: &ChartStyle, series: usize) {
+    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    fill_polygon(painter, &corners, style.fill(series), style.fill_pattern(series), style.edge(series), style);
+    painter.rect_stroke(rect, 0.0, egui::Stroke::new(style.grid_width, style.edge(series)), egui::StrokeKind::Inside);
+}
+
 /// The pattern's lines over the convex polygon `corners`, anchored to the screen's origin so they carry on from one
 /// polygon to the next.
 pub(crate) fn hatch(painter: &Painter, corners: &[Pos2], pattern: Pattern, edge: Color32, style: &ChartStyle) {
