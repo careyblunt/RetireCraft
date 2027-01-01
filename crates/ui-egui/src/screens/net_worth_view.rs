@@ -343,6 +343,7 @@ fn page(
     let age_rows = if accounts { &only.ages } else { &model.ages };
     let ages: Vec<AxisRow<'_>> = age_rows.iter().map(|(label, values)| AxisRow { label, values }).collect();
     let picked: Cell<Option<Shows>> = Cell::new(None);
+    let switch: Cell<Option<Id>> = Cell::new(None);
     // The choice of view leads the chart's row of controls, outside the fold, its label beside it (#663).
     let lead = |ui: &mut Ui| {
         Text::new(tr("Net worth view:")).show(ui);
@@ -352,6 +353,7 @@ fn page(
         ];
         let mut chosen = shows;
         let select = Select::new(tr("Net worth view").to_owned(), Bind::bound(&mut chosen), &entries).show(ui);
+        switch.set(Some(select.response.id));
         // The chart changed under the control: the focus stays on it, and what it now shows is said.
         if refocus && pass::real(ui.ctx()) {
             select.response.request_focus();
@@ -473,7 +475,8 @@ fn page(
         };
         pass::announce(ui.ctx(), || [said]);
     }
-    drawn.first = drawn.first.or(pick.first);
+    // The choice of view comes first in the chart's row of controls, so it is the screen's first stop.
+    drawn.first = drawn.first.or(switch.get()).or(pick.first);
     if let Some(id) = asked {
         drawn.go = Some(NetWorthGo::Event(id));
     }
