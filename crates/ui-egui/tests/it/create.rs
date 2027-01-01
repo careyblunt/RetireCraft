@@ -211,7 +211,6 @@ fn uk_couple(model: &ShellModel) -> CreateForm {
         CreateIntent::SetPack("uk".to_owned()),
         CreateIntent::SetName("Test household".to_owned()),
         CreateIntent::SetRegion(Some("eng".to_owned())),
-        CreateIntent::SetAsOf(Month { year: 2026, month: 12 }),
         CreateIntent::SetPersonName(0, "Alex".to_owned()),
         CreateIntent::SetBirth(0, birth(1970, 2, 1)),
         CreateIntent::AddPerson,
@@ -241,6 +240,8 @@ fn the_form_and_the_operation_make_the_same_file() -> Got<()> {
     let (dir, mut model) = empty_folder()?;
     let mut form = uk_couple(&model);
     let by_form = created(&mut form, &mut model, dir.path())?;
+    // The plan starts this month, where the form starts it.
+    let as_of = form.draft().as_of;
 
     // The same household, written as a caller of the operation would, with the pack's defaults cited as given.
     let (other, model) = empty_folder()?;
@@ -259,7 +260,7 @@ fn the_form_and_the_operation_make_the_same_file() -> Got<()> {
     let value = |d: Option<&Value>| d.map_or(Value::Null, |d| d["value"].clone());
     let source = |d: Option<&Value>| d.map_or(json!("NotEntered"), cited);
     let args = json!({
-        "name": "Test household", "pack": "uk", "region": "eng", "currency": "GBP", "as_of": { "year": 2026, "month": 12 },
+        "name": "Test household", "pack": "uk", "region": "eng", "currency": "GBP", "as_of": { "year": as_of.year, "month": as_of.month },
         "people": [
             { "id": "alex", "name": "Alex", "birth": { "year": 1970, "month": 2, "day": 1 }, "pack": {} },
             { "id": "sam", "name": "Sam", "birth": { "year": 1972, "month": 6, "day": 15 }, "pack": {} },
