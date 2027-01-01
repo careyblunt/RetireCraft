@@ -261,8 +261,8 @@ impl Form {
             Form::PlanRules => tr("Country rules for this plan"),
             Form::Move => tr("Moves between regions"),
             Form::TryChange | Form::TryStop => tr("Try a change"),
-            Form::Phase => tr("Add a phase"),
-            Form::Conversion => tr("Add a conversion"),
+            Form::Phase => tr("Phases and the order of accounts"),
+            Form::Conversion => tr("Conversions"),
             Form::PaymentOut => tr("Add a one-off payment out"),
             Form::PaymentIn => tr("Add a one-off payment in"),
             Form::ExtraSpending => tr("Add a period of extra spending"),
@@ -296,7 +296,7 @@ impl Form {
             | Form::Effect
             | Form::Override
             | Form::PensionIncomeChange => Some(Pick::First),
-            Form::Person => Some(Pick::New),
+            Form::Person | Form::Phase => Some(Pick::New),
             _ => None,
         }
     }
@@ -327,8 +327,8 @@ impl Form {
             Form::PlanCopy => tr("Rename the plan"),
             Form::PlanDates | Form::PlanFigures | Form::PlanRules | Form::Move => tr("Save the changes"),
             Form::TryChange | Form::TryStop => tr("Try these changes"),
-            Form::Phase => tr("Add the phase"),
-            Form::Conversion => tr("Add the conversion"),
+            Form::Phase => tr("Save the phases"),
+            Form::Conversion => tr("Save the conversions"),
             Form::PaymentOut => tr("Add the one-off payment out"),
             Form::PaymentIn => tr("Add the one-off payment in"),
             Form::ExtraSpending => tr("Add the period of extra spending"),
@@ -654,6 +654,13 @@ fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> 
     let new = |key: &NodeKey| name(tree, *key) == Some(tr("A new one"));
     let found = match form.picks() {
         Some(Pick::New) => radios.into_iter().find(new).ok_or_else(|| {
+            if form == Form::Phase {
+                // A plan drawn in proportion has no phases: the task says to choose drawing in phases first.
+                return trf(
+                    "RETIRECRAFT_FORM is {form}, but the plan draws in proportion, so the task has no phases to add one to: choose drawing in phases first.",
+                    &[("form", form.key())],
+                );
+            }
             trf(
                 "RETIRECRAFT_FORM is {form}, but the task offers no new one: the household may be full.",
                 &[("form", form.key())],

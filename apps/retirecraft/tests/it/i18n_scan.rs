@@ -68,6 +68,15 @@ const NOT_TEXT: &[&str] = &[
     "eye",
     // The id of the content buttons' custom button variant (#387).
     "retirecraft.content-button",
+    // The keys the Withdrawals hub keeps its tile grid, its fold and its task's fields under (crates/ui-egui/src/screens/
+    // withdrawals_view.rs and withdrawals_tasks_view.rs, #559): ids and key patterns, not words.
+    "retirecraft.withdrawals.tiles",
+    "withdrawals_about_phases",
+    "{prefix}/new",
+    "{prefix}/c",
+    "{prefix}/c{i}",
+    "a:{id}",
+    "k:{kind}",
     // The command line and the environment.
     "--screenshot",
     "RETIRECRAFT_LANG",

@@ -860,6 +860,7 @@ impl Shell {
                 if let Some(intent) = withdrawals.show(ui, model) {
                     drawn.intents.push(intent);
                 }
+                drawn.first = drawn.first.or(withdrawals.first_control());
             }
             View::Figures => {
                 let Shell { model, figures, .. } = self;
