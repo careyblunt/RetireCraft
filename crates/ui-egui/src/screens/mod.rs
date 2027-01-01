@@ -42,6 +42,7 @@ pub mod income_run;
 pub mod income_view;
 pub mod needs;
 pub mod net_worth;
+pub mod net_worth_accounts;
 pub mod net_worth_view;
 pub mod override_task;
 pub mod override_task_view;

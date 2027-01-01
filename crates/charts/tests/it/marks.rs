@@ -764,3 +764,24 @@ fn markers_are_thinned_only_where_points_crowd() {
         assert!(!marked.contains(&1), "the crowded one gives way");
     });
 }
+
+#[test]
+fn a_line_chart_draws_the_zero_rule_only_when_asked() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let names = labels(4);
+    let rule = |shapes: &[Shape]| {
+        shapes.iter().any(|s| {
+            matches!(s, Shape::LineSegment { points, stroke } if stroke.color == style.rule
+            && (points[0].y - points[1].y).abs() < 1e-3 && (points[1].x - points[0].x) > 500.0)
+        })
+    };
+    let series = [Series { label: "savings", values: &SAVINGS }, Series { label: "debt", values: &DEBT }];
+    let plain = painted(|p| {
+        Line::new(&names, &series).paint(p, rect(), &style, &fmt, None);
+    });
+    let zero = painted(|p| {
+        Line::new(&names, &series).zero_line(true).paint(p, rect(), &style, &fmt, None);
+    });
+    assert!(!rule(&plain), "by default a line chart draws no rule at zero");
+    assert!(rule(&zero), "asked to, it draws one across the plot");
+}

@@ -23,6 +23,7 @@ pub struct Line<'a> {
     overlay: Overlay<'a>,
     hidden: &'a [usize],
     legend: bool,
+    zero: bool,
     fixed: Option<(f64, f64)>,
     gutter: f32,
     stepped: bool,
@@ -43,6 +44,7 @@ impl<'a> Line<'a> {
             gutter: 0.0,
             stepped: false,
             markers: true,
+            zero: false,
         }
     }
 
@@ -76,6 +78,14 @@ impl<'a> Line<'a> {
     #[must_use]
     pub fn without_legend(mut self) -> Self {
         self.legend = false;
+        self
+    }
+
+    /// The same chart with a line across the plot at zero, heavier than the grid's, drawn under the series: for a chart
+    /// whose values run below zero, where zero is the fact ([`ChartStyle::rule`]).
+    #[must_use]
+    pub fn zero_line(mut self, zero: bool) -> Self {
+        self.zero = zero;
         self
     }
 
@@ -216,6 +226,11 @@ impl<'a> Line<'a> {
             paint_legend_with(painter, rect, style, &names, Swatch::Line, None, self.hidden);
         }
         paint_value_axis(painter, &layout, style, value_label);
+        if self.zero {
+            let y = layout.y(0.0);
+            let heavy = Stroke::new(style.grid_width.max(1.0) * 2.0, style.rule);
+            painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], heavy);
+        }
         let places: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
         let drawn = paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places);
 

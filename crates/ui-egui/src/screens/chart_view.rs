@@ -222,6 +222,8 @@ impl<'a> Shown<'a> {
             places: self.places,
             controls: None,
             skip_zero: false,
+            zero_line: false,
+            skip_missing: false,
         }
     }
 
