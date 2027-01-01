@@ -3,7 +3,8 @@
 //! made on Plans (and by `set_scenario_pack` for the CLI and MCP), and the screen runs again when the shell says the
 //! household changed ([`ProjectionScreen::rerun`]). In the shell it is hosted ([`ProjectionScreen::hosted`]), which
 //! adds the link to Net worth. With the shell's what-if edit list (§11.7 C4, C5) the screen projects through `what_if`
-//! instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
+//! instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a thread of its own: the window
+//! keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
 use crate::flat;

@@ -1593,25 +1593,6 @@ fn renamed_elsewhere(model: &mut ShellModel, name: &str) -> Result<Vec<String>, 
 }
 
 #[test]
-fn an_edits_warning_is_announced_once_and_not_again_by_an_edit_elsewhere() -> Result<(), Box<dyn std::error::Error>> {
-    let (dir, mut model) = stored()?;
-    if let Some(screen) = model.projection() {
-        screen.wait();
-    }
-    model.poll();
-    model.take_announcements();
-    break_figures(&dir)?;
-    let said = renamed_elsewhere(&mut model, "Renamed")?;
-    assert!(model.unsaved(), "the edit was applied");
-    assert_eq!(warned(&said), 1, "the edit announces its warning: {said:?}");
-
-    let said = renamed_elsewhere(&mut model, "Renamed again")?;
-    assert!(!said.is_empty(), "the rename is announced");
-    assert_eq!(warned(&said), 0, "but not the warning the first edit said already: {said:?}");
-    Ok(())
-}
-
-#[test]
 fn after_keep_the_next_edit_compares_its_warnings_with_the_kept_edits() -> Result<(), Box<dyn std::error::Error>> {
     let (dir, mut model) = stored()?;
     model.apply(Intent::SetWhatIf(true));

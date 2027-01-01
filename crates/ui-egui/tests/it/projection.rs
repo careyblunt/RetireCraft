@@ -142,7 +142,7 @@ fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
 }
 
 #[test]
-fn a_rate_set_on_plans_projects_again_and_is_announced() {
+fn a_rate_set_through_set_scenario_pack_projects_again_and_is_announced() {
     let (mut window, screen, session) = window_on();
     let before = total_tax(&screen);
     // A thousand paths from the edit on, so its run is still going when it is checked. The run that asking starts is

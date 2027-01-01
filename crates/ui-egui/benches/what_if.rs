@@ -1,12 +1,11 @@
-//! Times `what_if` from a form edit to the redrawn chart (docs/07 §14.7, #35).
+//! Times `what_if` from a held edit of the pack to the redrawn chart (docs/07 §14.7, #35).
 //!
 //! `what_if` is an operation (#114; `retirecraft-ops`' `what_if_ops` bench times it), and the screen projects through
 //! it when the shell holds what-if edits. This bench times what the screen does when an edit of the pack is held:
-//! [`ProjectionScreen::rerun`] starts `what_if` with the edit (the deterministic path and
-//! 1,000 Monte Carlo paths) through the registry on a thread of its own, and one frame then draws the screen: the
-//! fan chart, its key, the table and the figures. The frame is drawn headless in craft's test fixture, so it covers
-//! laying the screen out and building every shape and the accessibility tree. It does not cover tessellating the
-//! shapes or the GPU. Run it through `cargo xtask bench`.
+//! [`ProjectionScreen::rerun`] starts `what_if` with the edit (the deterministic path and 1,000 Monte Carlo paths)
+//! through the registry on a thread of its own, and one frame then draws the screen: the fan chart, its key, the
+//! table and the figures. The frame is drawn headless in craft's test fixture, so it covers laying the screen out
+//! and building every shape and the accessibility tree. It does not cover tessellating the shapes or the GPU. Run it through `cargo xtask bench`.
 
 #[path = "../../ops/benches/harness/mod.rs"]
 mod harness;
