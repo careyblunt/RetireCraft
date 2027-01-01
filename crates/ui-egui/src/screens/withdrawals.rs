@@ -29,6 +29,10 @@ use retirecraft_ops::queries::LIST_MILESTONES;
 use retirecraft_ops::scenarios::{SET_CONVERSIONS, SET_DRAWDOWN};
 use std::collections::BTreeSet;
 
+mod task;
+
+pub use task::{TaskDraft, WithdrawalsTask, WithdrawalsTaskKind};
+
 /// The warning codes with which the projection sets a conversion aside: it does not run, in some years or at all.
 pub const CONVERSION_SET_ASIDE: [&str; 5] = [
     "conversion_not_allowed",
@@ -81,6 +85,16 @@ pub enum WithdrawalsIntent {
     EditConversion(ConversionDraft),
     /// Add the new conversion.
     AddConversion,
+    /// Open a task of the hub, on the plan as it is now.
+    OpenTask(WithdrawalsTaskKind),
+    /// The open task's draft changed.
+    EditTask(TaskDraft),
+    /// Add the conversion the open task's form describes to its list.
+    AddTaskConversion,
+    /// Save the open task's draft with its command.
+    ConfirmTask,
+    /// Close the open task, dropping its draft.
+    CloseTask,
 }
 
 /// One tax year of what was drawn and converted, as the chart and table show it.
@@ -150,6 +164,18 @@ impl DrawnModel {
         }
     }
 
+    /// The chart's layers: each account drawn, by name, with what was taken out of it in each tax year, in the order of
+    /// [`DrawnModel::years`]. The layers add up to the year's withdrawals.
+    pub fn series(&self) -> Vec<(String, Vec<f64>)> {
+        self.accounts
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                (name.clone(), self.years.iter().map(|y| y.by_account.get(i).copied().unwrap_or(0.0)).collect())
+            })
+            .collect()
+    }
+
     /// Everything converted over the plan.
     pub fn converted_total(&self) -> f64 {
         self.years.iter().map(|y| y.converted).sum()
@@ -187,18 +213,24 @@ pub struct WithdrawalsModel {
     warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
+    /// The hub's open task, with its draft (docs/ui-style-guide.md §4, #559).
+    task: Option<WithdrawalsTask>,
+    /// How many tasks have been opened, so each opens with fields of its own.
+    opened: u64,
 }
 
 impl WithdrawalsModel {
     /// Whether a form open here holds something typed that is not confirmed, for the household open now (#417).
     pub fn typed_at(&self, shell: &ShellModel) -> bool {
         let here = self.stamp.as_ref().map(|s| s.0.as_str()) == shell.household();
-        here && (self.new_phase.is_some() && self.new_phase != self.phase_opened
+        here && (self.task.as_ref().is_some_and(WithdrawalsTask::changed)
+            || self.new_phase.is_some() && self.new_phase != self.phase_opened
             || self.new_conversion.as_ref().is_some_and(|draft| *draft != ConversionDraft::default()))
     }
 
     /// Reads the household and what the pack offers again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
+        self.close_task_if_moved(shell);
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
             return;
@@ -262,6 +294,7 @@ impl WithdrawalsModel {
             .unwrap_or_default();
         }
         self.reading = Some(reading);
+        self.close_task_if_changed();
     }
 
     /// What was read, if it was.
@@ -442,6 +475,11 @@ impl WithdrawalsModel {
             }
             WithdrawalsIntent::EditConversion(draft) => self.new_conversion = Some(draft),
             WithdrawalsIntent::AddConversion => self.add_conversion(shell),
+            WithdrawalsIntent::OpenTask(kind) => self.open_task(shell, kind),
+            WithdrawalsIntent::EditTask(draft) => self.edit_task(draft),
+            WithdrawalsIntent::AddTaskConversion => self.add_conversion_to_task(),
+            WithdrawalsIntent::ConfirmTask => self.confirm_task(shell),
+            WithdrawalsIntent::CloseTask => self.close_task(),
         }
     }
 
@@ -491,28 +529,36 @@ impl WithdrawalsModel {
         self.took(outcome)
     }
 
+    /// The phase `draft` describes, as it would join `phases`: named, started, with no order yet. Why not, in words.
+    fn phase_of(draft: &PhaseDraft, phases: &[PhaseData]) -> Result<PhaseData, String> {
+        let name = draft.name.trim().to_owned();
+        if name.is_empty() {
+            return Err(tr("Give the phase a name.").to_owned());
+        }
+        let Some(start) = draft.start.clone() else {
+            return Err(tr("Choose when the phase starts.").to_owned());
+        };
+        let taken: Vec<&str> = phases.iter().map(|p| p.id.as_str()).collect();
+        let id = new_id(&name, &taken);
+        Ok(PhaseData { id, name, start, rule: PhaseRuleData::Stack, stack: Vec::new() })
+    }
+
     fn add_phase(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new_phase.clone() else { return };
         let Some(scenario) = self.current().cloned() else {
             self.refuse(tr("The household has no plan, so it has no drawdown policy to change.").to_owned());
             return;
         };
-        let name = draft.name.trim().to_owned();
-        if name.is_empty() {
-            self.refuse(tr("Give the phase a name.").to_owned());
-            return;
-        }
-        let Some(start) = draft.start else {
-            self.refuse(tr("Choose when the phase starts.").to_owned());
-            return;
-        };
         let mut phases = match &scenario.drawdown {
             DrawdownData::Phased(phases) => phases.clone(),
             DrawdownData::Proportional => Vec::new(),
         };
-        let taken: Vec<&str> = phases.iter().map(|p| p.id.as_str()).collect();
-        let id = new_id(&name, &taken);
-        phases.push(PhaseData { id, name: name.clone(), start, rule: PhaseRuleData::Stack, stack: Vec::new() });
+        let phase = match Self::phase_of(&draft, &phases) {
+            Ok(phase) => phase,
+            Err(why) => return self.refuse(why),
+        };
+        let name = phase.name.clone();
+        phases.push(phase);
         let done = trf("Added the phase {name} to {scenario}.", &[("name", &name), ("scenario", &scenario.name)]);
         if self.set_drawdown(shell, &DrawdownData::Phased(phases), Some(done)) {
             self.new_phase = None;
@@ -536,37 +582,47 @@ impl WithdrawalsModel {
         self.took(outcome)
     }
 
+    /// The conversion `draft` describes, from the start of the plan to its end. Why not, in words.
+    fn conversion_of(&self, draft: &ConversionDraft) -> Result<ConversionData, String> {
+        let Some(from) = draft.from.clone().filter(|f| self.conversion_sources().iter().any(|(id, _)| id == f)) else {
+            return Err(tr("Choose the account the money leaves.").to_owned());
+        };
+        let Some(to) = draft.to.clone().filter(|t| self.conversion_targets(&from).iter().any(|(id, _)| id == t)) else {
+            return Err(tr("Choose the account the money goes to.").to_owned());
+        };
+        let Some(amount) = draft.amount else {
+            return Err(tr("Type the amount converted each year.").to_owned());
+        };
+        Ok(ConversionData {
+            from,
+            to,
+            rule: ConversionRuleData::Fixed { amount, growth: Growth::Inflation { floor: None, cap: None } },
+            start: Boundary::PlanStart,
+            end: Boundary::PlanEnd,
+            pay_tax_from: None,
+        })
+    }
+
     fn add_conversion(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new_conversion.clone() else { return };
         let Some(scenario) = self.current().cloned() else {
             self.refuse(tr("The household has no plan, so it has no conversions to change.").to_owned());
             return;
         };
-        let Some(from) = draft.from.filter(|f| self.conversion_sources().iter().any(|(id, _)| id == f)) else {
-            self.refuse(tr("Choose the account the money leaves.").to_owned());
-            return;
-        };
-        let Some(to) = draft.to.filter(|t| self.conversion_targets(&from).iter().any(|(id, _)| id == t)) else {
-            self.refuse(tr("Choose the account the money goes to.").to_owned());
-            return;
-        };
-        let Some(amount) = draft.amount else {
-            self.refuse(tr("Type the amount converted each year.").to_owned());
-            return;
+        let conversion = match self.conversion_of(&draft) {
+            Ok(conversion) => conversion,
+            Err(why) => return self.refuse(why),
         };
         let mut list = scenario.conversions.clone();
-        list.push(ConversionData {
-            from: from.clone(),
-            to: to.clone(),
-            rule: ConversionRuleData::Fixed { amount, growth: Growth::Inflation { floor: None, cap: None } },
-            start: Boundary::PlanStart,
-            end: Boundary::PlanEnd,
-            pay_tax_from: None,
-        });
         let done = trf(
             "Added a conversion from {from} to {to} in {scenario}.",
-            &[("from", &self.account_name(&from)), ("to", &self.account_name(&to)), ("scenario", &scenario.name)],
+            &[
+                ("from", &self.account_name(&conversion.from)),
+                ("to", &self.account_name(&conversion.to)),
+                ("scenario", &scenario.name),
+            ],
         );
+        list.push(conversion);
         if self.set_conversions(shell, &list, Some(done)) {
             self.new_conversion = None;
         }

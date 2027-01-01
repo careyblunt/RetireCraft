@@ -69,4 +69,5 @@ pub mod timeline_view;
 pub mod value_task;
 pub mod value_task_view;
 pub mod withdrawals;
+pub mod withdrawals_tasks_view;
 pub mod withdrawals_view;

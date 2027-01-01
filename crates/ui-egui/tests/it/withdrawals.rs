@@ -3,6 +3,7 @@
 //! (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell};
+use crate::hub::{hub_parts_of, tiles_at_least_the_grid_s_width};
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, RegionGuard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -16,7 +17,7 @@ use retirecraft_ui::format::money;
 use retirecraft_ui::i18n::set_region;
 use retirecraft_ui::screens::data::{Boundary, ConversionData, DrawdownData, PhaseStartData};
 use retirecraft_ui::screens::withdrawals::{
-    ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel,
+    ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel, WithdrawalsTaskKind,
 };
 use retirecraft_ui::screens::withdrawals_view::WithdrawalsScreen;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -175,6 +176,67 @@ fn the_accounts_drawn_add_up_to_each_years_withdrawals() {
     }
 }
 
+/// The chart's layers, account by account, add up to what the run says was withdrawn in each tax year: the chart shows
+/// the run's withdrawals, none left out and none counted twice.
+#[test]
+fn the_charts_layers_add_up_to_the_runs_withdrawals_each_year() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let drawn = drawn(&mut shell).expect("the run lands");
+    let layers = drawn.series();
+    assert_eq!(layers.len(), drawn.accounts.len(), "a layer for each account drawn");
+    let run = shell.cash_flow().expect("the run is kept");
+    let landed = run.landed().expect("it landed");
+    assert!(!landed.years.is_empty() && layers.iter().all(|(_, values)| values.len() == landed.years.len()));
+    for (at, year) in landed.years.iter().enumerate() {
+        let sum: f64 = layers.iter().map(|(_, values)| values[at]).sum();
+        assert!(
+            (sum - year.withdrawals.total).abs() < 0.05,
+            "{}: {sum} against {}",
+            year.tax_year.label,
+            year.withdrawals.total
+        );
+    }
+}
+
+#[test]
+fn a_task_changes_nothing_until_it_is_confirmed_and_then_runs_one_command() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Policy));
+    let mut draft = model.task().expect("the task opens").draft.clone();
+    assert!(!model.task().is_some_and(|t| t.changed()) && !model.typed_at(&shell), "opened, nothing is typed");
+    draft.policy = DrawdownData::Proportional;
+    model.apply(&mut shell, WithdrawalsIntent::EditTask(draft));
+    assert!(model.typed_at(&shell), "the choice counts as typed");
+    assert_eq!(phases(&model), 2, "the plan is as it was");
+    assert!(!shell.unsaved());
+    model.apply(&mut shell, WithdrawalsIntent::ConfirmTask);
+    assert_eq!(model.problem(), None);
+    assert!(model.task().is_none(), "the task closes");
+    assert_eq!(model.current().map(|s| &s.drawdown), Some(&DrawdownData::Proportional));
+    assert!(shell.unsaved());
+}
+
+#[test]
+fn a_task_closes_and_says_so_when_what_it_changes_was_changed_elsewhere() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Phases));
+    assert!(model.task().is_some());
+    model.take_said();
+    let mut other = screen(&shell);
+    other.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Proportional));
+    model.refresh(&shell);
+    assert!(model.task().is_none(), "the task closed");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("changed elsewhere")), "{said:?}");
+    // What the task does not change leaves it open: the conversions, for a task of the policy.
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Policy));
+    other.apply(&mut shell, WithdrawalsIntent::SetConversions(Vec::new()));
+    model.refresh(&shell);
+    assert!(model.task().is_some(), "a change to the conversions leaves the policy's task open");
+}
+
 /// The shell over the England sample, showing the Withdrawals screen, drawn until the Cash flow run has landed.
 fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     window_after(|_| {})
@@ -210,50 +272,61 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// Opens the conversions' fold by keyboard: with no conversion, it starts closed (#432).
-fn open_conversions(window: &mut Fixture) {
-    let fold = "Advanced: conversions";
-    assert!(window.by_label("Add a conversion").is_none(), "the fold starts closed");
-    let reached = tab_to(window, fold);
-    assert!(focused_name(window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(30);
-    assert!(window.by_label("Add a conversion").is_some(), "Enter opens it");
+/// The tiles' titles: each is the name of its button.
+const POLICY_TILE: &str = "Choose how accounts are drawn";
+const PHASES_TILE: &str = "Phases and the order of accounts";
+const CONVERSIONS_TILE: &str = "Conversions";
+const TILES: [&str; 3] = [POLICY_TILE, PHASES_TILE, CONVERSIONS_TILE];
+
+/// Opens the task whose tile is named `tile`, by keyboard: Tab to its button, then Enter.
+fn open_task(window: &mut Fixture, tile: &str) {
+    let reached = tab_to(window, tile);
+    assert!(focused_name(window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
 }
 
+/// Presses the button named `name`, by keyboard.
+fn press(window: &mut Fixture, name: &str) {
+    let reached = tab_to(window, name);
+    assert!(focused_name(window).starts_with(name), "Tab reaches {name}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// Adds a conversion to the England sample's current plan through the model.
+fn add_conversion(shell: &mut ShellModel) {
+    let mut model = screen(shell);
+    model.apply(shell, WithdrawalsIntent::OpenConversion);
+    let draft =
+        ConversionDraft { from: Some("ellis-dc".to_owned()), to: Some("ellis-cash".to_owned()), amount: Some(5000.0) };
+    model.apply(shell, WithdrawalsIntent::EditConversion(draft));
+    model.apply(shell, WithdrawalsIntent::AddConversion);
+    assert_eq!(model.problem(), None);
+}
+
+/// Moved from the conversions' fold (#432), which the hub no longer has: a plan's conversions are its own, so the task
+/// opened in one plan shows that plan's, and another plan's task shows its own.
 #[test]
-fn a_conversions_fold_closed_in_one_scenario_is_not_carried_to_another() -> Got<()> {
-    // Each scenario has a conversion, so each one's fold opens on it (#432); one closed in a scenario stays the
-    // scenario's, and another scenario's conversions are not hidden by it.
+fn a_conversions_task_shows_its_own_plans_conversions_and_closes_when_the_plan_changes() -> Got<()> {
     let mut scenarios = Vec::new();
     let (_dir, mut window, shell) = window_after(|shell| {
         let reading = retirecraft_ui::screens::common::read_household(shell).expect("the household reads");
         scenarios = reading.household.scenarios.iter().map(|s| s.id.clone()).collect();
-        for id in scenarios.iter().rev() {
-            shell.apply(Intent::SelectScenario(id.clone()));
-            let mut model = screen(shell);
-            model.apply(shell, WithdrawalsIntent::OpenConversion);
-            let draft = ConversionDraft {
-                from: Some("ellis-dc".to_owned()),
-                to: Some("ellis-cash".to_owned()),
-                amount: Some(5000.0),
-            };
-            model.apply(shell, WithdrawalsIntent::EditConversion(draft));
-            model.apply(shell, WithdrawalsIntent::AddConversion);
-            assert_eq!(model.problem(), None);
+        // Only the first plan has a conversion.
+        if let Some(first) = scenarios.first() {
+            shell.apply(Intent::SelectScenario(first.clone()));
+            add_conversion(shell);
         }
     })?;
     let other = scenarios.get(1).cloned().ok_or("a second scenario")?;
-    window.idle(30);
-    let fold = "Advanced: conversions";
     let amount = "Conversion 1: amount each year";
-    assert!(window.by_label(amount).is_some(), "the fold opened on the conversion");
-    let reached = tab_to(&mut window, fold);
-    assert!(focused_name(&window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(30);
-    assert!(window.by_label(amount).is_none(), "Enter closes it");
+    open_task(&mut window, CONVERSIONS_TILE);
+    assert!(window.by_label(amount).is_some(), "the plan's conversion is in its task");
     shell.borrow_mut().model.apply(Intent::SelectScenario(other));
     window.idle(30);
-    assert!(window.by_label(amount).is_some(), "the other scenario's fold opens on its own conversion");
+    assert!(window.by_label(amount).is_none(), "the task closed with the plan");
+    assert!(window.by_label(CONVERSIONS_TILE).is_some(), "and the hub is back");
+    open_task(&mut window, CONVERSIONS_TILE);
+    assert!(window.by_label(amount).is_none(), "the other plan's task shows none of the first plan's");
     Ok(())
 }
 
@@ -263,18 +336,13 @@ fn duplicates(names: &[String]) -> Vec<String> {
 }
 
 #[test]
-fn the_withdrawals_screen_names_its_controls_once_each_and_the_runtime_finds_nothing_wrong() {
+fn the_withdrawals_hub_and_each_task_name_their_controls_once_each_and_the_runtime_finds_nothing_wrong() {
     let (_dir, mut window, _shell) = window().expect("the window opens");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
-    // The sample has no conversion, so their fold starts closed (#432); Enter on it shows the add button.
-    open_conversions(&mut window);
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open fold too");
-    let names = control_names(&window);
-    assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name with the fold open");
-    for wanted in ["Drawdown policy", "Name of phase 1", "Phase 2 starts at", "Add a phase", "Add a conversion"] {
-        assert!(names.iter().any(|n| n.starts_with(wanted)), "{wanted} is reached by name: {names:?}");
+    for tile in TILES {
+        assert!(names.iter().any(|n| n.starts_with(tile)), "{tile} is reached by name: {names:?}");
     }
     let tree = window.tree();
     let images: Vec<String> = tree
@@ -283,53 +351,103 @@ fn the_withdrawals_screen_names_its_controls_once_each_and_the_runtime_finds_not
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
         .collect();
     assert!(images.iter().any(|n| n.starts_with("Withdrawals by account")), "the chart is named: {images:?}");
+    let wanted = [
+        (POLICY_TILE, vec!["Drawdown policy"]),
+        (PHASES_TILE, vec!["Name of phase 1", "Phase 1 draws", "Phase 1: add to the order"]),
+        (CONVERSIONS_TILE, vec!["Convert from", "Add this conversion"]),
+    ];
+    for (tile, controls) in wanted {
+        open_task(&mut window, tile);
+        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "{tile}");
+        let names = control_names(&window);
+        assert_eq!(duplicates(&names), Vec::<String>::new(), "{tile}: no two controls share a name");
+        for wanted in controls {
+            assert!(names.iter().any(|n| n.starts_with(wanted)), "{tile}: {wanted} is reached by name: {names:?}");
+        }
+        press(&mut window, "Cancel");
+    }
 }
 
+/// Moved from the inline phase form (#480): a task's Cancel gives the focus back to its tile.
 #[test]
-fn the_keyboard_opens_the_phase_form_and_cancel_gives_the_focus_back() {
+fn the_keyboard_opens_the_phases_task_and_cancel_gives_the_focus_back() {
     let (_dir, mut window, _shell) = window().expect("the window opens");
-    let reached = tab_to(&mut window, "Add a phase");
-    assert!(focused_name(&window).starts_with("Add a phase"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the phase").is_some(), "Enter opens the form");
-    assert!(focused_name(&window).starts_with("Phase name"), "the focus is on its name: {}", focused_name(&window));
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
-    let reached = tab_to(&mut window, "Cancel adding the phase");
-    assert!(focused_name(&window).starts_with("Cancel adding"), "Tab reaches Cancel: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the phase").is_none(), "Cancel closes the form");
-    assert!(focused_name(&window).starts_with("Add a phase"), "the focus goes back: {}", focused_name(&window));
+    open_task(&mut window, PHASES_TILE);
+    assert!(window.by_label("Save the phases").is_some(), "Enter opens the task");
+    assert!(window.by_label(PHASES_TILE).is_none(), "the task takes the hub's place");
+    assert!(focused_name(&window).starts_with("Withdrawals: phases"), "the heading: {}", focused_name(&window));
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open task too");
+    press(&mut window, "Cancel");
+    assert!(window.by_label("Save the phases").is_none(), "Cancel closes the task");
+    assert!(focused_name(&window).starts_with(PHASES_TILE), "the focus goes back: {}", focused_name(&window));
+}
+
+/// Every task returns to the hub, by Back and by Cancel, and the focus goes to its tile.
+#[test]
+fn every_task_returns_to_the_hub() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    for tile in TILES {
+        for leave in ["Back to Withdrawals", "Cancel"] {
+            open_task(&mut window, tile);
+            assert!(window.by_label(tile).is_none(), "{tile}: the task takes the hub's place");
+            press(&mut window, leave);
+            assert!(window.by_label(tile).is_some(), "{tile}: {leave} returns to the hub");
+            assert!(focused_name(&window).starts_with(tile), "{tile}: the focus: {}", focused_name(&window));
+        }
+    }
+}
+
+/// The hub is the output, then three tiles: at 1280 by 720 each is at least as wide as the grid promises and not cut at
+/// the right, and at 1920 by 1080 each is in view under the output.
+#[test]
+fn the_tiles_fit_and_at_the_reference_size_are_in_view_under_the_output() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    for size in [vec2(1280.0, 720.0), vec2(1920.0, 1080.0)] {
+        window.window(size).idle(6);
+        let (output, tiles) = hub_parts_of(&window, "Withdrawals by account", &TILES)?;
+        assert_eq!(tiles.len(), TILES.len(), "{size:?}: each tile is drawn: {tiles:?}");
+        tiles_at_least_the_grid_s_width(&window, &tiles);
+        for (title, tile) in &tiles {
+            assert!(tile.right() <= size.x, "{size:?}: {title} is not cut on the right: {tile:?}");
+            assert!(tile.top() >= output.bottom(), "{size:?}: {title} is under the output");
+            if size.y > 1000.0 {
+                let tree = window.tree();
+                let region = tree
+                    .with_role(Role::Node(AccessRole::Group))
+                    .into_iter()
+                    .find(|k| tree.name_of(*k) == Some("Withdrawals"))
+                    .and_then(|k| tree.bounds_of(k))
+                    .ok_or("the screen's region")?;
+                assert!(tile.bottom() <= region.bottom(), "{size:?}: {title} is in view: {tile:?} {region:?}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
-fn the_phase_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+fn the_phase_task_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
     let mut screen = WithdrawalsScreen::default();
     let mut window = measured_window(shell, move |ui, shell| {
         screen.show(ui, shell);
     });
-    add_form_takes_the_focus(&mut window, "Add a phase", "Phase name");
+    add_form_takes_the_focus(&mut window, PHASES_TILE, "Withdrawals: phases");
     Ok(())
 }
 
 #[test]
-fn the_keyboard_opens_the_conversion_form_on_its_first_field() {
+fn the_keyboard_reaches_the_conversion_form_in_the_conversions_task() {
     let (_dir, mut window, _shell) = window().expect("the window opens");
-    open_conversions(&mut window);
-    let reached = tab_to(&mut window, "Add a conversion");
-    assert!(focused_name(&window).starts_with("Add a conversion"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(
-        focused_name(&window).starts_with("Convert from"),
-        "the focus is on its first field: {}",
-        focused_name(&window)
-    );
-    let reached = tab_to(&mut window, "Cancel adding the conversion");
-    assert!(focused_name(&window).starts_with("Cancel adding"), "Tab reaches Cancel: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Add a conversion"), "the focus goes back: {}", focused_name(&window));
+    open_task(&mut window, CONVERSIONS_TILE);
+    let reached = tab_to(&mut window, "Convert from");
+    assert!(focused_name(&window).starts_with("Convert from"), "Tab reaches the form: {reached:?}");
+    let reached = tab_to(&mut window, "Add this conversion");
+    assert!(focused_name(&window).starts_with("Add this conversion"), "and its button: {reached:?}");
 }
 
+/// What the hub's count line says when the projection sets a conversion aside: outside "About this chart", so it is not
+/// hidden; and not said once the household has changed since the run.
 #[test]
 fn a_set_aside_note_is_not_shown_once_the_household_has_changed_since_the_run() {
     let (_dir, mut window, shell) = window_after(|shell| {
@@ -348,11 +466,17 @@ fn a_set_aside_note_is_not_shown_once_the_household_has_changed_since_the_run() 
         model.apply(shell, WithdrawalsIntent::SetConversions(vec![backwards]));
     })
     .expect("the window opens");
-    // Tall enough for the whole page, the conversions at its foot too.
     window.window(vec2(1280.0, 6000.0)).idle(3);
+    let counted = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("see About this chart"));
     let noted = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("set conversion 1 aside"));
     assert!(shell.borrow().model.cash_flow_current(), "the run landed is of the household as it is");
-    assert!(noted(&window), "the conversion is said to be set aside");
+    assert!(counted(&window), "the hub counts the set-aside conversion");
+    assert!(
+        window.texts().iter().any(|t| t.text.contains("Needs attention")),
+        "and the conversions' tile says it needs attention"
+    );
+    open_task(&mut window, CONVERSIONS_TILE);
+    assert!(noted(&window), "the task says it is set aside");
     let rename = serde_json::json!({ "household": UK, "id": "retire-at-67", "name": "Retire later" });
     shell.borrow_mut().model.command(retirecraft_ops::scenarios::RENAME_SCENARIO, rename).expect("the rename is taken");
     assert!(!shell.borrow().model.cash_flow_current(), "the run is of the household before the rename");
@@ -361,39 +485,12 @@ fn a_set_aside_note_is_not_shown_once_the_household_has_changed_since_the_run() 
     assert!(!noted(&window), "the note of the earlier run is not shown");
 }
 
+/// Moved from the inline conversion form: removing a conversion in the task gives the focus to the form for another.
 #[test]
-fn removing_a_conversion_while_the_conversion_form_is_open_gives_the_focus_to_the_form() {
-    let (_dir, mut window, _shell) = window_after(|shell| {
-        let mut model = screen(shell);
-        model.apply(shell, WithdrawalsIntent::OpenConversion);
-        let draft = ConversionDraft {
-            from: Some("ellis-dc".to_owned()),
-            to: Some("ellis-cash".to_owned()),
-            amount: Some(5000.0),
-        };
-        model.apply(shell, WithdrawalsIntent::EditConversion(draft));
-        model.apply(shell, WithdrawalsIntent::AddConversion);
-    })
-    .expect("the window opens");
-    // A click opens the form, and Shift+Tab goes back up to the Remove button just above it: no long traversal. The
-    // window is tall enough for the whole page, so the button is on screen to be clicked.
-    window.window(vec2(1280.0, 6000.0)).idle(3);
-    let add = window.by_label("Add a conversion");
-    assert!(add.is_some(), "the add button is drawn");
-    if let Some(add) = add {
-        window.click(&add).idle(4);
-    }
-    assert!(focused_name(&window).starts_with("Convert from"), "the form is open: {}", focused_name(&window));
-    let mut reached = Vec::new();
-    for _ in 0..40 {
-        window.key(Key::Tab, Modifiers::SHIFT).idle(1);
-        reached.push(focused_name(&window));
-        if focused_name(&window).starts_with("Remove conversion 1") {
-            break;
-        }
-    }
-    assert!(focused_name(&window).starts_with("Remove conversion 1"), "Tab reaches Remove: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
+fn removing_a_conversion_in_the_task_gives_the_focus_to_the_form() {
+    let (_dir, mut window, _shell) = window_after(add_conversion).expect("the window opens");
+    open_task(&mut window, CONVERSIONS_TILE);
+    press(&mut window, "Remove conversion 1");
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.starts_with("Remove conversion")), "the conversion is gone: {names:?}");
     assert!(focused_name(&window).starts_with("Convert from"), "the focus: {}", focused_name(&window));
@@ -402,6 +499,7 @@ fn removing_a_conversion_while_the_conversion_form_is_open_gives_the_focus_to_th
 #[test]
 fn taking_an_account_out_of_a_phase_keeps_the_focus_in_that_phase() {
     let (_dir, mut window, _shell) = window().expect("the window opens");
+    open_task(&mut window, PHASES_TILE);
     let reached = tab_to(&mut window, "Take ");
     let name = focused_name(&window);
     assert!(name.ends_with("out of phase 1"), "Tab reaches phase 1's first entry: {reached:?}");
@@ -409,6 +507,22 @@ fn taking_an_account_out_of_a_phase_keeps_the_focus_in_that_phase() {
     let names = control_names(&window);
     assert!(!names.contains(&name), "the entry is gone: {names:?}");
     assert!(focused_name(&window).starts_with("Phase 1: add to the order"), "the focus: {}", focused_name(&window));
+}
+
+/// The task changes nothing until it is confirmed: the entry taken out is still in the plan, and is gone once the
+/// phases are saved.
+#[test]
+fn a_change_in_the_phases_task_reaches_the_plan_only_when_it_is_saved() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let before = floors(&shell).len();
+    open_task(&mut window, PHASES_TILE);
+    tab_to(&mut window, "Take ");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(floors(&shell).len(), before, "nothing is saved yet");
+    assert!(!shell.borrow().model.unsaved());
+    press(&mut window, "Save the phases");
+    assert_eq!(floors(&shell).len(), before - 1, "saving takes the entry out");
+    assert!(focused_name(&window).starts_with(PHASES_TILE), "the focus goes back to the tile");
 }
 
 /// Every "keep at least" amount of the current scenario's phases, in order.
@@ -438,37 +552,56 @@ fn floor_fields(window: &Fixture) -> Vec<(String, String)> {
 fn a_money_field_shows_the_region_s_money_and_stores_each_typed_form_alike() -> Got<()> {
     let _region = RegionGuard::set("en-GB");
     let (_dir, mut window, shell) = window()?;
-    let mut written: Vec<String> = floors(&shell).iter().map(|f| money("GBP", *f, Style::NoMinor)).collect();
-    let mut shown: Vec<String> = floor_fields(&window).into_iter().map(|(_, value)| value).collect();
+    open_task(&mut window, PHASES_TILE);
     assert!(floors(&shell).iter().any(|f| *f >= 1000.0), "the sample keeps an amount that is grouped");
+    // Phase 1 is the one shown: its fields are its own.
+    let mut written: Vec<String> = phase_floors(&shell, 0).iter().map(|f| money("GBP", *f, Style::NoMinor)).collect();
+    let mut shown: Vec<String> = floor_fields(&window).into_iter().map(|(_, value)| value).collect();
     written.sort();
     shown.sort();
     assert_eq!(shown, written, "the fields show the amounts as the outputs write them");
 
     let (first, _) = floor_fields(&window).into_iter().next().ok_or("a keep at least field")?;
-    let reached = tab_to(&mut window, &first);
-    assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {reached:?}");
-    let commit = |window: &mut Fixture, typed: &str| {
+    // Types `typed` into the first field, saves the phases and opens the task again.
+    let set = |window: &mut Fixture, typed: &str| {
+        let reached = tab_to(window, &first);
+        assert!(focused_name(window).starts_with(&first), "Tab reaches it: {reached:?}");
         window.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
-    };
-    for typed in ["£12,500", "12,500", "12500", "12500.00", "12,500.004"] {
-        commit(&mut window, "1");
-        assert!(!floors(&shell).contains(&12_500.0), "the field was set to another amount first");
-        commit(&mut window, typed);
-        assert!(floors(&shell).contains(&12_500.0), "{typed:?} stores the amount: {:?}", floors(&shell));
         let tree = window.tree();
         let value = tree.value_of(tree.focused_key()).unwrap_or_default().to_owned();
+        press(window, "Save the phases");
+        open_task(window, PHASES_TILE);
+        value
+    };
+    for typed in ["£12,500", "12,500", "12500", "12500.00", "12,500.004"] {
+        set(&mut window, "1");
+        assert!(!floors(&shell).contains(&12_500.0), "the field was set to another amount first");
+        let value = set(&mut window, typed);
+        assert!(floors(&shell).contains(&12_500.0), "{typed:?} stores the amount: {:?}", floors(&shell));
         assert_eq!(value, money("GBP", 12_500.0, Style::NoMinor), "after {typed:?} the field shows what it stored");
     }
 
     let generation = shell.borrow().model.generation();
     let before = floors(&shell);
-    commit(&mut window, "twelve pounds");
-    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
-    assert_eq!(floors(&shell), before);
+    let tab = tab_to(&mut window, &first);
+    assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {tab:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("twelve pounds").key(Key::Enter, Modifiers::NONE).idle(4);
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("takes an amount of money")), "the field says why: {texts:?}");
+    press(&mut window, "Save the phases");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    assert_eq!(floors(&shell), before);
     Ok(())
+}
+
+/// Every "keep at least" amount of phase `n` (from 0) of the current scenario.
+fn phase_floors(shell: &Rc<RefCell<Shell>>, n: usize) -> Vec<f64> {
+    match screen(&shell.borrow().model).current().map(|s| s.drawdown.clone()) {
+        Some(DrawdownData::Phased(phases)) => {
+            phases.get(n).map(|p| p.stack.iter().map(|e| e.floor).collect()).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Text that is no amount, typed into a money field and left with Tab, is announced as well as shown beside the field,
@@ -477,6 +610,7 @@ fn a_money_field_shows_the_region_s_money_and_stores_each_typed_form_alike() -> 
 fn a_money_field_left_with_tab_on_text_that_is_no_amount_announces_why_once() -> Got<()> {
     let _region = RegionGuard::set("en-GB");
     let (_dir, mut window, shell) = window()?;
+    open_task(&mut window, PHASES_TILE);
     let (first, _) = floor_fields(&window).into_iter().next().ok_or("a keep at least field")?;
     let reached = tab_to(&mut window, &first);
     assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {reached:?}");
@@ -497,6 +631,7 @@ fn a_money_field_left_with_tab_on_text_that_is_no_amount_announces_why_once() ->
 fn a_money_field_follows_a_change_of_region() -> Got<()> {
     let _region = RegionGuard::set("en-GB");
     let (_dir, mut window, shell) = window()?;
+    open_task(&mut window, PHASES_TILE);
     let (name, _) = floor_fields(&window)
         .into_iter()
         .find(|(_, value)| *value == money("GBP", 10_000.0, Style::NoMinor))
@@ -515,8 +650,9 @@ fn a_money_field_follows_a_change_of_region() -> Got<()> {
         .type_text("2")
         .key(Key::Enter, Modifiers::NONE)
         .idle(4);
-    assert!(floors(&shell).contains(&20_000.0), "the edit is read in the new region: {:?}", floors(&shell));
     let shown = floor_fields(&window).into_iter().find(|(n, _)| *n == name).map(|(_, value)| value);
     assert_eq!(shown, Some(money("GBP", 20_000.0, Style::NoMinor)));
+    press(&mut window, "Save the phases");
+    assert!(floors(&shell).contains(&20_000.0), "the edit is read in the new region: {:?}", floors(&shell));
     Ok(())
 }
