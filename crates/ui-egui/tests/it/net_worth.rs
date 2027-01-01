@@ -245,11 +245,14 @@ fn each_key_figure_is_the_summary_s_in_the_chart_s_money_and_whole_units() -> Go
     assert!(cover.figure().contains(&format!("{years:.1}")), "{} is the summary's {years}", cover.figure());
     assert!(cover.line().contains("Accounts only"), "says what is counted: {}", cover.line());
     // Milestones: each of the summary's has its figure, whole units, on a tile or in the list.
-    let shown: String = tiles.iter().map(|t| format!("{} {}", t.figure(), t.line())).collect::<Vec<_>>().join(" ");
+    // The couple's milestones are one tile: the plan's end is its figure, and its line lists the others with years.
+    let end = tile_of(&tiles, "Net worth at the plan's end").ok_or("the list tile")?;
+    assert_eq!(end.figure(), whole(&output, summary.end_net_worth));
     assert!(!summary.at_milestones.is_empty());
-    for milestone in &summary.at_milestones {
+    for milestone in summary.at_milestones.iter().filter(|m| m.kind != MilestoneKind::End) {
         let figure = whole(&output, milestone.net_worth);
-        assert!(shown.contains(&figure), "{:?}: {figure} in {shown}", milestone.kind);
+        let entry = end.line().lines().find(|l| l.ends_with(&format!(": {figure}"))).ok_or(figure.clone())?;
+        assert!(entry.contains(&format!("({})", milestone.tax_year.label)), "{entry} names its tax year");
         assert!(!figure.contains('.'), "{figure} is in whole units");
     }
     // A single's few milestones have a tile each, whose figure is the summary's.
@@ -310,13 +313,25 @@ fn more_than_three_milestones_share_one_tile_and_fewer_have_one_each() -> Got<()
     let (_dir, mut shell) = uk_shell()?;
     let (model, output) = model_of(&mut shell)?;
     let tiles = key_figure_tiles(&model, &output);
-    let milestones = tile_of(&tiles, "Net worth at milestones");
     let count = output.summary.at_milestones.len() + usize::from(model.now.is_some());
-    assert_eq!(milestones.is_some(), count > MOST_MILESTONE_TILES, "{count} milestones");
+    assert!(count > MOST_MILESTONE_TILES, "the couple has {count} milestones");
+    assert_eq!(tiles.len(), 3, "two figures and one list tile");
+    assert!(tile_of(&tiles, "Net worth at milestones").is_none(), "no tile is named for the list");
     let (_dir, mut single) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
     let (model, output) = model_of(&mut single)?;
     let tiles = key_figure_tiles(&model, &output);
-    assert!(tiles.len() > 2, "the milestones each have a tile beyond the first two");
+    // The single's first death falls in the plan's last tax year, so it is the end and has no tile of its own.
+    let end = output.summary.at_milestones.iter().find(|m| m.kind == MilestoneKind::End).ok_or("an end")?;
+    let shown = output
+        .summary
+        .at_milestones
+        .iter()
+        .filter(|m| !(m.kind == MilestoneKind::FirstDeath && m.tax_year == end.tax_year))
+        .count();
+    let count = shown + usize::from(model.now.is_some());
+    assert!(count <= MOST_MILESTONE_TILES);
+    assert_eq!(tiles.len(), 2 + count, "each milestone has a tile");
+    assert!(tiles.iter().all(|t| !t.line().contains('\n')), "none is a list");
     Ok(())
 }
 
@@ -335,15 +350,24 @@ fn picture(window: &Fixture, heading: &str) -> Option<Rect> {
 }
 
 #[test]
-fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than_its_figures() -> Got<()> {
+fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than_the_tile_row() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
     let (window, _shell) = window_over(shell, View::NetWorth);
     let shown = picture(&window, "Net worth by kind").ok_or("the net worth picture")?;
-    // The key figures are tiles over the picture, and the picture is taller than the row of them.
+    // The key figures are tiles over the picture: from the top of the first tile's label to the foot of the lowest
+    // tile text above the picture. The picture is taller than that row (not twice as tall: in the fixture's window
+    // the couple's two rows of tiles take nearly as much height as the picture).
     let texts = window.texts();
     let first = texts.iter().find(|t| t.text == "Money lasts until").ok_or("the first tile")?.rect;
-    assert!(first.bottom() <= shown.top(), "the tiles {first:?} are over the picture {shown:?}");
-    assert!(shown.height() > first.bottom() - first.top(), "the picture {shown:?} is over the tile's label");
+    let foot = texts
+        .iter()
+        .filter(|t| t.rect.top() >= first.top() && t.rect.bottom() < shown.top())
+        .map(|t| t.rect.bottom())
+        .fold(first.bottom(), f32::max);
+    let row = foot - first.top();
+    assert!(foot <= shown.top(), "the tiles end at {foot}, over the picture {shown:?}");
+    assert!(row > 2.0 * first.height(), "the row {row} holds more than one line of text");
+    assert!(shown.height() > row, "the picture {shown:?} is taller than the tiles' {row}");
     // A chart over tiles at the normal height: Cash flow's, once its run has landed.
     let (_dir, window, _shell) = crate::cash_flow::landed(View::CashFlow)?;
     let other = picture(&window, "Money in and out by tax year")
