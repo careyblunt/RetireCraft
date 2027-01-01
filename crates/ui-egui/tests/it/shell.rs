@@ -1615,6 +1615,7 @@ fn a_fold_opened_on_one_results_screen_is_open_on_the_next_and_closed_ones_stay_
     // One remembered state for each section, not for each screen (#344): the figures opened on Overview are open on
     // Cash flow, which shows the same section.
     let (mut window, shell) = landed_window(View::Overview);
+    open_fold(&mut window, "About this chart");
     assert_eq!(expanded(&window, "Figures used"), Some(false), "the figures start closed");
     open_fold(&mut window, "Figures used");
     shell.borrow_mut().model.apply(Intent::Show(View::CashFlow));

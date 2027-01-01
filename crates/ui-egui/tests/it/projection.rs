@@ -84,6 +84,7 @@ fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
 fn the_chart_is_named_in_words_with_its_bands() {
     let (mut window, _) = window();
     // The sources are one step away, behind the figures' disclosure (R18, #344).
+    open_fold(&mut window, "About this chart");
     open_fold(&mut window, "Figures used");
     let images = names(&window, AccessRole::Image);
     assert!(
@@ -244,6 +245,7 @@ fn the_disclaimer_shown_is_the_operation_s_in_english() {
     // The window shows its own translation of the disclaimer it knows by code; in English it must be the operation's
     // own words (R18). How later years get theirs is behind the figures' disclosure (#344).
     let (mut window, _) = window();
+    open_fold(&mut window, "About this chart");
     open_fold(&mut window, "Figures used");
     let labels = names(&window, AccessRole::Label);
     assert!(labels.iter().any(|l| l == retirecraft_ops::project::DISCLAIMER), "{labels:?}");

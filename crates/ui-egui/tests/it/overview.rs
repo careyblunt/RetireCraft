@@ -107,7 +107,7 @@ fn the_assumptions_say_tax_on_pay_is_not_taken_off_only_when_the_run_has_pay() {
 }
 
 /// Opens the stored UK household in a shell, in the what-if mode, with a held edit that lowers every return.
-fn what_if_shell() -> Result<(tempfile::TempDir, ShellModel, Vec<Value>), std::io::Error> {
+pub fn what_if_shell() -> Result<(tempfile::TempDir, ShellModel, Vec<Value>), std::io::Error> {
     set_lang(craft::i18n::Lang::EN);
     let (dir, sessions) = uk::stored(None)?;
     let mut model = ShellModel::new(sessions);
@@ -188,6 +188,7 @@ fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
 #[test]
 fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
     let (mut window, _) = window(uk::session(None));
+    open_fold(&mut window, "About this chart");
     open_fold(&mut window, "Figures used");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let tiles = names(&window, AccessRole::Group);
@@ -385,7 +386,10 @@ fn the_share_of_paths_that_last_is_said_once_on_the_overview_as_a_figure_and_not
         .filter(|n| n.contains("paths last to the end of the plan") || n.starts_with("Simulated paths that last"))
         .collect();
     assert_eq!(said.len(), 1, "once, in the tile's name: {said:?}");
-    let drawn = window.texts().iter().filter(|t| t.text == share).count();
+    // The chart under the fan may write the same percentage on its axis, in small text: the figure is the large one.
+    let same: Vec<f32> = window.texts().iter().filter(|t| t.text == share).map(|t| t.rect.height()).collect();
+    let largest = same.iter().copied().fold(0.0, f32::max);
+    let drawn = same.iter().filter(|h| (**h - largest).abs() < 0.5).count();
     assert_eq!(drawn, 1, "the figure is drawn once: {share}");
 }
 
@@ -479,17 +483,24 @@ pub fn open_fold(fixture: &mut Fixture, name: &str) {
 
 #[test]
 fn assumptions_and_figures_start_folded_their_header_names_the_tax_year_and_the_disclaimer_shows() {
-    let (window, screen) = window(uk::session(None));
-    for name in ["Assumptions used", "Figures used"] {
+    let (mut window, screen) = window(uk::session(None));
+    for name in ["Assumptions used", "About this chart"] {
         assert_eq!(expanded(&window, name), Some(false), "{name} starts closed");
     }
     let labels = names(&window, AccessRole::Label);
     assert!(!labels.iter().any(|l| l.starts_with("Inflation: ")), "the assumptions are folded away: {labels:?}");
-    assert!(!labels.iter().any(|l| l.contains("Income Tax Act")), "and so are the sources: {labels:?}");
-    assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer shows with the figures closed (R18)");
+    assert!(!labels.iter().any(|l| l.contains("not advice")), "the disclaimer is inside About this chart (#660)");
     let years: Vec<String> =
         screen.borrow().output().map(|o| o.figures.years.iter().map(|y| y.label.clone()).collect()).unwrap_or_default();
     assert!(!years.is_empty(), "the result has a tax year with figures");
+    let title = disclosure(&window, "About this chart").and_then(|f| window.tree().name_of(f.node).map(str::to_owned));
+    let title = title.unwrap_or_default();
+    assert!(years.iter().all(|y| title.contains(y.as_str())), "the closed fold names the tax year {years:?}: {title}");
+    open_fold(&mut window, "About this chart");
+    assert_eq!(expanded(&window, "Figures used"), Some(false), "the figures start closed inside it");
+    let labels = names(&window, AccessRole::Label);
+    assert!(!labels.iter().any(|l| l.contains("Income Tax Act")), "and so are the sources: {labels:?}");
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer shows with the figures closed (R18)");
     let header =
         disclosure(&window, "Figures used").and_then(|found| window.tree().name_of(found.node).map(str::to_owned));
     let header = header.unwrap_or_default();
@@ -499,7 +510,11 @@ fn assumptions_and_figures_start_folded_their_header_names_the_tax_year_and_the_
 #[test]
 fn the_keyboard_opens_each_fold_its_content_shows_and_the_focus_stays_on_its_header() {
     let (mut window, _) = window(uk::session(None));
-    for (name, inside) in [("Assumptions used", "Inflation: "), ("Figures used", "Tax year ")] {
+    for (name, inside) in [
+        ("About this chart", "A simulated path has paid"),
+        ("Figures used", "Tax year "),
+        ("Assumptions used", "Inflation: "),
+    ] {
         for _ in 0..80 {
             let tree = window.tree();
             let key = tree.focused_key();
