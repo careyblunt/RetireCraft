@@ -1,14 +1,9 @@
 //! The projection screen, which shows the Overview (docs/07 §11.2, §11.4): the result as [`crate::overview`] draws it,
 //! with the figures behind it and the disclaimer (R18). It has no input of its own: the scenario's pack decisions are
-//! made on Plans (and by `set_scenario_pack` for the CLI and MCP), and a script sets one here with
-//! [`ProjectionScreen::set_field`].
-//!
-//! On its own, the screen holds a draft of the scenario's pack values. A field set runs `project` again with the
-//! draft as its `scenario_pack`; nothing is saved (docs/07 §9.1). In the shell it is hosted
-//! ([`ProjectionScreen::hosted`]): a field set is handed to the shell as a `set_scenario_pack` command, which the
-//! shell sends to the session, or holds in its what-if edit list (§11.7 C4, C5). With a what-if edit list the screen
-//! projects through `what_if` instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a
-//! thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
+//! made on Plans (and by `set_scenario_pack` for the CLI and MCP), and the screen runs again when the shell says the
+//! household changed ([`ProjectionScreen::rerun`]). In the shell it is hosted ([`ProjectionScreen::hosted`]), which
+//! adds the link to Net worth. With the shell's what-if edit list (§11.7 C4, C5) the screen projects through `what_if`
+//! instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
 use crate::flat;
@@ -34,9 +29,8 @@ use retirecraft_ops::project::{
     Args, DEFAULT_PATHS, DISCLAIMER_CODE, FiguresOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut, RunControl,
     TaxYear, TextOut,
 };
-use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -176,14 +170,12 @@ pub struct ProjectionScreen {
     session: Session,
     household: String,
     scenario: String,
-    /// The pack values edited and not saved, by field name.
-    draft: Map<String, Value>,
     /// The Monte Carlo paths a run asks for; the operation's default unless set.
     paths: Option<u32>,
     /// The last result that ran.
     output: Option<Output>,
     /// What `monte_carlo` found of the run shown, for when its paths that ran short first did so; `None` for the single
-    /// path alone, a what-if or an edited draft, whose runs have none, and a run whose diagnostics could not be had.
+    /// path alone, a what-if, whose runs have none, and a run whose diagnostics could not be had.
     diagnostics: Option<DiagnosticsOut>,
     /// Why the last run failed, while it stands.
     failure: Option<Failure>,
@@ -201,10 +193,8 @@ pub struct ProjectionScreen {
     edits: Edits,
     /// Whether the result shown came from `what_if`.
     shown_what_if: bool,
-    /// Whether the shell hosts the screen, so a committed edit goes to it as a command.
+    /// Whether the shell hosts the screen, which adds the link to Net worth.
     hosted: bool,
-    /// The commands committed edits made, for the shell to take.
-    commits: Vec<(&'static str, Value)>,
     /// What the Overview reads besides the run: the household's people and assumptions, the timeline, the milestones;
     /// or why the household could not be read. `None` until the first read.
     facts: Option<Result<Facts, String>>,
@@ -231,9 +221,8 @@ impl ProjectionScreen {
         Self::make(session, household.into(), scenario.into(), None, false)
     }
 
-    /// The screen as the shell hosts it: a committed edit of the form becomes a `set_scenario_pack` command the shell
-    /// takes ([`ProjectionScreen::take_commits`]) instead of a draft, and with `edits` the screen projects through
-    /// `what_if` with them. Its first run starts at once, off the calling thread.
+    /// The screen as the shell hosts it, with the link to Net worth, and with `edits` projecting through `what_if`
+    /// with them. Its first run starts at once, off the calling thread.
     pub fn hosted(
         session: Session,
         household: impl Into<String>,
@@ -248,7 +237,6 @@ impl ProjectionScreen {
             session,
             household,
             scenario,
-            draft: Map::new(),
             paths: None,
             output: None,
             diagnostics: None,
@@ -261,7 +249,6 @@ impl ProjectionScreen {
             edits,
             shown_what_if: false,
             hosted,
-            commits: Vec::new(),
             facts: None,
             table: false,
             wants_panel: false,
@@ -286,12 +273,6 @@ impl ProjectionScreen {
         self.shown_what_if
     }
 
-    /// The commands the form's committed edits made since the last call, each an operation and its arguments: for the
-    /// shell that hosts the screen to send to the session or hold as what-if edits.
-    pub fn take_commits(&mut self) -> Vec<(&'static str, Value)> {
-        std::mem::take(&mut self.commits)
-    }
-
     /// The result shown, if a run succeeded.
     pub fn output(&self) -> Option<&Output> {
         self.output.as_ref()
@@ -299,7 +280,7 @@ impl ProjectionScreen {
 
     /// The Overview of the result shown, if a run succeeded: what the screen draws, as plain data.
     pub fn overview(&self) -> Option<OverviewModel> {
-        let edited = self.shown_what_if || !self.draft.is_empty();
+        let edited = self.shown_what_if;
         self.output.as_ref().map(|output| {
             OverviewModel::with_diagnostics(output, self.facts.as_ref(), edited, self.diagnostics.as_ref())
         })
@@ -372,28 +353,6 @@ impl ProjectionScreen {
         }
     }
 
-    /// Sets the pack field `name` to `value`: what a committed edit of the form does, and what an automation script
-    /// calls in its place. On its own the screen puts it in the draft and starts the projection again; the result lands
-    /// in a later frame, or at [`ProjectionScreen::wait`]. A hosted screen makes the `set_scenario_pack` command the
-    /// form would, for the shell to take ([`ProjectionScreen::take_commits`]), and runs again when the shell says so.
-    pub fn set_field(&mut self, name: &str, value: Value) {
-        if self.hosted {
-            let mut changes = Map::new();
-            changes.insert(name.to_owned(), value);
-            self.commit(changes);
-            return;
-        }
-        self.draft.insert(name.to_owned(), value);
-        self.start(true);
-    }
-
-    /// One `set_scenario_pack` command for `changes` over the pack of the result shown, for the shell to take.
-    fn commit(&mut self, changes: Map<String, Value>) {
-        let pack = self.merged(changes);
-        let args = json!({ "household": self.household, "scenario": self.scenario, "pack": pack });
-        self.commits.push((SET_SCENARIO_PACK, args));
-    }
-
     /// Asks for `paths` Monte Carlo paths from the next run on, and starts one: for scripts and tests that want a
     /// quicker or a longer run than the default.
     pub fn set_paths(&mut self, paths: u32) {
@@ -409,7 +368,7 @@ impl ProjectionScreen {
         }
     }
 
-    /// Projects the draft: its single path now, on this thread, and then Monte Carlo on a thread of its own. A run
+    /// Projects the scenario: its single path now, on this thread, and then Monte Carlo on a thread of its own. A run
     /// that is still going is cancelled, for its result would be for values the form no longer holds. The result on
     /// screen becomes the new single path, so no fan from the old values stays beside it.
     fn start(&mut self, announce: bool) {
@@ -417,25 +376,15 @@ impl ProjectionScreen {
             old.control.cancel.store(true, Ordering::Relaxed);
         }
         self.announce_failure = false;
-        // The household's facts are read again, for an edit may have changed them; a draft changes only the run.
-        if self.draft.is_empty() {
-            self.facts = Some(Facts::read(&self.session, &self.household, &self.scenario).map_err(|e| e.to_string()));
-        }
-        let scenario_pack = (!self.draft.is_empty()).then(|| self.merged(self.draft.clone()));
-        // `what_if` takes a draft of the pack as a `set_scenario_pack` edit, after the shell's.
-        let edits: Option<Vec<Value>> = self.edits.clone().map(|mut edits| {
-            if let Some(pack) = &scenario_pack {
-                edits.push(json!({ "op": SET_SCENARIO_PACK, "args": { "scenario": self.scenario, "pack": pack } }));
-            }
-            edits
-        });
+        // The household's facts are read again, for an edit may have changed them.
+        self.facts = Some(Facts::read(&self.session, &self.household, &self.scenario).map_err(|e| e.to_string()));
+        let edits: Option<Vec<Value>> = self.edits.clone();
         let what_if = edits.is_some();
-        let scenario_pack = if what_if { None } else { scenario_pack };
         let args = Args {
             household: self.household.clone(),
             scenario: self.scenario.clone(),
             real: None,
-            scenario_pack,
+            scenario_pack: None,
             method: Some(Method::Deterministic),
             paths: None,
             seed: None,
@@ -459,9 +408,9 @@ impl ProjectionScreen {
         let control = CancelOnDrop::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.share());
         // The household as saved runs `monte_carlo` itself, which says when the paths that ran short first did, as the
-        // Uncertainty screen's run does. A what-if or an edited draft runs through `project` or `what_if`, which give no
-        // such diagnostics: `monte_carlo` takes no edits and no draft of the pack.
-        let diagnose = edits.is_none() && args.scenario_pack.is_none();
+        // Uncertainty screen's run does. A what-if runs through `what_if`, which gives no
+        // such diagnostics: `monte_carlo` takes no edits.
+        let diagnose = edits.is_none();
         let handle = std::thread::spawn(move || {
             if diagnose {
                 return with_monte_carlo(&session, &args, single, &shared);
@@ -469,22 +418,6 @@ impl ProjectionScreen {
             call(&session, &args, edits.as_deref(), Some(&shared)).map(|output| (output, None))
         });
         self.job = Some(Job { handle, control, paths, announce, what_if });
-    }
-
-    /// The pack values of the result shown, with `changes` over them: the whole pack, as `set_scenario_pack` and
-    /// `scenario_pack` replace it. A change to `null` leaves its field out.
-    fn merged(&self, changes: Map<String, Value>) -> Value {
-        let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
-        if let Value::Object(fields) = &mut pack {
-            for (name, value) in changes {
-                if value.is_null() {
-                    fields.remove(&name);
-                } else {
-                    fields.insert(name, value);
-                }
-            }
-        }
-        pack
     }
 
     /// Takes a finished run's result. A failure keeps the last result on screen beside it.

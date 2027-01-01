@@ -18,26 +18,57 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 fn screen() -> ProjectionScreen {
+    screen_on().1
+}
+
+/// The screen and the session it reads, for a test that edits the household the way Plans and the CLI do.
+fn screen_on() -> (Session, ProjectionScreen) {
     set_lang(craft::i18n::Lang::EN);
     let session = Session::without_store();
     if let Ok(household) = sample::household() {
         let _ = session.hold(household);
     }
-    let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
+    let mut screen = ProjectionScreen::new(session.clone(), sample::ID, sample::SCENARIO);
     // Few paths: no test waits on a run at the default size unless it needs one. The run goes on its own thread; a
     // test has no frames to wait through.
     screen.set_paths(QUICK_PATHS);
     screen.wait();
-    screen
+    (session, screen)
 }
 
 /// The screen in a window, drawn for a few frames, and a handle to it.
 fn window() -> (Fixture, Rc<RefCell<ProjectionScreen>>) {
-    let screen = Rc::new(RefCell::new(screen()));
+    let (fixture, screen, _) = window_on();
+    (fixture, screen)
+}
+
+/// [`window`], and the session the screen reads.
+fn window_on() -> (Fixture, Rc<RefCell<ProjectionScreen>>, Session) {
+    let (session, screen) = screen_on();
+    let screen = Rc::new(RefCell::new(screen));
     let shown = screen.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     fixture.window(vec2(1000.0, 1400.0)).idle(4);
-    (fixture, screen)
+    (fixture, screen, session)
+}
+
+/// Sets the scenario's tax rate through `set_scenario_pack`, as Plans and the CLI do, and has the screen run again, as
+/// the shell does once the household changed. The run lands in a later frame, or at `wait`.
+fn set_rate(session: &Session, screen: &mut ProjectionScreen, rate: f64) {
+    let mut pack = screen.output().map(|o| o.scenario_pack.clone()).unwrap_or_default();
+    if let Some(fields) = pack.as_object_mut() {
+        fields.insert("rate".to_owned(), json!(rate));
+    }
+    let args = json!({ "household": sample::ID, "scenario": sample::SCENARIO, "pack": pack });
+    let done = retirecraft_ops::call(session, retirecraft_ops::scenarios::SET_SCENARIO_PACK, args);
+    assert!(done.is_ok(), "the session takes the command: {done:?}");
+    screen.rerun(None);
+}
+
+/// The what-if edits of a pack with a field the pack does not have: the run they ask for is refused.
+fn refused_edits() -> Option<Vec<serde_json::Value>> {
+    let args = json!({ "scenario": sample::SCENARIO, "pack": { "no_such_field": 1 } });
+    Some(vec![json!({ "op": retirecraft_ops::scenarios::SET_SCENARIO_PACK, "args": args })])
 }
 
 fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
@@ -111,8 +142,8 @@ fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
 }
 
 #[test]
-fn a_rate_set_on_the_screen_projects_again_and_is_announced() {
-    let (mut window, screen) = window();
+fn a_rate_set_on_plans_projects_again_and_is_announced() {
+    let (mut window, screen, session) = window_on();
     let before = total_tax(&screen);
     // A thousand paths from the edit on, so its run is still going when it is checked. The run that asking starts is
     // cancelled at once and taken, so none is going before the edit.
@@ -120,7 +151,7 @@ fn a_rate_set_on_the_screen_projects_again_and_is_announced() {
     screen.borrow_mut().cancel();
     screen.borrow_mut().wait();
     window.idle(2);
-    screen.borrow_mut().set_field("rate", json!(0.35));
+    set_rate(&session, &mut screen.borrow_mut(), 0.35);
     assert!(screen.borrow().running(), "the edit starts a run off the window's thread");
     // The window keeps drawing while the run goes, and the frame that takes its result announces it.
     let mut said = take_output(window.ctx()).announcements;
@@ -142,7 +173,7 @@ fn a_rate_set_on_the_screen_projects_again_and_is_announced() {
 fn a_value_the_pack_refuses_is_said_with_its_path_and_the_last_result_stays() {
     let mut screen = screen();
     let before = screen.output().map(|o| o.summary.total_tax);
-    screen.set_field("no_such_field", json!(1));
+    screen.rerun(refused_edits());
     screen.wait();
     assert_eq!(screen.failure().map(|f| f.code.as_str()), Some("invalid_plan"));
     assert!(screen.failure().is_some_and(|f| f.issues.iter().any(|(path, _)| path.contains("no_such_field"))));
@@ -172,10 +203,10 @@ fn until_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) ->
 
 #[test]
 fn of_two_edits_in_a_row_only_the_second_lands_and_is_announced_once() {
-    let (mut window, screen) = window();
+    let (mut window, screen, session) = window_on();
     let before = rate(&screen);
-    screen.borrow_mut().set_field("rate", json!(0.31));
-    screen.borrow_mut().set_field("rate", json!(0.37));
+    set_rate(&session, &mut screen.borrow_mut(), 0.31);
+    set_rate(&session, &mut screen.borrow_mut(), 0.37);
     let (said, shown) = until_landed(&mut window, &screen);
     assert!(!screen.borrow().running());
     let rate = rate(&screen);
@@ -187,9 +218,9 @@ fn of_two_edits_in_a_row_only_the_second_lands_and_is_announced_once() {
 
 #[test]
 fn a_run_that_lands_while_the_layout_is_measured_is_announced_once() {
-    let mut screen = screen();
+    let (session, mut screen) = screen_on();
     screen.set_paths(50);
-    screen.set_field("rate", json!(0.31));
+    set_rate(&session, &mut screen, 0.31);
     // The edit's run finishes before the window's first frame, whose scrolled layout is still being measured: the frame
     // that takes the run says it all the same (#212).
     let finished = wait_until(RUN_TIMEOUT, || !screen.working());
@@ -243,11 +274,11 @@ fn speaks_of_simulated_paths(window: &Fixture) -> bool {
 
 #[test]
 fn an_edit_draws_its_single_path_at_once_with_no_fan_from_the_old_input_and_the_fan_follows_for_the_new_one() {
-    let (mut window, screen) = window();
+    let (mut window, screen, session) = window_on();
     assert!(speaks_of_simulated_paths(&window), "the first result has its fan");
     // The longest run there is, so the single path is on screen alone for as long as the checks below take.
     screen.borrow_mut().set_paths(retirecraft_ops::project::MAX_PATHS);
-    screen.borrow_mut().set_field("rate", json!(0.37));
+    set_rate(&session, &mut screen.borrow_mut(), 0.37);
     window.idle(3);
     assert!(screen.borrow().running(), "Monte Carlo is still going");
     assert_eq!(rate(&screen), Some(json!(0.37)), "the single path is the new input's");
@@ -271,55 +302,11 @@ fn an_edit_draws_its_single_path_at_once_with_no_fan_from_the_old_input_and_the_
 #[test]
 fn an_edit_the_pack_refuses_is_announced_though_no_run_goes() {
     let (mut window, screen) = window();
-    screen.borrow_mut().set_field("no_such_field", json!(1));
+    screen.borrow_mut().rerun(refused_edits());
     window.frame(vec![]);
     let said = take_output(window.ctx()).announcements;
     assert!(!screen.borrow().running(), "Monte Carlo is not started for values that cannot be projected");
     assert!(said.iter().any(|s| s.contains("could not run")), "{said:?}");
-}
-
-#[test]
-fn a_hosted_screen_hands_a_set_rate_to_the_shell_and_does_not_run_it_itself() {
-    set_lang(craft::i18n::Lang::EN);
-    let session = Session::without_store();
-    if let Ok(household) = sample::household() {
-        let _ = session.hold(household);
-    }
-    let mut hosted = ProjectionScreen::hosted(session, sample::ID, sample::SCENARIO, None);
-    hosted.set_paths(QUICK_PATHS);
-    hosted.wait();
-    let screen = Rc::new(RefCell::new(hosted));
-    let shown = screen.clone();
-    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window.window(vec2(1000.0, 1400.0)).idle(4);
-    let before = rate(&screen);
-    screen.borrow_mut().set_field("rate", json!(0.35));
-    window.idle(2);
-    let commits = screen.borrow_mut().take_commits();
-    assert_eq!(commits.len(), 1, "one command for the shell, not a draft run");
-    assert_eq!(commits[0].0, "set_scenario_pack");
-    assert_eq!(rate(&screen), before, "the screen does not run it itself");
-}
-
-#[test]
-fn a_hosted_screen_s_emptied_choice_leaves_no_old_value_once_the_run_lands() {
-    let (session, mut window, screen) = hosted_window();
-    // What the shell does with the screen's commands: sends them to the session, then has the screen run again.
-    let apply = |window: &mut Fixture| {
-        let commits = screen.borrow_mut().take_commits();
-        assert_eq!(commits.len(), 1, "one command for the shell");
-        for (name, args) in commits {
-            let done = retirecraft_ops::call(&session, name, args);
-            assert!(done.is_ok(), "the session takes the command: {done:?}");
-        }
-        rerun_landed(window, &screen);
-    };
-    screen.borrow_mut().set_field("rate", json!(0.35));
-    apply(&mut window);
-    assert_eq!(rate(&screen), Some(json!(0.35)));
-    screen.borrow_mut().set_field("rate", serde_json::Value::Null);
-    apply(&mut window);
-    assert_eq!(rate(&screen), None, "the pack has no rate");
 }
 
 /// A hosted screen on the sample, drawn in a window, with the session it reads.
