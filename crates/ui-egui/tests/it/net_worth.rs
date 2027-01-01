@@ -854,16 +854,17 @@ fn each_person_s_age_is_under_the_axis_for_the_projected_years_only() -> Got<()>
 #[test]
 fn the_view_switch_is_reached_by_keyboard_and_a_change_of_view_is_announced() -> Got<()> {
     let (_dir, mut shell) = running_short()?;
-    let (_, _output) = model_of(&mut shell)?;
+    model_of(&mut shell)?;
     let (mut window, _shell) = window_over(shell, View::NetWorth);
     window.idle(4);
     assert!(summary(&window).starts_with("Net worth by kind of wealth"), "{}", summary(&window));
     let reached = tab_to(&mut window, "Net worth view");
     assert!(focused_name(&window).starts_with("Net worth view"), "Tab reaches the switch: {reached:?}");
+    // By keyboard alone: Enter opens the choices, the arrow moves to the second, Enter chooses it.
     window.key(Key::Enter, Modifiers::NONE).idle(2);
-    let entry = window.by_label("Accounts only").ok_or("the switch offers Accounts only")?;
     let said = said_after(&mut window, 4, |window| {
-        window.click(&entry);
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        window.key(Key::Enter, Modifiers::NONE);
     });
     assert!(said.iter().any(|s| s == "Showing accounts only."), "announced: {said:?}");
     let chart = names_of(&window, AccessRole::Image)
@@ -877,5 +878,105 @@ fn the_view_switch_is_reached_by_keyboard_and_a_change_of_view_is_announced() ->
         "the focus stays on the switch: {}",
         focused_name(&window)
     );
+    Ok(())
+}
+
+/// The window over Net worth on the running-short plan, on "Accounts only", chosen by keyboard.
+fn accounts_window() -> Got<(tempfile::TempDir, Fixture)> {
+    let (dir, mut shell) = running_short()?;
+    model_of(&mut shell)?;
+    let (mut window, _shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    tab_to(&mut window, "Net worth view");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(summary_of(&window, "Accounts only by tax year").is_some(), "the view is Accounts only");
+    Ok((dir, window))
+}
+
+/// The name of the chart picture that starts with `heading`.
+fn summary_of(window: &Fixture, heading: &str) -> Option<String> {
+    names_of(window, AccessRole::Image).into_iter().find(|n| n.starts_with(heading))
+}
+
+/// #660: the fold's header names the figures' tax year, so it is said with the fold closed, in both views.
+#[test]
+fn the_about_fold_names_the_figures_tax_year_while_closed_in_both_views() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (_, output) = model_of(&mut shell)?;
+    let year = output.figures.years.first().map(|y| y.label.clone()).ok_or("a tax year of figures")?;
+    let title = format!("About this chart: figures for tax year {year}");
+    let (mut window, _shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    let headers = |window: &Fixture| -> Vec<String> {
+        [AccessRole::Button, AccessRole::Heading, AccessRole::DisclosureTriangle]
+            .into_iter()
+            .flat_map(|role| names_of(window, role))
+            .collect()
+    };
+    assert!(headers(&window).iter().any(|n| n == &title), "all of net worth: {:?}", headers(&window));
+    assert!(!window.texts().iter().any(|t| t.text.contains("not advice")), "and it is closed");
+    tab_to(&mut window, "Net worth view");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(summary_of(&window, "Accounts only by tax year").is_some());
+    assert!(headers(&window).iter().any(|n| n == &title), "accounts only: {:?}", headers(&window));
+    assert!(!window.texts().iter().any(|t| t.text.contains("not advice")), "and it is closed");
+    Ok(())
+}
+
+/// The readout leaves out the unpaid line before the first short year, and has it from then on.
+#[test]
+fn the_readout_has_no_unpaid_figure_before_the_first_short_year_and_has_one_from_it() -> Got<()> {
+    let (_dir, mut window) = accounts_window()?;
+    let slider = "Tax year on the accounts chart";
+    tab_to(&mut window, slider);
+    assert!(focused_name(&window).starts_with(slider), "{}", focused_name(&window));
+    window.key(Key::Home, Modifiers::NONE).idle(2);
+    let first = field_value(&window, slider).ok_or("the slider reads out")?;
+    assert!(first.contains("Accounts"), "{first}");
+    assert!(!first.contains("Unpaid") && !first.contains("nothing recorded"), "{first}");
+    window.key(Key::End, Modifiers::NONE).idle(2);
+    let last = field_value(&window, slider).ok_or("the slider reads out")?;
+    assert!(last.contains("Unpaid spending so far, below zero -"), "{last}");
+    Ok(())
+}
+
+/// Marks name a person as the age rows do: an unnamed one as "Person n", two of one name told apart.
+#[test]
+fn marks_name_people_as_the_age_rows_do() -> Got<()> {
+    let (_dir, mut shell) = uk_with(|household| {
+        if let Some(people) = household.get_mut("people").and_then(|p| p.as_array_mut()) {
+            for person in people {
+                person["name"] = json!("");
+            }
+        }
+    })?;
+    let (model, _) = model_of(&mut shell)?;
+    let rows: Vec<&str> = model.accounts_only.ages.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(rows.len() >= 2 && rows.iter().all(|n| n.starts_with("Person ")), "{rows:?}");
+    for row in &rows {
+        let retires = format!("{row}: Retires");
+        assert!(
+            model.accounts_only.marks.iter().any(|m| m.name == retires),
+            "{retires}: {:?}",
+            model.accounts_only.marks
+        );
+    }
+    Ok(())
+}
+
+/// Reading the Timeline's entries for the marks adds no warning to the shell-wide count.
+#[test]
+fn marking_life_events_does_not_change_the_shell_wide_warning_count() -> Got<()> {
+    let (_dir, mut shell) = running_short()?;
+    model_of(&mut shell)?;
+    let before = shell.warning_count();
+    let mut timeline = retirecraft_ui::screens::timeline::TimelineModel::default();
+    timeline.refresh(&mut shell);
+    assert!(timeline.error().is_none());
+    assert_eq!(shell.warning_count(), before);
     Ok(())
 }

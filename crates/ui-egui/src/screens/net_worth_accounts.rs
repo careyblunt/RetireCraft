@@ -30,8 +30,11 @@ pub fn unpaid_layer() -> &'static str {
 pub struct Short {
     /// Its index among the periods.
     pub period: usize,
-    /// The fact, in words: "Spending can't be fully paid from 2049/50 (Alex 75, Sam 74)".
+    /// The fact, as the mark says it: "Spending can't be fully paid from 2049/50 (Alex 75, Sam 74)".
     pub text: String,
+    /// The same fact as the line under the chart says it: "On this path, spending can't be fully paid from 2049/50
+    /// (Alex 75, Sam 74)."
+    pub fact: String,
 }
 
 /// What the "Accounts only" view draws, as plain data.
@@ -75,11 +78,8 @@ impl AccountsOnly {
             let unpaid = periods.iter().enumerate().map(|(i, p)| if i < first { f64::NAN } else { -p.unpaid_so_far });
             series.push((unpaid_layer().to_owned(), unpaid.collect()));
         }
-        let short = first_short.and_then(|at| {
-            periods
-                .get(at)
-                .map(|p| Short { period: at, text: short_text(p, people, starts.get(at).copied().flatten()) })
-        });
+        let short = first_short
+            .and_then(|at| periods.get(at).map(|p| short_of(at, p, people, starts.get(at).copied().flatten())));
         // The period a month falls in: the last that starts at or before it, none after the last one ends.
         let period_of = |month: Month| {
             if last_end.is_some_and(|end| month >= end) {
@@ -102,7 +102,7 @@ impl AccountsOnly {
 
 /// "Spending can't be fully paid from 2049/50 (Alex 75, Sam 74)": the tax year and each person's age in it, for those
 /// whose life expectancy has not ended before it starts. A fact, with no verdict (R17).
-fn short_text(period: &PeriodOut, people: &[(String, Option<Month>)], start: Option<Month>) -> String {
+fn short_of(at: usize, period: &PeriodOut, people: &[(String, Option<Month>)], start: Option<Month>) -> Short {
     let ages: Vec<String> = people
         .iter()
         .zip(&period.ages)
@@ -112,12 +112,20 @@ fn short_text(period: &PeriodOut, people: &[(String, Option<Month>)], start: Opt
         })
         .map(|((name, _), age)| trf("{person} {age}", &[("person", name), ("age", &age.to_string())]))
         .collect();
-    if ages.is_empty() {
-        trf("Spending can't be fully paid from {year}", &[("year", &period.label)])
-    } else {
-        trf(
-            "Spending can't be fully paid from {year} ({people})",
-            &[("year", &period.label), ("people", &ages.join(", "))],
+    let (year, people) = (period.label.as_str(), ages.join(", "));
+    let (text, fact) = if ages.is_empty() {
+        (
+            trf("Spending can't be fully paid from {year}", &[("year", year)]),
+            trf("On this path, spending can't be fully paid from {year}.", &[("year", year)]),
         )
-    }
+    } else {
+        (
+            trf("Spending can't be fully paid from {year} ({people})", &[("year", year), ("people", &people)]),
+            trf(
+                "On this path, spending can't be fully paid from {year} ({people}).",
+                &[("year", year), ("people", &people)],
+            ),
+        )
+    };
+    Short { period: at, text, fact }
 }

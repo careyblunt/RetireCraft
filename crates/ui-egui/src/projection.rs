@@ -670,6 +670,19 @@ pub fn figures_title(figures: &FiguresOut) -> String {
     }
 }
 
+/// The title of the fold "About this chart" over a chart whose figures and disclaimer are inside it (#660): it names the
+/// tax years the figures are for, so they are said without opening anything. Built as [`figures_title`] is.
+pub fn about_title(figures: &FiguresOut) -> String {
+    match figures.years.as_slice() {
+        [] => tr("About this chart").to_owned(),
+        [year] => trf("About this chart: figures for tax year {year}", &[("year", &year.label)]),
+        years => {
+            let labels: Vec<&str> = years.iter().map(|year| year.label.as_str()).collect();
+            trf("About this chart: figures for tax years {years}", &[("years", &labels.join(", "))])
+        }
+    }
+}
+
 /// The figures a result rests on, with their tax years and sources, and the disclaimer (R18): every results screen
 /// shows them. The figures are a section folded away until it is opened (#344), whose header names the tax years; it
 /// starts closed, and stays as the user leaves it, across screens and runs. The disclaimer is outside it, always shown.

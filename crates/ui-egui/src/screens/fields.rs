@@ -1270,10 +1270,13 @@ pub fn series_chart_headed(
             };
             match fold {
                 None => after(ui, pick),
-                Some((warnings, undated, count)) => about_fold(ui, key, (warnings, undated), count, buffers, |ui| {
-                    key_line(ui, chart);
-                    after(ui, pick);
-                }),
+                Some((warnings, undated, count)) => {
+                    let title = tr("About this chart");
+                    about_fold(ui, key, title, (warnings, undated), count, buffers, |ui| {
+                        key_line(ui, chart);
+                        after(ui, pick);
+                    });
+                }
             }
             pick
         })
@@ -1641,7 +1644,7 @@ pub fn timeline_chart_headed(
                 ChartNotes::Shown | ChartNotes::Tall => after(ui),
                 // A timeline has no headline to carry the count, so it is said in its own line either way.
                 ChartNotes::Folded { warnings, undated } | ChartNotes::Headlined { warnings, undated, .. } => {
-                    about_fold(ui, key, (warnings, undated), true, buffers, |ui| {
+                    about_fold(ui, key, tr("About this chart"), (warnings, undated), true, buffers, |ui| {
                         reading_line(ui);
                         after(ui);
                     });
@@ -1729,7 +1732,20 @@ pub fn about_count(warnings: &[String], undated: &[String]) -> Option<String> {
 /// counts, changes while it is closed (docs/ui-style-guide.md §2). The screen draws that line itself; `body` draws what
 /// the fold holds.
 pub fn about_output(ui: &mut Ui, key: &str, said: &[String], buffers: &mut Buffers, body: impl FnMut(&mut Ui)) {
-    about_fold(ui, key, (&[], said), false, buffers, body);
+    about_fold(ui, key, tr("About this chart"), (&[], said), false, buffers, body);
+}
+
+/// [`about_output`] with the fold's own `title`, such as one that names the tax years of the figures inside it (#660,
+/// [`crate::projection::about_title`]).
+pub fn about_output_titled(
+    ui: &mut Ui,
+    key: &str,
+    title: &str,
+    said: &[String],
+    buffers: &mut Buffers,
+    body: impl FnMut(&mut Ui),
+) {
+    about_fold(ui, key, title, (&[], said), false, buffers, body);
 }
 
 /// The fold "About this chart" under the chart kept under `key` ([`ChartNotes::Folded`]), a timeline or a series
@@ -1738,6 +1754,7 @@ pub fn about_output(ui: &mut Ui, key: &str, said: &[String], buffers: &mut Buffe
 fn about_fold(
     ui: &mut Ui,
     key: &str,
+    title: &str,
     (warnings, undated): (&[String], &[String]),
     count: bool,
     buffers: &mut Buffers,
@@ -1755,7 +1772,6 @@ fn about_fold(
     let changed = before.as_ref().is_some_and(|(open, seen)| !open && seen.as_slice() != warnings);
     let opens_itself = changed && !warnings.is_empty();
     let mut open = before.as_ref().is_some_and(|(open, _)| *open) || opens_itself;
-    let title = tr("About this chart");
     Section::new(title.to_owned()).id_salt(&fold).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui));
     if pass::real(ui.ctx()) {
         buffers.notes.insert(fold, (open, warnings.to_vec()));

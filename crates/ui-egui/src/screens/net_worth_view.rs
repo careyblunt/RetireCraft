@@ -10,11 +10,12 @@
 
 use super::assumptions::listed;
 use super::chart_parts::{AxisRow, Divider, EventMark, Overline, Stage};
-use super::chart_view::Lead;
+use super::chart_view::{Lead, person_names};
 use super::common::{Stamp, stamp};
+use super::data::Who;
 use super::events::{EventKey, EventsModel};
 use super::fields::{
-    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, about_output, series_chart_headed,
+    Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, about_output_titled, series_chart_headed,
     what_if_notices,
 };
 use super::needs;
@@ -25,7 +26,7 @@ use crate::format::{basis, money};
 use crate::header::Header;
 use crate::i18n::{tr, trf};
 use crate::pass;
-use crate::projection::{Failure, ProjectionScreen, failure_notice, figures_and_disclaimer};
+use crate::projection::{Failure, ProjectionScreen, about_title, failure_notice, figures_and_disclaimer};
 use crate::shell::{ShellModel, View};
 use crate::tile::{KeyFigure, key_figures};
 use craft::egui::{Id, Ui};
@@ -68,6 +69,8 @@ struct Built {
     model: Option<NetWorthModel>,
     /// The key figures over the chart.
     tiles: Vec<KeyFigure>,
+    /// Whether the Timeline's entries could not be read, so the life events could not be marked (#663).
+    life_error: bool,
     /// The figures and disclaimer of the result.
     figures: Option<(FiguresOut, TextOut)>,
     /// Why the last run failed, while it stands.
@@ -174,8 +177,9 @@ impl NetWorthScreen {
             match built.and_then(|b| b.model.as_ref()) {
                 Some(model) => {
                     let figures = built.and_then(|b| b.figures.as_ref());
+                    let life_error = built.is_some_and(|b| b.life_error);
                     let tiles = built.map_or(&[][..], |b| b.tiles.as_slice());
-                    page(ui, model, (tiles, figures), (*shows, *refocus), buffers, &mut drawn);
+                    page(ui, model, (tiles, figures, life_error), (*shows, *refocus), buffers, &mut drawn);
                 }
                 // A result with no household read to draw it over: say what that means, under the notice saying why,
                 // rather than wait for ever (rule 15).
@@ -235,7 +239,17 @@ fn build(events: &EventsModel, timeline: &TimelineModel, screen: &ProjectionScre
     let failure = screen.failure().cloned();
     let Some(output) = screen.output() else { return Built { failure, ..Built::default() } };
     let header = (output.household.name.clone(), output.scenario.name.clone(), output.household.sample);
-    let life = life_marks(timeline);
+    // Each person's name as the chart names them (#663), by id.
+    let people: Vec<(String, String)> = events
+        .reading()
+        .map(|reading| {
+            let names: Vec<&str> = reading.household.people.iter().map(|p| p.name.as_str()).collect();
+            let named = person_names(&names);
+            reading.household.people.iter().zip(named).map(|(p, name)| (p.id.clone(), name)).collect()
+        })
+        .unwrap_or_default();
+    let life = life_marks(timeline, &people);
+    let life_error = timeline.error().is_some();
     let model = events.reading().map(|reading| {
         NetWorthModel::with_life(output, &reading.household, &output.scenario.id, &dated_events(events), &life)
     });
@@ -244,6 +258,7 @@ fn build(events: &EventsModel, timeline: &TimelineModel, screen: &ProjectionScre
         header: Some(header),
         model,
         tiles,
+        life_error,
         figures: Some((output.figures.clone(), output.disclaimer.clone())),
         failure,
     }
@@ -253,7 +268,7 @@ fn build(events: &EventsModel, timeline: &TimelineModel, screen: &ProjectionScre
 /// assumed death, each entitlement such as a State Pension starting, each event (spending steps among them), annuity
 /// purchase, move and debt cleared, in the Timeline's order. The pack's milestones are left to the Timeline. A mark of
 /// a person is named with them ("Ellis: Retires"); an event's `id` opens it on Events, the others have none.
-fn life_marks(timeline: &TimelineModel) -> Vec<Dated> {
+fn life_marks(timeline: &TimelineModel, people: &[(String, String)]) -> Vec<Dated> {
     timeline
         .entries()
         .into_iter()
@@ -264,7 +279,13 @@ fn life_marks(timeline: &TimelineModel) -> Vec<Dated> {
             let (id, name) = match (&mark.kind, lane) {
                 (MarkKind::Event(id), _) => (id.clone(), mark.label.clone()),
                 (_, Some(lane)) if lane.who.is_some() => {
-                    (String::new(), trf("{who}: {entry}", &[("who", &lane.name), ("entry", &mark.label)]))
+                    // A person is named as the age rows name them, so an unnamed one, or two of one name, are told apart.
+                    let named = match &lane.who {
+                        Some(Who::Person(id)) => people.iter().find(|(p, _)| p == id).map(|(_, name)| name.as_str()),
+                        _ => None,
+                    };
+                    let who = named.unwrap_or(&lane.name);
+                    (String::new(), trf("{who}: {entry}", &[("who", who), ("entry", &mark.label)]))
                 }
                 _ => (String::new(), mark.label.clone()),
             };
@@ -282,7 +303,7 @@ fn amount(model: &NetWorthModel, value: f64) -> String {
 fn page(
     ui: &mut Ui,
     model: &NetWorthModel,
-    (tiles, figures): (&[KeyFigure], Option<&(FiguresOut, TextOut)>),
+    (tiles, figures, life_error): (&[KeyFigure], Option<&(FiguresOut, TextOut)>, bool),
     (shows, refocus): (Shows, bool),
     buffers: &mut Buffers,
     drawn: &mut Drawn,
@@ -411,9 +432,14 @@ fn page(
             }
         }
         if accounts {
+            if life_error {
+                Text::new(tr("The plan's life events could not be marked, as the timeline could not be read."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
             // One fact, and nothing more (R17).
             let fact = match &only.short {
-                Some(short) => trf("On this path, {fact}.", &[("fact", &lower_first(&short.text))]),
+                Some(short) => short.fact.clone(),
                 None => tr("On this path, spending is paid in full in every tax year of the plan.").to_owned(),
             };
             Text::new(fact).show(ui);
@@ -446,7 +472,10 @@ fn page(
     });
     // What the chart rests on, in its fold, closed until the user opens it (#660): what the accounts view counts, then
     // the figures and the disclaimer.
-    about_output(ui, key, &[], buffers, |ui| {
+    // The fold is the screen's, shared by both views; its title names the figures' tax years, so they are said without
+    // opening it (#660).
+    let title = figures.map_or_else(|| tr("About this chart").to_owned(), |(figures, _)| about_title(figures));
+    about_output_titled(ui, CHART, &title, &[], buffers, |ui| {
         if accounts {
             for line in [
                 tr(
@@ -500,14 +529,5 @@ fn page(
     }
     if home.clicks > 0 {
         drawn.go = Some(NetWorthGo::View(View::HomeAndDebts));
-    }
-}
-
-/// `text` with its first letter lower-cased, to follow "On this path, ".
-fn lower_first(text: &str) -> String {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
     }
 }
