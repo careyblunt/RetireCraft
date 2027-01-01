@@ -105,8 +105,12 @@ impl StillPaying {
         } else {
             trf("{year} ({ages})", &[("year", &year.label), ("ages", &year.ages)])
         };
-        trn(u64::from(year.first_short), "{n} path first ran short in {when}.", "{n} paths first ran short in {when}.")
-            .replace("{when}", &when)
+        let said = trn(
+            u64::from(year.first_short),
+            "{n} path first ran short in {when}.",
+            "{n} paths first ran short in {when}.",
+        );
+        craft::i18n::fmt(&said, &[("when", &when)])
     }
 
     /// [`StillPaying::share`] for every year.
@@ -249,7 +253,7 @@ pub fn show(
             if as_table {
                 table(ui, &counts_table(heading, still, true), &TableOptions::full_height());
             } else {
-                bars(ui, output, still, index);
+                bars(ui, output, heading, still, index);
                 Text::new(tr("Bars: how many simulated paths first ran short in each tax year. Its scale is its own, and it is marked on the tax year the slider above is on.")).shade(Shade::Muted).show(ui);
             }
             Text::new(still.first_short_readout(index)).show(ui);
@@ -279,8 +283,7 @@ fn clamp(selected: f64, still: &StillPaying) -> usize {
 }
 
 /// The bars of how many paths first ran short in each tax year, on the fan's axis.
-fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize) {
-    let heading = tr("Paths that first ran short");
+fn bars(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying, index: usize) {
     let labels: Vec<String> = still.years.iter().map(|y| y.label.clone()).collect();
     let (first, last) = (labels.first().cloned().unwrap_or_default(), labels.last().cloned().unwrap_or_default());
     let most = still.most();
@@ -314,6 +317,12 @@ fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize) {
             );
             paint_bar(&cx.painter, bar, &style, 0);
         }
+        // The bars are painted over the chart's own marker, so the marker is drawn again, on the slider's year.
+        let x = layout.x(index);
+        cx.painter.line_segment(
+            [pos2(x, layout.plot.top()), pos2(x, layout.plot.bottom())],
+            craft::egui::Stroke::new(style.marker_width, style.marker),
+        );
     })
     .extent(PictureSize::Fill)
     .show(ui);
@@ -371,7 +380,7 @@ fn about(ui: &mut Ui, output: &Output, charted: bool) {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
             if charted {
                 Text::new(tr(
-                    "A simulated path has paid spending in every year so far until the first tax year in which its spending and tax were not paid in full. Each bar is a tax year: its height is how many paths first ran short in it. The line starts at 100% and can only fall, for a path that has run short stays out of it; it ends at the share of paths that last, which the first figure of this screen gives. The fan above shows net worth, which can stay high after the money to pay spending has run out.",
+                    "A simulated path has paid spending in every year so far until the first tax year in which its spending and tax were not paid in full. Each bar of the first chart is a tax year: its height is how many paths first ran short in it. The line of the second chart starts at 100% and can only fall, for a path that has run short stays out of it; it ends at the share of paths that last, which the first figure of this screen gives. The fan above shows net worth, which can stay high after the money to pay spending has run out.",
                 ))
                 .show(ui);
                 Text::new(tr("\"Show as table\" gives each tax year's counts in place of the charts.")).show(ui);

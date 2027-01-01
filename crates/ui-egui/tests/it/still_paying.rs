@@ -165,7 +165,7 @@ fn with_no_path_short_there_is_a_sentence_and_no_chart() -> Got<()> {
     let window = window_of(screen);
     let images = names(&window, AccessRole::Image);
     assert!(!images.iter().any(|n| n.starts_with("Paths still paying")), "no flat line: {images:?}");
-    assert!(!images.iter().any(|n| n.starts_with("Paths that first ran short")), "and no bars: {images:?}");
+    assert!(!images.iter().any(|n| n.starts_with("When paths first ran short")), "and no bars: {images:?}");
     assert!(!names(&window, AccessRole::Heading).iter().any(|h| h == "When paths first ran short"), "nor their panel");
     let said = format!("None of the {PATHS} simulated paths ran short, so every one paid spending in every year.");
     assert!(texts(&window).contains(&said), "{said}");
@@ -221,6 +221,7 @@ fn the_bars_are_uncertainty_s_counts_a_bar_for_each_year_and_their_name_says_the
     for bin in &depletion.bins {
         let at = still.years.iter().position(|y| y.label == bin.tax_year).ok_or("the year is on the axis")?;
         let said = still.first_short_readout(at);
+        assert_eq!(still.years[at].first_short, bin.paths, "{}", bin.tax_year);
         assert!(said.starts_with(&retirecraft_ui::format::integer(u64::from(bin.paths))), "{}: {said}", bin.tax_year);
         assert!(said.contains(&bin.tax_year) && said.contains(&bin.ages), "{said}");
     }
@@ -228,7 +229,7 @@ fn the_bars_are_uncertainty_s_counts_a_bar_for_each_year_and_their_name_says_the
     let images = names(&window, AccessRole::Image);
     let wanted = format!("the most paths first ran short in {}, {} of them", busiest.tax_year, busiest.paths);
     assert!(
-        images.iter().any(|n| n.starts_with("Paths that first ran short: ") && n.contains(&wanted)),
+        images.iter().any(|n| n.starts_with("When paths first ran short: ") && n.contains(&wanted)),
         "{wanted} in {images:?}"
     );
     Ok(())
