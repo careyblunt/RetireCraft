@@ -318,3 +318,18 @@ fn a_line_with_a_fixed_range_and_a_gutter_lines_up_with_a_chart_above_it() {
         assert_eq!(fixed.plot.right(), free.plot.right(), "the right edge is the same");
     });
 }
+
+#[test]
+fn a_stepped_line_paints_with_gaps_and_a_single_point() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let names = labels(5);
+    let with_gap = [1.0, 0.9, f64::NAN, 0.8, 0.8];
+    let one = [1.0];
+    with_painter(|p| {
+        for values in [&with_gap[..], &one[..], &[]] {
+            let series = [Series { label: "share", values }];
+            let chart = Line::new(&names, &series).stepped().value_range(0.0, 1.0);
+            chart.paint(p, rect(), &style, &|v| format!("{v}"), Some(1));
+        }
+    });
+}
