@@ -139,6 +139,8 @@ fn the_chart_is_named_by_its_heading_and_the_readout_says_the_counts_of_the_year
     let later = still.readout(5);
     assert_ne!(later, readout, "a later year says other counts");
     assert!(texts(&window).contains(&later), "the readout follows the slider: {later}");
+    let bars_later = still.first_short_readout(5);
+    assert!(texts(&window).contains(&bars_later), "and so does the bars': {bars_later}");
     let values: Vec<String> = {
         let tree = window.tree();
         tree.with_role(Role::Node(AccessRole::Slider))
@@ -146,7 +148,10 @@ fn the_chart_is_named_by_its_heading_and_the_readout_says_the_counts_of_the_year
             .filter_map(|k| tree.value_of(k).map(str::to_owned))
             .collect()
     };
-    assert!(values.iter().any(|v| v.contains(&later)), "the slider's value says it: {values:?}");
+    assert!(
+        values.iter().any(|v| v.contains(&later) && v.contains(&bars_later)),
+        "the slider's value says both: {values:?}"
+    );
     let headings = names(&window, AccessRole::Heading);
     assert!(headings.iter().any(|h| h == "Paths still paying"), "{headings:?}");
     Ok(())
@@ -160,6 +165,8 @@ fn with_no_path_short_there_is_a_sentence_and_no_chart() -> Got<()> {
     let window = window_of(screen);
     let images = names(&window, AccessRole::Image);
     assert!(!images.iter().any(|n| n.starts_with("Paths still paying")), "no flat line: {images:?}");
+    assert!(!images.iter().any(|n| n.starts_with("Paths that first ran short")), "and no bars: {images:?}");
+    assert!(!names(&window, AccessRole::Heading).iter().any(|h| h == "When paths first ran short"), "nor their panel");
     let said = format!("None of the {PATHS} simulated paths ran short, so every one paid spending in every year.");
     assert!(texts(&window).contains(&said), "{said}");
     Ok(())
@@ -195,5 +202,34 @@ fn the_figures_and_disclaimer_are_inside_about_this_chart_which_starts_closed() 
     assert!(!texts(&window).iter().any(|t| t.contains("not advice")), "the disclaimer is inside it");
     open_fold(&mut window, "About this chart");
     assert!(texts(&window).iter().any(|t| t.contains("not advice")), "and shows once it is open (R18)");
+    Ok(())
+}
+
+#[test]
+fn the_bars_are_uncertainty_s_counts_a_bar_for_each_year_and_their_name_says_the_busiest_year() -> Got<()> {
+    let session = uk::session(Some(STRETCHED));
+    let screen = screen(session.clone(), PATHS);
+    let still = screen.overview().and_then(|m| m.still_paying).ok_or("the paths still paying")?;
+    let window = window_of(screen);
+    set_lang(craft::i18n::Lang::EN);
+    let mut uncertainty = UncertaintyScreen::new(session, uk::ID, sample::SCENARIO, None);
+    uncertainty.set_paths(PATHS);
+    uncertainty.wait();
+    let depletion = uncertainty.model().and_then(|m| m.depletion).ok_or("Uncertainty's counts")?;
+    let bars: u32 = still.years.iter().map(|y| y.first_short).sum();
+    assert_eq!(bars, depletion.failed, "the bars add up to the paths that ran short");
+    for bin in &depletion.bins {
+        let at = still.years.iter().position(|y| y.label == bin.tax_year).ok_or("the year is on the axis")?;
+        let said = still.first_short_readout(at);
+        assert!(said.starts_with(&retirecraft_ui::format::integer(u64::from(bin.paths))), "{}: {said}", bin.tax_year);
+        assert!(said.contains(&bin.tax_year) && said.contains(&bin.ages), "{said}");
+    }
+    let busiest = depletion.fullest().and_then(|i| depletion.bins.get(i)).ok_or("a busiest year")?;
+    let images = names(&window, AccessRole::Image);
+    let wanted = format!("the most paths first ran short in {}, {} of them", busiest.tax_year, busiest.paths);
+    assert!(
+        images.iter().any(|n| n.starts_with("Paths that first ran short: ") && n.contains(&wanted)),
+        "{wanted} in {images:?}"
+    );
     Ok(())
 }

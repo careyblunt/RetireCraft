@@ -25,7 +25,6 @@ pub struct Line<'a> {
     legend: bool,
     fixed: Option<(f64, f64)>,
     gutter: f32,
-    period_labels: bool,
     stepped: bool,
     markers: bool,
 }
@@ -42,7 +41,6 @@ impl<'a> Line<'a> {
             legend: true,
             fixed: None,
             gutter: 0.0,
-            period_labels: true,
             stepped: false,
             markers: true,
         }
@@ -97,14 +95,6 @@ impl<'a> Line<'a> {
         self
     }
 
-    /// The same chart without the period labels under it, and without the room they take: for a chart over another
-    /// whose labels say the periods.
-    #[must_use]
-    pub fn without_period_labels(mut self) -> Self {
-        self.period_labels = false;
-        self
-    }
-
     /// The same chart with each line drawn as steps: a value holds until the next period, where the line goes straight up or
     /// down to the next value, and no marker is drawn on each period's point. For a count that changes at a period and
     /// holds between, such as the share of paths still paying. The marker on the selected period is kept.
@@ -146,9 +136,6 @@ impl<'a> Line<'a> {
         let names: Vec<&str> = if self.legend { self.series.iter().map(|s| s.label).collect() } else { Vec::new() };
         let room = self.overlay.room(painter, style);
         let mut p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
-        if !self.period_labels {
-            p.plot.max.y += crate::frame::text_height(painter, style) + style.clearance();
-        }
         let left = rect.left() + self.gutter;
         if p.plot.left() < left && left < p.plot.right() {
             p.plot.min.x = left;
@@ -230,11 +217,7 @@ impl<'a> Line<'a> {
         }
         paint_value_axis(painter, &layout, style, value_label);
         let places: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
-        let drawn = if self.period_labels {
-            paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places)
-        } else {
-            Vec::new()
-        };
+        let drawn = paint_labels_at(painter, plot, self.overlay.labels_top(painter, &layout, style), style, &places);
 
         let radius = style.marker_radius();
         for (s, series) in self.series.iter().enumerate() {

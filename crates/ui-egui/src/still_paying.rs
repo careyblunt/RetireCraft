@@ -157,34 +157,32 @@ fn summary(heading: &str, still: &StillPaying) -> String {
 }
 
 /// The counts as a table: a row for each tax year.
-fn counts_table(heading: &str, still: &StillPaying) -> TableData {
+fn counts_table(heading: &str, still: &StillPaying, bars: bool) -> TableData {
     let rows = still
         .years
         .iter()
         .enumerate()
         .map(|(i, y)| {
-            vec![
-                y.label.clone(),
-                y.ages.clone(),
-                integer(u64::from(y.first_short)),
-                integer(u64::from(y.ran_short)),
-                integer(u64::from(y.paying)),
-                still.share(i).map(percent).unwrap_or_default(),
-            ]
+            let mut row = vec![y.label.clone(), y.ages.clone()];
+            if bars {
+                row.push(integer(u64::from(y.first_short)));
+            } else {
+                row.push(integer(u64::from(y.ran_short)));
+                row.push(integer(u64::from(y.paying)));
+                row.push(still.share(i).map(percent).unwrap_or_default());
+            }
+            row
         })
         .collect();
-    TableData {
-        label: trf("{heading}, as a table", &[("heading", heading)]),
-        headers: vec![
-            tr("Tax year").to_owned(),
-            tr("Ages").to_owned(),
-            tr("Paths that first ran short").to_owned(),
-            tr("Paths that had run short by its end").to_owned(),
-            tr("Paths that had paid spending in every year").to_owned(),
-            tr("Share still paying").to_owned(),
-        ],
-        rows,
+    let mut headers = vec![tr("Tax year").to_owned(), tr("Ages").to_owned()];
+    if bars {
+        headers.push(tr("Paths that first ran short").to_owned());
+    } else {
+        headers.push(tr("Paths that had run short by its end").to_owned());
+        headers.push(tr("Paths that had paid spending in every year").to_owned());
+        headers.push(tr("Share still paying").to_owned());
     }
+    TableData { label: trf("{heading}, as a table", &[("heading", heading)]), headers, rows }
 }
 
 /// Why the chart is not shown, in words, when it is not (rule 15).
@@ -204,11 +202,6 @@ fn why_not(model: &OverviewModel, spending: bool, running: bool) -> &'static str
     } else {
         tr("Not shown: the run did not give the tax year each path that ran short first did so in.")
     }
-}
-
-/// Whether the bars and the line are two panels rather than one (TEMPORARY, for comparing screenshots).
-fn separate() -> bool {
-    std::env::var("RETIRECRAFT_TMP_LAYOUT").is_ok_and(|v| v == "separate")
 }
 
 /// The counts' axis text.
@@ -249,22 +242,20 @@ pub fn show(
 ) {
     let still = model.still_paying.as_ref().filter(|_| spending);
     let charted = still.filter(|s| s.failed() > 0);
-    if separate()
-        && let Some(still) = charted
-    {
+    if let Some(still) = charted {
         let heading = tr("When paths first ran short");
         Panel::new(heading).show(ui, |ui| {
             let index = clamp(selected, still);
             if as_table {
-                table(ui, &counts_table(heading, still), &TableOptions::full_height());
+                table(ui, &counts_table(heading, still, true), &TableOptions::full_height());
             } else {
-                bars(ui, output, still, index, true);
+                bars(ui, output, still, index);
                 Text::new(tr("Bars: how many simulated paths first ran short in each tax year. Its scale is its own, and it is marked on the tax year the slider above is on.")).shade(Shade::Muted).show(ui);
             }
             Text::new(still.first_short_readout(index)).show(ui);
         });
     }
-    let heading = if charted.is_some() && !separate() { tr("Paths that ran short") } else { tr("Paths still paying") };
+    let heading = tr("Paths still paying");
     Panel::new(heading).show(ui, |ui| {
         match still {
             None => {
@@ -288,7 +279,7 @@ fn clamp(selected: f64, still: &StillPaying) -> usize {
 }
 
 /// The bars of how many paths first ran short in each tax year, on the fan's axis.
-fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize, labelled: bool) {
+fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize) {
     let heading = tr("Paths that first ran short");
     let labels: Vec<String> = still.years.iter().map(|y| y.label.clone()).collect();
     let (first, last) = (labels.first().cloned().unwrap_or_default(), labels.last().cloned().unwrap_or_default());
@@ -311,13 +302,10 @@ fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize, labelle
         let gutter = fan_gutter(cx, rect, output, surface, patterns);
         let style = ChartStyle::on_surface_in(cx.style_cx().tokens, surface, Palette::Accent).with_patterns(patterns);
         let series = [Series { label: heading, values: &[] }];
-        let mut chart = Line::new(&labels, &series).without_legend().value_range(0.0, top).gutter_at_least(gutter);
-        if !labelled {
-            chart = chart.without_period_labels();
-        }
+        let chart = Line::new(&labels, &series).without_legend().value_range(0.0, top).gutter_at_least(gutter);
         let layout = chart.paint(&cx.painter, rect, &style, &count_label, Some(index));
         let step = layout.plot.width() / (labels.len().saturating_sub(1).max(1) as f32);
-        let width = (step * 0.6).clamp(2.0, style.bar_width);
+        let width = (step - style.gap - style.gap).clamp(style.min_bar_width, style.bar_width);
         for (i, year) in still.years.iter().enumerate().filter(|(_, y)| y.first_short > 0) {
             let x = layout.x(i);
             let bar = Rect::from_min_max(
@@ -334,13 +322,9 @@ fn bars(ui: &mut Ui, output: &Output, still: &StillPaying, index: usize, labelle
 /// The picture or its table, its key and the readout.
 fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying, selected: f64, as_table: bool) {
     let index = clamp(selected, still);
-    let together = !separate();
     if as_table {
-        table(ui, &counts_table(heading, still), &TableOptions::full_height());
+        table(ui, &counts_table(heading, still, false), &TableOptions::full_height());
     } else {
-        if together {
-            bars(ui, output, still, index, false);
-        }
         let labels: Vec<String> = still.years.iter().map(|y| y.label.clone()).collect();
         let shares = still.shares();
         let (surface, patterns) = (page_surface(ui), crate::chart::patterns(ui));
@@ -361,22 +345,11 @@ fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPayin
         .extent(PictureSize::Fill)
         .show(ui);
         // What each mark is, in words, so colour is not the only signal (rule 21).
-        if together {
-            Text::new(tr(
-                "Bars: how many simulated paths first ran short in each tax year, on a scale of their own. Line: the share of simulated paths that had paid spending in every year up to and including each tax year, on a scale of 0 to 100%. Both are marked on the tax year the slider above is on.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-        } else {
-            Text::new(tr(
+        Text::new(tr(
                 "Line: the share of simulated paths that had paid spending in every year up to and including each tax year. Its scale is its own, 0 to 100%, and it is marked on the tax year the slider above is on.",
             ))
             .shade(Shade::Muted)
             .show(ui);
-        }
-    }
-    if together {
-        Text::new(still.first_short_readout(index)).show(ui);
     }
     Text::new(still.readout(index)).show(ui);
 }
