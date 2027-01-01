@@ -35,6 +35,10 @@ const UNFOLD_LOOKS: usize = 30;
 /// How many times the sections still closed are pressed again, so a fold inside a fold is opened too.
 const UNFOLD_PASSES: usize = 3;
 
+/// How many page-lengths the window is turned down while the folded sections are opened, so one below the edge of the
+/// window, or inside another that has just opened there, is on the screen long enough to be pressed.
+const UNFOLD_SWEEPS: usize = 4;
+
 /// How many times a scroll that fell short is turned again.
 const SCROLL_RETRIES: usize = 3;
 
@@ -377,6 +381,9 @@ enum Step {
     },
     /// Press the button named so.
     Press(String),
+    /// Press the folded sections in view, then turn the page down by most of a window; with none left to turn, back to
+    /// the top.
+    Sweep(usize),
     /// Press a key, with its modifiers, where the focus is.
     Key(Key, Mods),
     /// Press the disclosure of every folded section on the screen that is closed; the count is of the looks made for
@@ -471,6 +478,7 @@ impl Script {
     pub fn unfolding(mut self) -> Self {
         let at = self.steps.iter().position(|step| matches!(step, Step::Scroll(..))).unwrap_or(self.steps.len());
         self.steps.insert(at, Step::Unfolded);
+        self.steps.insert(at, Step::Sweep(UNFOLD_SWEEPS));
         self.steps.insert(at, Step::Unfold(0));
         self
     }
@@ -535,6 +543,13 @@ impl Script {
                     self.steps.push_front(Step::Unfold(looks + 1));
                 }
             }),
+            (Step::Sweep(left), Some(tree)) => {
+                sweep(&host, tree, *left);
+                if *left > 0 {
+                    self.steps.push_front(Step::Sweep(left - 1));
+                }
+                Ok(())
+            }
             (Step::Unfolded, Some(tree)) => match unfolded(tree) {
                 Err(_) if self.unfold_passes > 0 => {
                     self.unfold_passes -= 1;
@@ -780,6 +795,23 @@ fn unfold(host: &WindowHost, tree: &AccessTree, looks: usize) -> Result<bool, St
         }
     }
     Ok(true)
+}
+
+/// One turn of the sweep that opens the folded sections: those in view are pressed, and the page is turned down by most
+/// of a window; at the last turn (`left` is 0) it is turned back up to the top. A section below the edge of the window
+/// is not on the screen, so it would otherwise stay closed, and one inside another shows only once that is open.
+fn sweep(host: &WindowHost, tree: &AccessTree, left: usize) {
+    let found = disclosures(tree);
+    for key in &found {
+        if tree.expanded_of(*key) == Some(false) && !tree.is_disabled_key(*key) {
+            host.inject_access(ViewportId::ROOT, *key, Declared::Click);
+        }
+    }
+    let Some(window) = window(tree) else { return };
+    let region = found.first().and_then(|key| scrollers(tree, *key).first().copied()).and_then(|r| tree.bounds_of(r));
+    let at = region.map_or(window.center(), |region| region.intersect(window).center());
+    let by = if left == 0 { -window.height() * UNFOLD_SWEEPS as f32 * 2.0 } else { window.height() * 0.8 };
+    host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -by), MouseWheelUnit::Point, Mods::default());
 }
 
 /// Every folded section of the screen is open.

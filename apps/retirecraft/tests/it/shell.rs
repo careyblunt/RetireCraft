@@ -2,8 +2,10 @@
 
 use crate::{RUN_TIMEOUT, region_guard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Key, Modifiers, MouseWheelUnit, ViewportId, pos2, vec2};
+use craft::keymap::Mods;
 use craft::ui::contract::Role;
+use craft::ui::runtime::windows::WindowHost;
 use craft::ui::shell::app::ShellApp as _;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
@@ -177,6 +179,21 @@ fn the_sample_opens_on_overview_with_the_projection() {
     assert!(fold.is_some(), "its header names the figures' tax year");
     if let Some(fold) = fold {
         window.access(craft::ui::testing::focus::AccessActionKind::Click, &fold).idle(3);
+    }
+    // The page is longer than the window: the fold's contents are read once the page is turned down to them.
+    let host = WindowHost::of(window.ctx());
+    for _ in 0..4 {
+        if labels(&window).iter().any(|label| label.contains("not advice")) {
+            break;
+        }
+        host.inject_wheel(
+            ViewportId::ROOT,
+            pos2(640.0, 360.0),
+            vec2(0.0, -400.0),
+            MouseWheelUnit::Point,
+            Mods::default(),
+        );
+        window.idle(3);
     }
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "opened, it holds the disclaimer (R18)");
     // The top bar shows no title (#388): the content's heading names the view.
