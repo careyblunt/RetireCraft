@@ -31,6 +31,8 @@ mod session;
 #[cfg(test)]
 mod uk;
 #[cfg(test)]
+mod unpaid_so_far;
+#[cfg(test)]
 mod us;
 #[cfg(test)]
 mod warnings;
