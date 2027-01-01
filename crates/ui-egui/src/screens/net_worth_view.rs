@@ -44,7 +44,7 @@ const CHART: &str = "networth";
 
 /// The key the "Accounts only" chart's readout and controls are kept under: its periods are not the other's, so its
 /// slider and switches are its own.
-const ACCOUNTS_CHART: &str = "networth_accounts";
+const ACCOUNTS_CHART: &str = "$/";
 
 /// What the chart shows (#663): the view's own choice, never saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -360,11 +360,11 @@ fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than
     // the couple's two rows of tiles take nearly as much height as the picture).
     let texts = window.texts();
     let first = texts.iter().find(|t| t.text == "Money lasts until").ok_or("the first tile")?.rect;
+    // The tiles end where the chart's panel begins: its heading, then its row of controls, which is no tile (#663).
+    let panel = texts.iter().find(|t| t.text.starts_with("Net worth by kind")).ok_or("the chart's heading")?.rect;
     let foot = texts
         .iter()
-        .filter(|t| t.rect.top() >= first.top() && t.rect.bottom() < shown.top())
-        // The chart's own row of controls, with the choice of view, is not a tile (#663).
-        .filter(|t| !["Net worth view:", "Years shown:"].contains(&t.text.as_str()))
+        .filter(|t| t.rect.top() >= first.top() && t.rect.bottom() < panel.top())
         .map(|t| t.rect.bottom())
         .fold(first.bottom(), f32::max);
     let row = foot - first.top();
