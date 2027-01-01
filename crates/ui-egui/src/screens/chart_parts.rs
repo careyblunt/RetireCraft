@@ -42,6 +42,12 @@ pub struct ChartParts<'a> {
     /// Whether the readout leaves out a layer that is zero in the period read, and says "nothing from any other layer" in
     /// its place (#560): for a chart of many layers most of which are zero in most periods. Off by default.
     pub skip_zero: bool,
+    /// Whether a line chart draws a heavy line across the plot at zero (#663): for a chart with values below zero.
+    /// Off by default.
+    pub zero_line: bool,
+    /// Whether the readout leaves out a series that has no value in the period read, rather than saying "nothing
+    /// recorded" (#663): for a series that starts part-way, such as spending left unpaid. Off by default.
+    pub skip_missing: bool,
 }
 
 impl<'a> ChartParts<'a> {
@@ -128,6 +134,9 @@ impl<'a> ChartParts<'a> {
             } else {
                 trf("{line} is one of the lines, named in the legend.", &[("line", line.label())])
             });
+        }
+        if self.zero_line {
+            said.push(tr("The heavy horizontal line is zero.").to_owned());
         }
         if let Some(divider) = self.divider {
             said.push(trf(

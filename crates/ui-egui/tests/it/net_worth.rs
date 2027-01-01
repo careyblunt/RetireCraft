@@ -360,9 +360,11 @@ fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than
     // the couple's two rows of tiles take nearly as much height as the picture).
     let texts = window.texts();
     let first = texts.iter().find(|t| t.text == "Money lasts until").ok_or("the first tile")?.rect;
+    // The tiles end where the chart's panel begins: its heading, then its row of controls, which is no tile (#663).
+    let panel = texts.iter().find(|t| t.text.starts_with("Net worth by kind")).ok_or("the chart's heading")?.rect;
     let foot = texts
         .iter()
-        .filter(|t| t.rect.top() >= first.top() && t.rect.bottom() < shown.top())
+        .filter(|t| t.rect.top() >= first.top() && t.rect.bottom() < panel.top())
         .map(|t| t.rect.bottom())
         .fold(first.bottom(), f32::max);
     let row = foot - first.top();
@@ -741,5 +743,240 @@ fn the_legend_names_the_account_layers_in_the_household_s_packs_words() -> Got<(
     assert!(!us.iter().any(|n| n == "Pensions" || n == "Tax-free savings"), "{us:?}");
     let uk = layers(UK)?;
     assert!(uk.iter().any(|n| n == "Pensions") && uk.iter().any(|n| n == "Tax-free savings"), "{uk:?}");
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// "Accounts only" (#663, epic #669).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The England sample with a huge one-off bill in 2030, so its accounts run out and spending can't be paid after it.
+fn running_short() -> Got<(tempfile::TempDir, ShellModel)> {
+    let mut huge = event_of("huge", "Huge bill", json!([flow("Expense", 50_000_000.0)]));
+    if let Some(start) = huge.get_mut("start") {
+        *start = json!({ "Date": { "year": 2030, "month": 1 } });
+    }
+    shell_with(&[huge])
+}
+
+/// A household with one account that a modest one-off bill can't exhaust, so every year is paid. The England sample
+/// already lasts, which the test checks rather than assumes.
+fn lasting() -> Got<(tempfile::TempDir, ShellModel)> {
+    uk_shell()
+}
+
+#[test]
+fn the_accounts_line_is_the_projection_s_and_below_zero_it_is_minus_the_spending_unpaid() -> Got<()> {
+    let (_dir, mut shell) = running_short()?;
+    let (model, output) = model_of(&mut shell)?;
+    let only = &model.accounts_only;
+    assert_eq!(only.labels.len(), output.periods.len());
+    let accounts = &only.series.first().ok_or("the accounts line")?.1;
+    let unpaid = &only.series.get(1).ok_or("a line of unpaid spending, as this plan runs short")?.1;
+    let first = output.periods.iter().position(|p| p.shortfall > 0.0).ok_or("a short year")?;
+    for (i, p) in output.periods.iter().enumerate() {
+        assert_eq!(accounts[i], p.accounts_total, "{}", p.label);
+        if i < first {
+            assert!(unpaid[i].is_nan(), "{}: nothing is unpaid yet, so nothing is drawn", p.label);
+        } else {
+            assert_eq!(unpaid[i], -p.unpaid_so_far, "{}", p.label);
+            assert!(unpaid[i] < 0.0, "{}: below zero", p.label);
+        }
+    }
+    assert!(unpaid[first..].windows(2).all(|w| w[1] <= w[0]), "what is unpaid only grows, so the line only falls");
+    Ok(())
+}
+
+#[test]
+fn the_mark_sits_in_the_first_short_year_and_says_who_is_how_old_without_a_verdict() -> Got<()> {
+    let (_dir, mut shell) = running_short()?;
+    let (model, output) = model_of(&mut shell)?;
+    let year = output.summary.first_shortfall.clone().ok_or("a first short year")?;
+    let short = model.accounts_only.short.clone().ok_or("a mark")?;
+    assert_eq!(output.periods[short.period].tax_year, year.tax_year, "in first_shortfall's year");
+    assert!(short.text.starts_with(&format!("Spending can't be fully paid from {}", year.label)), "{}", short.text);
+    let ages = &output.periods[short.period].ages;
+    assert!(ages.len() >= 2, "a couple");
+    for (name, age) in model.people.iter().map(|(_, n)| n).zip(ages) {
+        assert!(short.text.contains(&format!("{name} {age}")), "{} names {name} at {age}", short.text);
+    }
+    for verdict in ["fail", "bad", "risk", "danger", "should", "run out", "ruin"] {
+        assert!(!short.text.to_lowercase().contains(verdict), "no verdict word {verdict}: {}", short.text);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plan_that_never_runs_short_has_no_mark_and_no_unpaid_line() -> Got<()> {
+    let (_dir, mut shell) = lasting()?;
+    let (model, output) = model_of(&mut shell)?;
+    assert_eq!(output.summary.first_shortfall, None, "this plan is paid in every year");
+    let only = &model.accounts_only;
+    assert_eq!(only.short, None);
+    assert_eq!(only.series.len(), 1, "the accounts alone: {:?}", only.series.iter().map(|s| &s.0).collect::<Vec<_>>());
+    Ok(())
+}
+
+#[test]
+fn every_retirement_has_a_mark_at_its_year_and_events_are_marked_as_on_the_timeline() -> Got<()> {
+    let (_dir, mut shell) = shell_with(&[spending_from("fees", "Course fees", 2030)])?;
+    let (model, _) = model_of(&mut shell)?;
+    assert!(model.retirements.len() >= 2, "both retire within the plan");
+    for r in &model.retirements {
+        let at = r.period - model.recorded;
+        let mark = model
+            .accounts_only
+            .marks
+            .iter()
+            .find(|m| m.period == at && m.name == format!("{}: Retires", r.person))
+            .map(|m| m.period);
+        assert_eq!(mark, Some(at), "{} retires in {}: {:?}", r.person, r.label, model.accounts_only.marks);
+    }
+    let fees = model.accounts_only.marks.iter().find(|m| m.name == "Course fees").ok_or("the event is marked")?;
+    assert_eq!(fees.id, "fees", "an event's mark opens it on Events");
+    assert!(model.accounts_only.marks.iter().all(|m| m.period < model.accounts_only.labels.len()));
+    Ok(())
+}
+
+#[test]
+fn each_person_s_age_is_under_the_axis_for_the_projected_years_only() -> Got<()> {
+    let (_dir, mut shell) = with_history()?;
+    let (model, output) = model_of(&mut shell)?;
+    let only = &model.accounts_only;
+    assert_eq!(only.ages.len(), model.ages.len(), "a row a person");
+    for (row, full) in only.ages.iter().zip(&model.ages) {
+        assert_eq!(row.1.len(), output.periods.len());
+        assert_eq!(row.1, full.1[model.recorded..].to_vec(), "{}", row.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_view_switch_is_reached_by_keyboard_and_a_change_of_view_is_announced() -> Got<()> {
+    let (_dir, mut shell) = running_short()?;
+    model_of(&mut shell)?;
+    let (mut window, _shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    assert!(summary(&window).starts_with("Net worth by kind of wealth"), "{}", summary(&window));
+    let reached = tab_to(&mut window, "Net worth view");
+    assert!(focused_name(&window).starts_with("Net worth view"), "Tab reaches the switch: {reached:?}");
+    // By keyboard alone: Enter opens the choices, the arrow moves to the second, Enter chooses it.
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    let said = said_after(&mut window, 4, |window| {
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+        window.key(Key::Enter, Modifiers::NONE);
+    });
+    assert!(said.iter().any(|s| s == "Showing accounts only."), "announced: {said:?}");
+    let chart = names_of(&window, AccessRole::Image)
+        .into_iter()
+        .find(|n| n.starts_with("Accounts only by tax year"))
+        .ok_or("the chart is now accounts only")?;
+    assert!(chart.contains("Spending can't be fully paid from"), "the mark is in the chart's words: {chart}");
+    assert!(chart.contains("Unpaid spending so far, below zero"), "{chart}");
+    assert!(
+        focused_name(&window).starts_with("Net worth view"),
+        "the focus stays on the switch: {}",
+        focused_name(&window)
+    );
+    Ok(())
+}
+
+/// The window over Net worth on the running-short plan, on "Accounts only", chosen by keyboard.
+fn accounts_window() -> Got<(tempfile::TempDir, Fixture)> {
+    let (dir, mut shell) = running_short()?;
+    model_of(&mut shell)?;
+    let (mut window, _shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    tab_to(&mut window, "Net worth view");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(summary_of(&window, "Accounts only by tax year").is_some(), "the view is Accounts only");
+    Ok((dir, window))
+}
+
+/// The name of the chart picture that starts with `heading`.
+fn summary_of(window: &Fixture, heading: &str) -> Option<String> {
+    names_of(window, AccessRole::Image).into_iter().find(|n| n.starts_with(heading))
+}
+
+/// #660: the fold's header names the figures' tax year, so it is said with the fold closed, in both views.
+#[test]
+fn the_about_fold_names_the_figures_tax_year_while_closed_in_both_views() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (_, output) = model_of(&mut shell)?;
+    let year = output.figures.years.first().map(|y| y.label.clone()).ok_or("a tax year of figures")?;
+    let title = format!("About this chart: figures for tax year {year}");
+    let (mut window, _shell) = window_over(shell, View::NetWorth);
+    window.idle(4);
+    let headers = |window: &Fixture| -> Vec<String> {
+        [AccessRole::Button, AccessRole::Heading, AccessRole::DisclosureTriangle]
+            .into_iter()
+            .flat_map(|role| names_of(window, role))
+            .collect()
+    };
+    assert!(headers(&window).iter().any(|n| n == &title), "all of net worth: {:?}", headers(&window));
+    assert!(!window.texts().iter().any(|t| t.text.contains("not advice")), "and it is closed");
+    tab_to(&mut window, "Net worth view");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(summary_of(&window, "Accounts only by tax year").is_some());
+    assert!(headers(&window).iter().any(|n| n == &title), "accounts only: {:?}", headers(&window));
+    assert!(!window.texts().iter().any(|t| t.text.contains("not advice")), "and it is closed");
+    Ok(())
+}
+
+/// The readout leaves out the unpaid line before the first short year, and has it from then on.
+#[test]
+fn the_readout_has_no_unpaid_figure_before_the_first_short_year_and_has_one_from_it() -> Got<()> {
+    let (_dir, mut window) = accounts_window()?;
+    let slider = "Tax year on the accounts chart";
+    tab_to(&mut window, slider);
+    assert!(focused_name(&window).starts_with(slider), "{}", focused_name(&window));
+    window.key(Key::Home, Modifiers::NONE).idle(2);
+    let first = field_value(&window, slider).ok_or("the slider reads out")?;
+    assert!(first.contains("Accounts"), "{first}");
+    assert!(!first.contains("Unpaid") && !first.contains("nothing recorded"), "{first}");
+    window.key(Key::End, Modifiers::NONE).idle(2);
+    let last = field_value(&window, slider).ok_or("the slider reads out")?;
+    assert!(last.contains("Unpaid spending so far, below zero -"), "{last}");
+    Ok(())
+}
+
+/// Marks name a person as the age rows do: an unnamed one as "Person n", two of one name told apart.
+#[test]
+fn marks_name_people_as_the_age_rows_do() -> Got<()> {
+    let (_dir, mut shell) = uk_with(|household| {
+        if let Some(people) = household.get_mut("people").and_then(|p| p.as_array_mut()) {
+            for person in people {
+                person["name"] = json!("");
+            }
+        }
+    })?;
+    let (model, _) = model_of(&mut shell)?;
+    let rows: Vec<&str> = model.accounts_only.ages.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(rows.len() >= 2 && rows.iter().all(|n| n.starts_with("Person ")), "{rows:?}");
+    for row in &rows {
+        let retires = format!("{row}: Retires");
+        assert!(
+            model.accounts_only.marks.iter().any(|m| m.name == retires),
+            "{retires}: {:?}",
+            model.accounts_only.marks
+        );
+    }
+    Ok(())
+}
+
+/// Reading the Timeline's entries for the marks adds no warning to the shell-wide count.
+#[test]
+fn marking_life_events_does_not_change_the_shell_wide_warning_count() -> Got<()> {
+    let (_dir, mut shell) = running_short()?;
+    model_of(&mut shell)?;
+    let before = shell.warning_count();
+    let mut timeline = retirecraft_ui::screens::timeline::TimelineModel::default();
+    timeline.refresh(&mut shell);
+    assert!(timeline.error().is_none());
+    assert_eq!(shell.warning_count(), before);
     Ok(())
 }

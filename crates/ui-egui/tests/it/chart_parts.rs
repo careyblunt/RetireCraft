@@ -59,6 +59,8 @@ fn window_as(
                 places: &[],
                 controls: None,
                 skip_zero: false,
+                zero_line: false,
+                skip_missing: false,
             }
         } else {
             ChartParts::default()
