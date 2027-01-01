@@ -498,7 +498,7 @@ pub fn key_figure_tiles(model: &NetWorthModel, output: &Output) -> Vec<KeyFigure
         ),
         None => KeyFigure::new(
             tr("Money lasts until"),
-            tr("Every year"),
+            tr("End of plan"),
             trf(
                 "Spending is paid in every year of the plan, tax years {first} to {last}.",
                 &[("first", &summary.first.label), ("last", &summary.last.label)],

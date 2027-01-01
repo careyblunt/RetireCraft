@@ -240,6 +240,7 @@ fn each_key_figure_is_the_summary_s_in_the_chart_s_money_and_whole_units() -> Go
     assert!(summary.first_shortfall.is_none(), "the sample pays its spending");
     let lasts = tile_of(&tiles, "Money lasts until").ok_or("the money-lasts tile")?;
     assert!(lasts.line().contains("every year"), "no shortfall says so: {}", lasts.line());
+    assert!(!lasts.figure().starts_with("Tax year"), "no shortfall names no year: {}", lasts.figure());
     let years = summary.retirement_cover_years.ok_or("the sample has a cover")?;
     let cover = tile_of(&tiles, "Years of spending covered at retirement").ok_or("the cover tile")?;
     assert!(cover.figure().contains(&format!("{years:.1}")), "{} is the summary's {years}", cover.figure());
