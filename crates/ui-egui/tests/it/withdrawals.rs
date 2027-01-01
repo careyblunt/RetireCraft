@@ -15,7 +15,10 @@ use craft::ui::testing::access::violations;
 use retirecraft_money::Style;
 use retirecraft_ui::format::money;
 use retirecraft_ui::i18n::set_region;
-use retirecraft_ui::screens::data::{Boundary, ConversionData, DrawdownData, PhaseStartData};
+use retirecraft_ui::screens::data::{
+    Boundary, ConversionData, DrawdownData, PhaseData, PhaseRuleData, PhaseStartData, StackEntryData, StackSourceData,
+    TargetScopeData,
+};
 use retirecraft_ui::screens::withdrawals::{
     ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel, WithdrawalsTaskKind,
 };
@@ -654,5 +657,191 @@ fn a_money_field_follows_a_change_of_region() -> Got<()> {
     assert_eq!(shown, Some(money("GBP", 20_000.0, Style::NoMinor)));
     press(&mut window, "Save the phases");
     assert!(floors(&shell).contains(&20_000.0), "the edit is read in the new region: {:?}", floors(&shell));
+    Ok(())
+}
+
+/// A phase from the plan's start, drawing for `rule` with `stack`, for the tests of what the hub's line says.
+fn phase(id: &str, name: &str, start: PhaseStartData, rule: PhaseRuleData, stack: Vec<StackEntryData>) -> PhaseData {
+    PhaseData { id: id.to_owned(), name: name.to_owned(), start, rule, stack }
+}
+
+/// The rule of a phase that fills the pack's first target, for the first person when the target is a person's.
+fn fill_target(model: &WithdrawalsModel) -> Got<PhaseRuleData> {
+    let target = model.targets().first().ok_or("the pack has a target")?;
+    let person = (target.scope == TargetScopeData::Person)
+        .then(|| model.reading().and_then(|r| r.household.people.first()).map(|p| p.id.clone()))
+        .flatten();
+    Ok(PhaseRuleData::FillTarget { target: target.id.clone(), person })
+}
+
+/// What each account gave each tax year, under the drawdown `policy`, as the Cash flow run says.
+fn drawn_under(shell: &mut ShellModel, policy: DrawdownData) -> Got<Vec<Vec<f64>>> {
+    let mut model = screen(shell);
+    model.apply(shell, WithdrawalsIntent::SetDrawdown(policy));
+    assert_eq!(model.problem(), None);
+    Ok(drawn(shell)?.years.into_iter().map(|y| y.by_account).collect())
+}
+
+/// What core does with a phase is what the hub's line says of it: a phase that fills a target has its order set aside
+/// (the same withdrawals with the order either way round), so the line names no order for it; a phase with no order is
+/// not drawn in proportion to balances (it draws differently from the proportional policy), so the line does not say
+/// it is.
+#[test]
+fn the_lines_on_a_target_phase_and_a_phase_with_no_order_say_what_core_does() -> Got<()> {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let accounts: Vec<String> =
+        model.reading().map(|r| r.household.accounts.iter().map(|a| a.id.clone()).collect()).unwrap_or_default();
+    assert!(accounts.len() >= 2, "the sample has two accounts to order");
+    let entry = |id: &String| StackEntryData { source: StackSourceData::Account(id.clone()), floor: 0.0 };
+    let start = PhaseStartData::Boundary(Boundary::PlanStart);
+    let rule = fill_target(&model)?;
+    let with_order = |order: Vec<StackEntryData>| {
+        DrawdownData::Phased(vec![phase("p1", "Target first", start.clone(), rule.clone(), order)])
+    };
+    let forward: Vec<StackEntryData> = accounts.iter().map(entry).collect();
+    let backward: Vec<StackEntryData> = accounts.iter().rev().map(entry).collect();
+    // Core: the order of a phase that fills a target is replaced, so its withdrawals do not depend on it.
+    let one = drawn_under(&mut shell, with_order(forward.clone()))?;
+    let other = drawn_under(&mut shell, with_order(backward))?;
+    assert_eq!(one, other, "core ignores the order of a phase that fills a target");
+    // So the line names no account of it.
+    model.refresh(&shell);
+    let line = model.policy_summary().expect("the plan has a line");
+    for name in model.current().iter().flat_map(|_| forward.iter()).map(|e| model.source_name(&e.source)) {
+        assert!(!line.contains(&name), "the line names {name}, which core does not use here: {line}");
+    }
+    // Core: a phase with no order draws by the kind of account, not in proportion to balances.
+    let proportional = drawn_under(&mut shell, DrawdownData::Proportional)?;
+    let unordered = drawn_under(
+        &mut shell,
+        DrawdownData::Phased(vec![phase("p1", "By kind", start, PhaseRuleData::Stack, Vec::new())]),
+    )?;
+    assert_ne!(proportional, unordered, "a phase with no order does not draw in proportion to balances");
+    model.refresh(&shell);
+    let line = model.policy_summary().expect("the plan has a line");
+    assert!(!line.to_lowercase().contains("proportion"), "{line}");
+    Ok(())
+}
+
+/// Phases are listed as core runs them, by start, whatever order they are saved in; core refuses phased with none.
+#[test]
+fn the_line_lists_phases_by_start_and_core_refuses_a_phased_plan_with_none() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let later = Boundary::Date(retirecraft_ui::shell::results::Month { year: 2040, month: 6 });
+    let first = phase("a", "First", PhaseStartData::Boundary(Boundary::PlanStart), PhaseRuleData::Stack, Vec::new());
+    let second = phase("b", "Second", PhaseStartData::Boundary(later), PhaseRuleData::Stack, Vec::new());
+    // Saved out of order: the line lists them as core runs them.
+    model.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(vec![first, second])));
+    let line = model.policy_summary().expect("a line");
+    assert!(line.find("First").is_some_and(|a| line.find("Second").is_some_and(|b| a < b)), "{line}");
+    // Core refuses phased with no phase, so the command is refused and the plan keeps its phases.
+    let mut other = screen(&shell);
+    other.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(Vec::new())));
+    assert!(other.problem().is_some(), "the empty policy is refused");
+    assert_eq!(phases(&screen(&shell)), 2);
+}
+
+/// A task on a proportional plan leads to the task that chooses phases, and the tile says to choose them first.
+#[test]
+fn the_phases_task_on_a_proportional_plan_leads_to_the_task_that_chooses_phases() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Proportional));
+    assert_eq!(model.phases_status().text(), "Choose drawing in phases first");
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Phases));
+    model.apply(&mut shell, WithdrawalsIntent::GoToTask(WithdrawalsTaskKind::Policy));
+    assert_eq!(model.task().map(|t| t.kind), Some(WithdrawalsTaskKind::Policy));
+}
+
+/// What the new phase's name field shows.
+fn name_field(window: &Fixture) -> String {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::TextInput))
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some("Phase name"))
+        .and_then(|k| tree.value_of(k).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// What was typed for a new phase is not kept under the phase chosen: choosing "A new one" again shows it empty.
+#[test]
+fn the_new_phase_fields_are_empty_again_after_another_phase_was_chosen() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    open_task(&mut window, PHASES_TILE);
+    // The radio group takes the focus on the phase chosen; the arrows move the choice.
+    let choose = |window: &mut Fixture, name: &str, arrow: Key| {
+        for _ in 0..6 {
+            if focused_name(window).starts_with(name) {
+                break;
+            }
+            window.key(arrow, Modifiers::NONE).idle(2);
+        }
+        assert!(focused_name(window).starts_with(name), "the arrows reach {name}: {}", focused_name(window));
+        window.key(Key::Space, Modifiers::NONE).idle(4);
+    };
+    tab_to(&mut window, "Phase 1");
+    choose(&mut window, "A new one", Key::ArrowDown);
+    tab_to(&mut window, "Phase name");
+    window.type_text("Typed").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(name_field(&window), "Typed", "what is typed shows while the phase is new");
+    tab_to(&mut window, "A new one");
+    choose(&mut window, "Phase 1", Key::ArrowUp);
+    choose(&mut window, "A new one", Key::ArrowDown);
+    assert_eq!(name_field(&window), "", "the new phase's name starts empty");
+}
+
+/// Confirming the phases task with "A new one" chosen adds the phase the form describes to the plan's policy, and only
+/// then.
+#[test]
+fn confirming_the_phases_task_on_a_new_phase_adds_it_to_the_plan() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let before = phases(&model);
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Phases));
+    let mut draft = model.task().expect("the task opens").draft.clone();
+    draft.which = None;
+    draft.fresh = PhaseDraft {
+        name: "After Ellis".to_owned(),
+        start: Some(PhaseStartData::Boundary(Boundary::AtDeath("ellis".to_owned()))),
+    };
+    model.apply(&mut shell, WithdrawalsIntent::EditTask(draft));
+    assert_eq!(phases(&screen(&shell)), before, "nothing is saved before the confirm");
+    model.apply(&mut shell, WithdrawalsIntent::ConfirmTask);
+    assert_eq!(model.problem(), None);
+    assert!(model.task().is_none(), "the task closes");
+    let saved = screen(&shell);
+    assert_eq!(phases(&saved), before + 1);
+    let named = match saved.current().map(|s| &s.drawdown) {
+        Some(DrawdownData::Phased(list)) => list.iter().any(|p| p.name == "After Ellis"),
+        _ => false,
+    };
+    assert!(named, "the new phase is in the policy by its name");
+    assert!(shell.unsaved());
+}
+
+/// The conversion typed in the conversions task is added to the task's list by "Add this conversion", and the
+/// confirm saves the list with it.
+#[test]
+fn a_conversion_added_in_the_conversions_task_is_saved_by_its_confirm() -> Got<()> {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let before = model.current().map_or(0, |s| s.conversions.len());
+    model.apply(&mut shell, WithdrawalsIntent::OpenTask(WithdrawalsTaskKind::Conversions));
+    let mut draft = model.task().ok_or("the task opens")?.draft.clone();
+    draft.conversion =
+        ConversionDraft { from: Some("ellis-dc".to_owned()), to: Some("ellis-cash".to_owned()), amount: Some(5000.0) };
+    model.apply(&mut shell, WithdrawalsIntent::EditTask(draft));
+    model.apply(&mut shell, WithdrawalsIntent::AddTaskConversion);
+    assert_eq!(model.problem(), None);
+    let task = model.task().ok_or("the task stays open")?;
+    assert_eq!(task.draft.conversions.len(), before + 1, "the conversion joins the task's list");
+    assert_eq!(task.draft.conversion, ConversionDraft::default(), "the form is cleared");
+    assert_eq!(screen(&shell).current().map_or(0, |s| s.conversions.len()), before, "the plan is as it was");
+    model.apply(&mut shell, WithdrawalsIntent::ConfirmTask);
+    assert_eq!(model.problem(), None);
+    assert_eq!(screen(&shell).current().map_or(0, |s| s.conversions.len()), before + 1, "the confirm saves it");
+    assert!(drawn(&mut shell)?.years.iter().any(|y| y.converted > 0.0), "the run converts it");
     Ok(())
 }

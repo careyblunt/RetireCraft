@@ -24,6 +24,22 @@ use crate::screens::data::{
 use crate::screens::task::{TaskPlace, TileStatus};
 use crate::shell::ShellModel;
 
+/// The phases in the order core runs them: by the month each starts. What a start is in months depends on the household
+/// (an age, a retirement), which this side does not work out, so only the starts it can place are ordered: the plan's
+/// first month first, fixed months by date, the plan's last month last; the others keep their place among themselves,
+/// between the fixed months and the plan's last.
+pub fn in_run_order(phases: &[PhaseData]) -> Vec<&PhaseData> {
+    let key = |p: &PhaseData| match &p.start {
+        PhaseStartData::Boundary(Boundary::PlanStart) => (0u8, None),
+        PhaseStartData::Boundary(Boundary::Date(month)) => (1, Some(*month)),
+        PhaseStartData::Boundary(Boundary::PlanEnd) => (3, None),
+        _ => (2, None),
+    };
+    let mut out: Vec<&PhaseData> = phases.iter().collect();
+    out.sort_by_key(|p| key(p));
+    out
+}
+
 /// A task of the Withdrawals hub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WithdrawalsTaskKind {
@@ -385,33 +401,38 @@ impl WithdrawalsModel {
         }
     }
 
-    /// What `phase` draws, in a few words: its order of accounts, after what it first draws up to.
+    /// What `phase` draws, in a few words, as core draws it (crates/core/src/drawdown/phased.rs): an order of accounts
+    /// as listed; with none, by the kind of account, money free of a penalty before money with one; up to a target,
+    /// from pensions, after which the phase's order is not used at all ("A fill target replaces the stack").
     fn draws_text(&self, phase: &PhaseData) -> String {
-        let order = if phase.stack.is_empty() {
-            tr("in proportion to balances").to_owned()
-        } else {
-            phase.stack.iter().map(|e| self.source_name(&e.source)).collect::<Vec<_>>().join(tr(", then "))
-        };
         match &phase.rule {
-            PhaseRuleData::Stack => order,
-            PhaseRuleData::FillTarget { target, .. } => {
-                trf("up to {target}, then {order}", &[("target", &self.target_name(target)), ("order", &order)])
+            PhaseRuleData::FillTarget { target, .. } => trf(
+                "pension income up to {target}, then other accounts by kind, then the rest of the pensions, then money with a penalty",
+                &[("target", &self.target_name(target))],
+            ),
+            PhaseRuleData::Stack if phase.stack.is_empty() => tr(
+                "by kind of account: cash, then taxable accounts, then pensions, then tax-free accounts, money free of a penalty first",
+            )
+            .to_owned(),
+            PhaseRuleData::Stack => {
+                phase.stack.iter().map(|e| self.source_name(&e.source)).collect::<Vec<_>>().join(tr(", then "))
             }
         }
     }
 
-    /// The hub's one-line summary of the policy: in proportion, or each phase and what it draws. `None` with no plan.
+    /// The hub's one-line summary of the policy: in proportion, or each phase, in the order core runs them, and what it
+    /// draws. `None` with no plan.
     pub fn policy_summary(&self) -> Option<String> {
         let scenario = self.current()?;
         Some(match &scenario.drawdown {
             DrawdownData::Proportional => tr("Every account is drawn in proportion to its balance.").to_owned(),
             DrawdownData::Phased(phases) if phases.is_empty() => {
-                tr("In phases, with none set yet, so every account is drawn in proportion to its balance.").to_owned()
+                tr("In phases, with none set yet: the plan needs a phase before it can be projected.").to_owned()
             }
             DrawdownData::Phased(phases) => {
                 let count = trn(u64::try_from(phases.len()).unwrap_or(u64::MAX), "In {n} phase", "In {n} phases");
-                let each: Vec<String> = phases
-                    .iter()
+                let each: Vec<String> = in_run_order(phases)
+                    .into_iter()
                     .map(|p| trf("{name}: {draws}", &[("name", &p.name), ("draws", &self.draws_text(p))]))
                     .collect();
                 trf("{count}. {phases}.", &[("count", &count), ("phases", &each.join("; "))])
@@ -425,7 +446,9 @@ impl WithdrawalsModel {
             Some(DrawdownData::Phased(phases)) if !phases.is_empty() => {
                 TileStatus::Count(trn(u64::try_from(phases.len()).unwrap_or(u64::MAX), "In {n} phase", "In {n} phases"))
             }
-            Some(DrawdownData::Phased(_)) => TileStatus::Count(tr("In phases, with none set yet").to_owned()),
+            Some(DrawdownData::Phased(_)) => {
+                TileStatus::Attention(tr("in phases, and needs a phase before it can be projected").to_owned())
+            }
             _ => TileStatus::Count(tr("In proportion to balances").to_owned()),
         }
     }
@@ -436,8 +459,8 @@ impl WithdrawalsModel {
             Some(DrawdownData::Phased(phases)) if !phases.is_empty() => {
                 TileStatus::Count(trn(u64::try_from(phases.len()).unwrap_or(u64::MAX), "{n} phase", "{n} phases"))
             }
-            Some(DrawdownData::Phased(_)) => TileStatus::Nothing,
-            _ => TileStatus::Needs(tr("Needs drawing in phases first").to_owned()),
+            Some(DrawdownData::Phased(_)) => TileStatus::Attention(tr("needs a first phase").to_owned()),
+            _ => TileStatus::Needs(tr("Choose drawing in phases first").to_owned()),
         }
     }
 
@@ -505,6 +528,26 @@ mod tests {
         assert!(model.task().is_some(), "the task stays open");
         let now = other.current().map(|s| s.drawdown.clone());
         assert_eq!(now, Some(DrawdownData::Proportional), "and the change made stands");
+        Ok(())
+    }
+
+    /// Core refuses a phased policy with no phase (`no_phases`), so no command makes one; a household file can hold
+    /// one, and the hub says the plan needs a phase before it can be projected, not that it draws in proportion.
+    #[test]
+    fn a_phased_policy_with_no_phase_says_it_needs_one_and_not_that_it_draws_in_proportion() -> Got<()> {
+        let (_dir, mut shell, mut model) = typed_task()?;
+        model.close_task();
+        let id = model.scenario.clone().ok_or("a plan is open")?;
+        let reading = model.reading.as_mut().ok_or("the household is read")?;
+        for scenario in reading.household.scenarios.iter_mut().filter(|s| s.id == id) {
+            scenario.drawdown = DrawdownData::Phased(Vec::new());
+        }
+        let line = model.policy_summary().ok_or("a line")?;
+        assert!(line.contains("before it can be projected"), "{line}");
+        assert!(!line.contains("proportion"), "{line}");
+        assert!(matches!(model.policy_status(), TileStatus::Attention(_)));
+        assert!(matches!(model.phases_status(), TileStatus::Attention(_)));
+        let _ = &mut shell;
         Ok(())
     }
 }

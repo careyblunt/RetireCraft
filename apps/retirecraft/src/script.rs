@@ -654,6 +654,13 @@ fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> 
     let new = |key: &NodeKey| name(tree, *key) == Some(tr("A new one"));
     let found = match form.picks() {
         Some(Pick::New) => radios.into_iter().find(new).ok_or_else(|| {
+            if form == Form::Phase {
+                // A plan drawn in proportion has no phases: the task says to choose drawing in phases first.
+                return trf(
+                    "RETIRECRAFT_FORM is {form}, but the plan draws in proportion, so the task has no phases to add one to: choose drawing in phases first.",
+                    &[("form", form.key())],
+                );
+            }
             trf(
                 "RETIRECRAFT_FORM is {form}, but the task offers no new one: the household may be full.",
                 &[("form", form.key())],

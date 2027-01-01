@@ -69,6 +69,8 @@ pub(super) struct TaskDrawn {
     pub removed: Option<Removed>,
     /// "Add this conversion" was pressed.
     add_conversion: bool,
+    /// The task to go to from this one, which the screen opens in its place.
+    go_to: Option<WithdrawalsTaskKind>,
 }
 
 /// The words of a task screen's frame.
@@ -129,6 +131,9 @@ pub(super) fn page(
     }
     if out.add_conversion {
         intents.push(WithdrawalsIntent::AddTaskConversion);
+    }
+    if let Some(kind) = out.go_to {
+        intents.push(WithdrawalsIntent::GoToTask(kind));
     }
     out
 }
@@ -197,6 +202,12 @@ fn phases(
             "Accounts are drawn in proportion to their balances, so there are no phases. Choose In phases in Choose how accounts are drawn to set some.",
         ))
         .show(ui);
+        let go = flat::icon_button(tr("Choose how accounts are drawn"), flat::ROW_CLOSED)
+            .description(tr("Leaves this task for the one that chooses drawing in phases."))
+            .show(ui);
+        if go.clicks > 0 {
+            out.go_to = Some(WithdrawalsTaskKind::Policy);
+        }
         return;
     };
     let names = model.names();
@@ -213,7 +224,12 @@ fn phases(
         next.which = picked;
     }
     match next.which.and_then(|i| list.get(i).map(|phase| (i, phase))) {
-        Some((i, phase)) => phase_fields(ui, model, state, (prefix, &names), next, (i, phase), out),
+        Some((i, phase)) => {
+            // The new phase's fields start empty whenever it is chosen again: nothing typed in it is kept under the
+            // phase shown, or put back when "A new one" is chosen.
+            state.forget(&format!("{prefix}/new"));
+            phase_fields(ui, model, state, (prefix, &names), next, (i, phase), out);
+        }
         None => new_phase(ui, model, state, prefix, list.is_empty(), next, out),
     }
     Section::new(tr("About phases")).id_salt("withdrawals_about_phases").initially_open(false).show(ui, |ui, _| {
@@ -319,6 +335,7 @@ fn phase_fields(
                     .show(ui);
             if remove.clicks > 0
                 && let DrawdownData::Phased(list) = &mut next.policy
+                && i < list.len()
             {
                 list.remove(i);
                 // The phase before it runs on in its place, and is the one shown.
@@ -401,7 +418,7 @@ fn stack(
     let currency = model.currency().to_owned();
     if phase.stack.is_empty() {
         Text::new(tr(
-            "No order is set, so the phase draws every account in proportion to its balance until one is added.",
+            "No order is set, so the phase draws by kind of account: cash, then taxable accounts, then pensions, then tax-free accounts, money free of a penalty first, until an account is added.",
         ))
         .show(ui);
     }
@@ -444,7 +461,9 @@ fn stack(
                 .show(ui);
                 if remove.clicks > 0 {
                     update(next, i, |p| {
-                        p.stack.remove(j);
+                        if j < p.stack.len() {
+                            p.stack.remove(j);
+                        }
                     });
                     // The choice that adds to this phase's order is drawn below its entries, so the focus stays in
                     // the phase.
@@ -533,7 +552,9 @@ fn conversions(
     let currency = model.currency().to_owned();
     let heading = trf("Conversions in {scenario}", &[("scenario", &scenario)]);
     form(ui, SUBSECTION_LEVEL, &heading, |ui| {
-        if pairs.is_empty() {
+        if let Some(error) = model.lists_error() {
+            Notice::new(Tone::Warn, error.to_owned()).show(ui);
+        } else if pairs.is_empty() {
             Text::new(tr("The rules of this plan allow no conversions, so the ones below are set aside.")).show(ui);
         } else {
             Text::new(trf("The rules of this plan allow: {pairs}.", &[("pairs", &pairs.join("; "))]))

@@ -208,7 +208,8 @@ impl WithdrawalsScreen {
         // The run's header says the sample and the what-if copy itself: said twice, it pushes the tiles out of view.
         let header = run.is_some_and(|r| r.landed().is_some());
         if let Some(reading) = self.model.reading()
-            && (task.is_none() && !header || task.is_some())
+            && task.is_none()
+            && !header
         {
             reading_notices(ui, reading);
         }
@@ -241,6 +242,12 @@ impl WithdrawalsScreen {
         }
         self.output(ui, run, current, needs, out);
         self.tiles(ui, run.filter(|_| current), out);
+        // The figures and the disclaimer are never folded away (R18): below the tiles, as on Cash flow at the page's end.
+        if !needs::blocks(needs)
+            && let Some(landed) = run.and_then(|r| r.landed())
+        {
+            figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
+        }
     }
 
     /// The hub's output (docs/ui-style-guide.md §2): a line on how the plan draws, and the chart of what each account
@@ -342,8 +349,6 @@ impl WithdrawalsScreen {
                     Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| table(ui, &data, &options));
                 }
             }
-            // With the chart's notes, as Income's hub keeps them, so the tiles stay in view (docs/ui-style-guide.md §2).
-            figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
         });
     }
 

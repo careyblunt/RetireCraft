@@ -95,6 +95,8 @@ pub enum WithdrawalsIntent {
     ConfirmTask,
     /// Close the open task, dropping its draft.
     CloseTask,
+    /// Close the open task, which has nothing typed in it to keep, and open another in its place.
+    GoToTask(WithdrawalsTaskKind),
 }
 
 /// One tax year of what was drawn and converted, as the chart and table show it.
@@ -480,6 +482,12 @@ impl WithdrawalsModel {
             WithdrawalsIntent::AddTaskConversion => self.add_conversion_to_task(),
             WithdrawalsIntent::ConfirmTask => self.confirm_task(shell),
             WithdrawalsIntent::CloseTask => self.close_task(),
+            WithdrawalsIntent::GoToTask(kind) => {
+                if self.task.as_ref().is_some_and(|t| !t.changed()) {
+                    self.close_task();
+                    self.open_task(shell, kind);
+                }
+            }
         }
     }
 
