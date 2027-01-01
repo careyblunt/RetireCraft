@@ -798,14 +798,23 @@ fn fan_table(heading: &str, output: &Output, fan: &Fan<'_>) -> TableData {
 /// The net-worth fan: its heading, the chart or its table, the key, the toggle, and the year slider that steps along
 /// the tax years and speaks each one (§11.4, C9). `spending`: whether the plan has spending; without it, the line that
 /// says whether it is paid in full is left out (#392).
-pub fn show_fan(ui: &mut Ui, output: &Output, spending: bool, selected: &mut f64, as_table: &mut bool) {
+///
+/// `also` is said with each year on the slider's value, after the fan's own sentence: the readout of a chart under the
+/// fan that the slider moves, so a screen reader hears it change (rule 21).
+pub fn show_fan(
+    ui: &mut Ui,
+    output: &Output,
+    spending: bool,
+    selected: &mut f64,
+    as_table: &mut bool,
+    also: &dyn Fn(usize) -> String,
+) {
     let Some(inputs) = FanInputs::of(output) else {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
     };
-    let fan = inputs.fan();
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &fan, &inputs.bands, spending, selected, as_table));
+    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &inputs, spending, selected, as_table, also));
 }
 
 /// What the net-worth fan is drawn from, owned: the tax years' labels, the single path, the bands of the simulated paths
@@ -857,12 +866,13 @@ impl FanInputs {
 fn fan_body(
     ui: &mut Ui,
     output: &Output,
-    fan: &Fan<'_>,
-    bands: &[Band],
+    inputs: &FanInputs,
     spending: bool,
     selected: &mut f64,
     as_table: &mut bool,
+    also: &dyn Fn(usize) -> String,
 ) {
+    let (fan, bands) = (&inputs.fan(), inputs.bands.as_slice());
     let heading = &trf("Net worth, {basis}", &[("basis", basis(output.real))]);
     let last = output.periods.len().saturating_sub(1);
     let index = (selected.round().max(0.0) as usize).min(last);
@@ -900,7 +910,11 @@ fn fan_body(
     let current = fan.readout(index).map(|r| point_text(output, &r)).unwrap_or_default();
     let top = last as f64;
     Field::new(tr("Tax year")).show(ui, |ui, _| {
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        let spoken = match also(index) {
+            more if more.is_empty() => current.clone(),
+            more => trf("{fan} {more}", &[("fan", &current), ("more", &more)]),
+        };
+        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(spoken).show(ui);
     });
     Text::new(current).show(ui);
     if spending && output.summary.first_shortfall.is_none() {

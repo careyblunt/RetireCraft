@@ -5,7 +5,7 @@ use crate::QUICK_PATHS;
 use crate::overview::open_fold;
 use crate::uk::{self, scrolled};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::vec2;
+use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, sample};
@@ -114,12 +114,39 @@ fn texts(fixture: &Fixture) -> Vec<String> {
 fn the_chart_is_named_by_its_heading_and_the_readout_says_the_counts_of_the_year_the_slider_is_on() -> Got<()> {
     let screen = screen(uk::session(Some(STRETCHED)), PATHS);
     let still = screen.overview().and_then(|m| m.still_paying).ok_or("the paths still paying")?;
-    let window = window_of(screen);
+    let mut window = window_of(screen);
     let images = names(&window, AccessRole::Image);
     assert!(images.iter().any(|n| n.starts_with("Paths still paying: Chart from tax year")), "{images:?}");
     let readout = still.readout(0);
     assert!(readout.starts_with("By ") && readout.contains(" had run short; "), "{readout}");
     assert!(texts(&window).contains(&readout), "the readout is on the screen: {readout}");
+    // The slider moves the year, and the readout follows it; the slider says it too, for a screen reader (rule 21).
+    let on_slider = |window: &Fixture| {
+        let tree = window.tree();
+        let key = tree.focused_key();
+        tree.name_of(key).is_some_and(|n| n.starts_with("Tax year"))
+    };
+    for _ in 0..120 {
+        if on_slider(&window) {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(on_slider(&window), "the keyboard reaches the year slider");
+    for _ in 0..5 {
+        window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    }
+    let later = still.readout(5);
+    assert_ne!(later, readout, "a later year says other counts");
+    assert!(texts(&window).contains(&later), "the readout follows the slider: {later}");
+    let values: Vec<String> = {
+        let tree = window.tree();
+        tree.with_role(Role::Node(AccessRole::Slider))
+            .into_iter()
+            .filter_map(|k| tree.value_of(k).map(str::to_owned))
+            .collect()
+    };
+    assert!(values.iter().any(|v| v.contains(&later)), "the slider's value says it: {values:?}");
     let headings = names(&window, AccessRole::Heading);
     assert!(headings.iter().any(|h| h == "Paths still paying"), "{headings:?}");
     Ok(())

@@ -490,14 +490,17 @@ fn assumptions_and_figures_start_folded_their_header_names_the_tax_year_and_the_
     let labels = names(&window, AccessRole::Label);
     assert!(!labels.iter().any(|l| l.starts_with("Inflation: ")), "the assumptions are folded away: {labels:?}");
     assert!(!labels.iter().any(|l| l.contains("not advice")), "the disclaimer is inside About this chart (#660)");
+    let years: Vec<String> =
+        screen.borrow().output().map(|o| o.figures.years.iter().map(|y| y.label.clone()).collect()).unwrap_or_default();
+    assert!(!years.is_empty(), "the result has a tax year with figures");
+    let title = disclosure(&window, "About this chart").and_then(|f| window.tree().name_of(f.node).map(str::to_owned));
+    let title = title.unwrap_or_default();
+    assert!(years.iter().all(|y| title.contains(y.as_str())), "the closed fold names the tax year {years:?}: {title}");
     open_fold(&mut window, "About this chart");
     assert_eq!(expanded(&window, "Figures used"), Some(false), "the figures start closed inside it");
     let labels = names(&window, AccessRole::Label);
     assert!(!labels.iter().any(|l| l.contains("Income Tax Act")), "and so are the sources: {labels:?}");
     assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer shows with the figures closed (R18)");
-    let years: Vec<String> =
-        screen.borrow().output().map(|o| o.figures.years.iter().map(|y| y.label.clone()).collect()).unwrap_or_default();
-    assert!(!years.is_empty(), "the result has a tax year with figures");
     let header =
         disclosure(&window, "Figures used").and_then(|found| window.tree().name_of(found.node).map(str::to_owned));
     let header = header.unwrap_or_default();

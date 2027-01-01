@@ -243,7 +243,7 @@ fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPayin
                 .map_or(0.0, |f| f.fan().layout(&cx.painter, rect, &fan_style, &axis).plot.left() - rect.left());
             let style = ChartStyle::on_surface_in(tokens, surface, Palette::Accent).with_patterns(patterns);
             let series = [Series { label: heading, values: &shares }];
-            Line::new(&labels, &series).without_legend().value_range(0.0, 1.0).gutter_at_least(gutter).paint(
+            Line::new(&labels, &series).without_legend().stepped().value_range(0.0, 1.0).gutter_at_least(gutter).paint(
                 &cx.painter,
                 rect,
                 &style,
@@ -263,9 +263,20 @@ fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPayin
     Text::new(still.readout(index)).show(ui);
 }
 
+/// The fold's header: "About this chart", then the tax year of the figures it holds, so it is said without opening the fold
+/// (R18, #660).
+pub fn about_title(output: &Output) -> String {
+    let years: Vec<&str> = output.figures.years.iter().map(|y| y.label.as_str()).collect();
+    match years.as_slice() {
+        [] => tr("About this chart").to_owned(),
+        [year] => trf("About this chart: figures for tax year {year}", &[("year", year)]),
+        years => trf("About this chart: figures for tax years {years}", &[("years", &years.join(", "))]),
+    }
+}
+
 /// "About this chart": what the line is, and the figures and disclaimer.
 fn about(ui: &mut Ui, output: &Output, charted: bool) {
-    Section::new(tr("About this chart")).id_salt("about_paths_still_paying").initially_open(false).show(ui, |ui, _| {
+    Section::new(about_title(output)).id_salt("about_paths_still_paying").initially_open(false).show(ui, |ui, _| {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
             if charted {
                 Text::new(tr(

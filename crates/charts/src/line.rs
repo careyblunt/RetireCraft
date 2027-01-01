@@ -25,6 +25,8 @@ pub struct Line<'a> {
     legend: bool,
     fixed: Option<(f64, f64)>,
     gutter: f32,
+    stepped: bool,
+    markers: bool,
 }
 
 impl<'a> Line<'a> {
@@ -39,6 +41,8 @@ impl<'a> Line<'a> {
             legend: true,
             fixed: None,
             gutter: 0.0,
+            stepped: false,
+            markers: true,
         }
     }
 
@@ -88,6 +92,16 @@ impl<'a> Line<'a> {
     #[must_use]
     pub fn gutter_at_least(mut self, gutter: f32) -> Self {
         self.gutter = if gutter.is_finite() { gutter.max(0.0) } else { 0.0 };
+        self
+    }
+
+    /// The same chart with each line drawn as steps: a value holds until the next period, where the line goes straight up or
+    /// down to the next value, and no marker is drawn on each period's point. For a count that changes at a period and
+    /// holds between, such as the share of paths still paying. The marker on the selected period is kept.
+    #[must_use]
+    pub fn stepped(mut self) -> Self {
+        self.stepped = true;
+        self.markers = false;
         self
     }
 
@@ -212,7 +226,14 @@ impl<'a> Line<'a> {
             let mut run: Vec<Pos2> = Vec::new();
             for i in 0..=self.len() {
                 match series.at(i).filter(|_| i < self.len()) {
-                    Some(v) => run.push(pos2(layout.x(i), layout.y(v))),
+                    Some(v) => {
+                        if self.stepped
+                            && let Some(before) = run.last().copied()
+                        {
+                            run.push(pos2(layout.x(i), before.y));
+                        }
+                        run.push(pos2(layout.x(i), layout.y(v)));
+                    }
                     None => {
                         if run.len() > 1 {
                             dashed(painter, std::mem::take(&mut run), stroke, style.dash_of(s), style);
@@ -221,7 +242,8 @@ impl<'a> Line<'a> {
                     }
                 }
             }
-            for i in self.marked(&layout, style, s) {
+            let marked = if self.markers { self.marked(&layout, style, s) } else { Vec::new() };
+            for i in marked {
                 if let Some(v) = series.at(i) {
                     let at = pos2(layout.x(i), layout.y(v));
                     let outline = self.overlay.hollow(i).then_some(style.grid_width.max(1.0));

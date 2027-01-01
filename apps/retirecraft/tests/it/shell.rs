@@ -165,10 +165,20 @@ fn the_sample_opens_on_overview_with_the_projection() {
     });
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "Overview shows the projection's chart");
-    assert!(
-        fold_state(&window, "About this chart").is_some(),
-        "with the figures and disclaimer (R18) in its fold (#660)"
-    );
+    // The figures and the disclaimer (R18) are in the chart's fold (#660): closed at first, its header names the tax year.
+    assert_eq!(fold_state(&window, "About this chart"), Some(false), "the fold starts closed");
+    assert!(!labels(&window).iter().any(|label| label.contains("not advice")), "the disclaimer is inside it");
+    let tree = window.tree();
+    let fold = tree
+        .with_role(Role::Node(AccessRole::Button))
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("About this chart: figures for tax year")))
+        .and_then(|key| window.target(key));
+    assert!(fold.is_some(), "its header names the figures' tax year");
+    if let Some(fold) = fold {
+        window.access(craft::ui::testing::focus::AccessActionKind::Click, &fold).idle(3);
+    }
+    assert!(labels(&window).iter().any(|label| label.contains("not advice")), "opened, it holds the disclaimer (R18)");
     // The top bar shows no title (#388): the content's heading names the view.
     let tree = window.tree();
     let headings = tree.with_role(Role::Node(AccessRole::Heading));
