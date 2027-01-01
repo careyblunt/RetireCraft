@@ -20,6 +20,7 @@ use crate::screens::data::{
 };
 use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
+use crate::still_paying::StillPaying;
 use crate::tile::{KeyFigure, key_figures};
 use crate::uncertainty::{DiagnosticsOut, ages_of};
 use craft::egui::Ui;
@@ -229,6 +230,9 @@ pub struct OverviewModel {
     /// When the median of the paths that ran short first did so, as "age 79" or each person's age; `None` when no path
     /// ran short or `monte_carlo`'s diagnostics are not part of this result (a what-if, an edited draft, a run not landed).
     pub median_short_at: Option<String>,
+    /// The share of paths that have paid spending in every year so far, year by year (#664); `None` under the same
+    /// conditions as [`OverviewModel::median_short_at`], and when the run's counts are not those of the plan's tax years.
+    pub still_paying: Option<StillPaying>,
     /// Whether the result is a what-if's: a copy of the household with the held edits.
     pub what_if: bool,
     /// Key ages and dates, in date order.
@@ -350,6 +354,10 @@ impl OverviewModel {
             _ => None,
         };
         let median_short_at = diagnostics.and_then(|d| median_first_short(output, d));
+        let still_paying = match (&gauge, diagnostics) {
+            (Some(gauge), Some(d)) => StillPaying::of(output, d, gauge.paths),
+            _ => None,
+        };
         let mut context = Context::of_output(output);
         if let Some(facts) = facts {
             context.add_names(&facts.household);
@@ -362,6 +370,7 @@ impl OverviewModel {
             gauge,
             median_end,
             median_short_at,
+            still_paying,
             what_if: edited,
             key_dates: key_dates(output, facts, edited),
             timeline_left_out: edited || facts.is_none(),
@@ -790,29 +799,57 @@ fn fan_table(heading: &str, output: &Output, fan: &Fan<'_>) -> TableData {
 /// the tax years and speaks each one (§11.4, C9). `spending`: whether the plan has spending; without it, the line that
 /// says whether it is paid in full is left out (#392).
 pub fn show_fan(ui: &mut Ui, output: &Output, spending: bool, selected: &mut f64, as_table: &mut bool) {
-    let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
-    if labels.is_empty() {
+    let Some(inputs) = FanInputs::of(output) else {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
-    }
-    let path: Vec<f64> = output.periods.iter().map(|p| p.net_worth).collect();
-    let bands_out = output.monte_carlo.as_ref().map_or(&[][..], |mc| mc.bands.as_slice());
-    // The outer band first: the middle 80% of paths, then the middle 50%.
-    let bands: Vec<Band> = if bands_out.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            Band { low: bands_out.iter().map(|b| b.p10).collect(), high: bands_out.iter().map(|b| b.p90).collect() },
-            Band { low: bands_out.iter().map(|b| b.p25).collect(), high: bands_out.iter().map(|b| b.p75).collect() },
-        ]
     };
-    let median: Vec<f64> = bands_out.iter().map(|b| b.p50).collect();
-    let mut fan = Fan::new(&labels).line(&path);
-    if !bands.is_empty() {
-        fan = fan.bands(&bands).median(&median);
-    }
+    let fan = inputs.fan();
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &fan, &bands, spending, selected, as_table));
+    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &fan, &inputs.bands, spending, selected, as_table));
+}
+
+/// What the net-worth fan is drawn from, owned: the tax years' labels, the single path, the bands of the simulated paths
+/// (the outer one first: the middle 80% of paths, then the middle 50%) and their median. The charts under the fan build
+/// it again to draw on the same axis.
+pub(crate) struct FanInputs {
+    labels: Vec<String>,
+    path: Vec<f64>,
+    pub(crate) bands: Vec<Band>,
+    median: Vec<f64>,
+}
+
+impl FanInputs {
+    /// The inputs of `output`'s fan; `None` when it has no tax years.
+    pub(crate) fn of(output: &Output) -> Option<FanInputs> {
+        let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
+        if labels.is_empty() {
+            return None;
+        }
+        let path = output.periods.iter().map(|p| p.net_worth).collect();
+        let bands_out = output.monte_carlo.as_ref().map_or(&[][..], |mc| mc.bands.as_slice());
+        let bands: Vec<Band> = if bands_out.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                Band {
+                    low: bands_out.iter().map(|b| b.p10).collect(),
+                    high: bands_out.iter().map(|b| b.p90).collect(),
+                },
+                Band {
+                    low: bands_out.iter().map(|b| b.p25).collect(),
+                    high: bands_out.iter().map(|b| b.p75).collect(),
+                },
+            ]
+        };
+        let median = bands_out.iter().map(|b| b.p50).collect();
+        Some(FanInputs { labels, path, bands, median })
+    }
+
+    /// The fan drawn from them.
+    pub(crate) fn fan(&self) -> Fan<'_> {
+        let fan = Fan::new(&self.labels).line(&self.path);
+        if self.bands.is_empty() { fan } else { fan.bands(&self.bands).median(&self.median) }
+    }
 }
 
 /// What the fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and the

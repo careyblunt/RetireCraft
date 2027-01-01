@@ -17,6 +17,7 @@ use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
+use crate::still_paying;
 use crate::uncertainty::{DiagnosticsOut, run_monte_carlo, spending_rule};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
@@ -532,12 +533,14 @@ impl ProjectionScreen {
                             .show(ui);
                         net_worth = link.clicks > 0;
                     }
+                    // The paths still paying, on the fan's axis, with "About this chart", which holds the figures and
+                    // disclaimer (R18, #660).
+                    still_paying::show(ui, output, model, spending, progress.is_some(), self.selected, self.table);
                     overview::show_key_dates(ui, model);
                     let total = self.panel_count.unwrap_or(model.warning_total);
                     panel = overview::show_top_warnings(ui, model, total);
                     overview::show_assumptions(ui, model);
                 });
-                figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
             (panel, form, net_worth)
         });

@@ -298,3 +298,23 @@ fn a_single_point_on_a_line_chart_stays_clear_of_the_value_axis() {
         assert!(layout.low <= 0.0, "the money axis starts at zero");
     });
 }
+
+#[test]
+fn a_line_with_a_fixed_range_and_a_gutter_lines_up_with_a_chart_above_it() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let values = [0.9, 0.8, 0.7];
+    let series = [Series { label: "share", values: &values }];
+    let names = labels(3);
+    let fmt = |v: f64| format!("{:.0}%", v * 100.0);
+    with_painter(|p| {
+        let free = Line::new(&names, &series).layout(p, rect(), &style, &fmt);
+        assert!(free.high < 1.0 + f64::EPSILON && free.low <= 0.0, "unfixed, the axis follows the values and zero");
+        let wide = free.plot.left() - rect().left() + 40.0;
+        let fixed =
+            Line::new(&names, &series).value_range(0.0, 1.0).gutter_at_least(wide).layout(p, rect(), &style, &fmt);
+        assert!((fixed.low, fixed.high) == (0.0, 1.0), "the axis is the range asked for: {fixed:?}");
+        assert!(fixed.plot.left() >= rect().left() + wide - 0.01, "the plot starts no nearer than the gutter");
+        assert!(fixed.plot.left() > free.plot.left(), "a wider gutter moves the plot right");
+        assert_eq!(fixed.plot.right(), free.plot.right(), "the right edge is the same");
+    });
+}

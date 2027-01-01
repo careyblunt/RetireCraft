@@ -17,6 +17,7 @@ pub(crate) mod run_guard;
 pub mod screens;
 pub mod sentences;
 pub mod shell;
+pub mod still_paying;
 pub mod tile;
 pub mod uncertainty;
 

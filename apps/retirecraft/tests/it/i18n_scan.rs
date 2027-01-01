@@ -178,6 +178,8 @@ const NOT_TEXT: &[&str] = &[
     "about_contributions",
     // The id of Uncertainty's "About this chart" fold (#561).
     "about_depletion",
+    // The id of Overview's "Paths still paying" "About this chart" fold (#664).
+    "about_paths_still_paying",
     // The id of Uncertainty's "About these comparisons" fold (#641).
     "about_contrast",
     // The ids of the Plans hub's folds (#558): the assumptions table, and what the survivor share is.

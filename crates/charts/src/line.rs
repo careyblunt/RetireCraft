@@ -23,12 +23,23 @@ pub struct Line<'a> {
     overlay: Overlay<'a>,
     hidden: &'a [usize],
     legend: bool,
+    fixed: Option<(f64, f64)>,
+    gutter: f32,
 }
 
 impl<'a> Line<'a> {
     /// A line chart over periods named `labels`, a line for each of `series`.
     pub fn new(labels: &'a [String], series: &'a [Series<'a>]) -> Self {
-        Line { labels, series, places: &[], overlay: Overlay::default(), hidden: &[], legend: true }
+        Line {
+            labels,
+            series,
+            places: &[],
+            overlay: Overlay::default(),
+            hidden: &[],
+            legend: true,
+            fixed: None,
+            gutter: 0.0,
+        }
     }
 
     /// The same chart with each period placed at its place in `places` rather than evenly, such as months since a
@@ -64,6 +75,22 @@ impl<'a> Line<'a> {
         self
     }
 
+    /// The same chart with its value axis fixed to `low` to `high`, widened to round numbers, rather than to the values
+    /// drawn and zero: for a share that always runs from 0 to 1. Ends that are not numbers leave the axis as it was.
+    #[must_use]
+    pub fn value_range(mut self, low: f64, high: f64) -> Self {
+        self.fixed = (low.is_finite() && high.is_finite() && high > low).then_some((low, high));
+        self
+    }
+
+    /// The same chart with at least `gutter` points between its rect's left and its plot, so that its plot starts where
+    /// another chart's does: two charts one above the other, over the same periods, line up.
+    #[must_use]
+    pub fn gutter_at_least(mut self, gutter: f32) -> Self {
+        self.gutter = if gutter.is_finite() { gutter.max(0.0) } else { 0.0 };
+        self
+    }
+
     /// The number of periods.
     pub fn len(&self) -> usize {
         self.labels.len()
@@ -74,8 +101,11 @@ impl<'a> Line<'a> {
         self.labels.is_empty()
     }
 
-    /// The range the value axis covers: every value drawn, and zero.
+    /// The range the value axis covers: every value drawn, and zero, or the range [`Line::value_range`] fixed.
     pub fn range(&self) -> (f64, f64) {
+        if let Some(fixed) = self.fixed {
+            return fixed;
+        }
         (0..self.len())
             .flat_map(|i| self.series.iter().filter_map(move |s| s.at(i)))
             .fold((0.0, 0.0), |(low, high), v| (low.min(v), high.max(v)))
@@ -91,7 +121,11 @@ impl<'a> Line<'a> {
     ) -> PlotLayout {
         let names: Vec<&str> = if self.legend { self.series.iter().map(|s| s.label).collect() } else { Vec::new() };
         let room = self.overlay.room(painter, style);
-        let p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
+        let mut p = plan_with(painter, rect, style, self.range(), value_label, &names, &room);
+        let left = rect.left() + self.gutter;
+        if p.plot.left() < left && left < p.plot.right() {
+            p.plot.min.x = left;
+        }
         let mut layout = PlotLayout {
             plot: p.plot,
             low: p.low,
