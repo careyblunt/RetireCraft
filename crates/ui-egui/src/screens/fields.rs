@@ -1391,7 +1391,11 @@ fn series_body(
         }
     };
     let lines = || {
-        let lines = Line::new(labels, &series).overlay(overlay).places(parts.places).hidden(legend_hidden);
+        let lines = Line::new(labels, &series)
+            .overlay(overlay)
+            .places(parts.places)
+            .hidden(legend_hidden)
+            .zero_line(chart.parts.zero_line);
         if own_legend { lines.without_legend() } else { lines }
     };
     let shares = chart.shares;
@@ -1493,7 +1497,12 @@ fn series_body(
     };
     let current = readout
         .map(|mut r| {
-            let shown_values: Vec<_> = r.values.iter().filter(|v| !shown.is_hidden(v.label)).collect();
+            let shown_values: Vec<_> = r
+                .values
+                .iter()
+                .filter(|v| !shown.is_hidden(v.label))
+                .filter(|v| !(chart.parts.skip_missing && v.value.is_none()))
+                .collect();
             // A layer that shows as nothing in whole units is left out; the value itself is not rounded (P8).
             let nothing =
                 |value: Option<f64>| value.is_some_and(|v| (if shares { v * 100.0 } else { v }).round() == 0.0);

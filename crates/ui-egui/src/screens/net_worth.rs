@@ -17,6 +17,7 @@
 use super::chart_view::{ChartRange, person_names, plan_ranges};
 use super::common::{Group, Recorded, Start, month_places};
 use super::data::{Birth, HouseholdData, PersonRow, Role};
+use super::net_worth_accounts::AccountsOnly;
 use super::timeline::age_at;
 use crate::format::{basis, decimal, money, month_text};
 use crate::i18n::{tr, trf};
@@ -115,6 +116,8 @@ pub struct NetWorthModel {
     pub people: Vec<(String, String)>,
     /// The projected period with the highest net worth, the first of any that tie: its label and amount (#533 N7).
     pub highest: Option<(String, f64)>,
+    /// The "Accounts only" view of the plan's single path (#663).
+    pub accounts_only: AccountsOnly,
 }
 
 /// The name of the property layer.
@@ -141,6 +144,18 @@ fn month_reaching(birth: Birth, age: u8) -> Option<Month> {
 impl NetWorthModel {
     /// The model of `output`, the single path of `scenario` of `household`, with the plan's dated events.
     pub fn of(output: &Output, household: &HouseholdData, scenario: &str, events: &[Dated]) -> NetWorthModel {
+        NetWorthModel::with_life(output, household, scenario, events, &[])
+    }
+
+    /// [`NetWorthModel::of`], with `life`, the plan's dated life events (an event's `id` opens it on Events; another
+    /// mark's is empty), which the "Accounts only" view marks (#663).
+    pub fn with_life(
+        output: &Output,
+        household: &HouseholdData,
+        scenario: &str,
+        events: &[Dated],
+        life: &[Dated],
+    ) -> NetWorthModel {
         let periods = &output.periods;
         let role_of = |id: &str| household.accounts.iter().find(|a| a.id == id).map_or(Role::Other, |a| a.role());
         // The roles with an account, in the Accounts hub's order; then property and debts when there are any.
@@ -304,7 +319,7 @@ impl NetWorthModel {
             }
         }
 
-        let ages = household
+        let ages: Vec<(String, Vec<String>)> = household
             .people
             .iter()
             .zip(&names)
@@ -328,10 +343,20 @@ impl NetWorthModel {
             .collect();
 
         // The ranges start at today: the history is not the plan's.
-        let ranges = plan_ranges(Some(household), scenario, &starts.iter().map(String::as_str).collect::<Vec<_>>())
-            .into_iter()
+        let plan = plan_ranges(Some(household), scenario, &starts.iter().map(String::as_str).collect::<Vec<_>>());
+        let ranges = plan
+            .iter()
+            .cloned()
             .map(|r| ChartRange { first: r.first + recorded, last: r.last + recorded, ..r })
             .collect();
+        // The accounts alone are the projected periods only: no history, and the ages and ranges counted from the first.
+        let deaths: Vec<(String, Option<Month>)> =
+            household.people.iter().zip(&names).map(|(person, name)| (name.clone(), death(person))).collect();
+        let projected_ages: Vec<(String, Vec<String>)> = ages
+            .iter()
+            .map(|(name, values)| (name.clone(), values.get(recorded..).unwrap_or_default().to_vec()))
+            .collect();
+        let accounts_only = AccountsOnly::of(output, &deaths, (&start_months, last_end), projected_ages, plan, life);
 
         let now = history.months.last().and_then(|month| {
             let at = recorded - 1;
@@ -382,6 +407,7 @@ impl NetWorthModel {
             end,
             people,
             highest,
+            accounts_only,
         }
     }
 
