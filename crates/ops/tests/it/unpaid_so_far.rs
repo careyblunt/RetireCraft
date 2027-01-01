@@ -44,9 +44,10 @@ fn accounts_total_plus_property_less_debts_is_net_worth_in_every_period() {
             for p in &out.periods {
                 let parts: f64 =
                     p.properties.iter().map(|x| x.amount).sum::<f64>() - p.debts.iter().map(|x| x.amount).sum::<f64>();
-                // Each of the four amounts is rounded to the cent.
+                // Each amount is rounded on its own: half a cent for each of the parts and for the two totals.
+                let slack = 0.005 * (p.properties.len() + p.debts.len() + 2) as f64 + 1e-9;
                 assert!(
-                    (p.accounts_total + parts - p.net_worth).abs() <= 0.03,
+                    (p.accounts_total + parts - p.net_worth).abs() <= slack,
                     "{scenario} real {real} {}: {} + {parts} against {}",
                     p.label,
                     p.accounts_total,
