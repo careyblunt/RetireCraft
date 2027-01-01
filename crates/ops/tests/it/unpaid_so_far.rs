@@ -42,8 +42,8 @@ fn accounts_total_plus_property_less_debts_is_net_worth_in_every_period() {
         for real in [false, true] {
             let out = project(&session, scenario, real);
             for p in &out.periods {
-                let parts: f64 = p.properties.iter().map(|x| x.amount).sum::<f64>()
-                    - p.debts.iter().map(|x| x.amount).sum::<f64>();
+                let parts: f64 =
+                    p.properties.iter().map(|x| x.amount).sum::<f64>() - p.debts.iter().map(|x| x.amount).sum::<f64>();
                 // Each of the four amounts is rounded to the cent.
                 assert!(
                     (p.accounts_total + parts - p.net_worth).abs() <= 0.03,
@@ -91,12 +91,9 @@ fn a_plan_that_never_runs_short_has_nothing_unpaid_in_any_period() {
 #[test]
 fn output_from_before_the_fields_still_reads() {
     let session = session();
-    let mut value = call(
-        &session,
-        "project",
-        json!({"household": sample::ID, "scenario": "broke", "method": "deterministic"}),
-    )
-    .unwrap();
+    let mut value =
+        call(&session, "project", json!({"household": sample::ID, "scenario": "broke", "method": "deterministic"}))
+            .unwrap();
     for p in value["periods"].as_array_mut().unwrap() {
         let p = p.as_object_mut().unwrap();
         p.remove("accounts_total");
