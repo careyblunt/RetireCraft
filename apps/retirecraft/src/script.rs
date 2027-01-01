@@ -32,6 +32,12 @@ const MARGIN: f32 = 8.0;
 /// from a run on its own thread, so the first look may come before them. Each look waits for the window to settle.
 const UNFOLD_LOOKS: usize = 30;
 
+/// How many times the sections still closed are pressed again, so a fold inside a fold is opened too.
+const UNFOLD_PASSES: usize = 3;
+
+/// How many times a scroll that fell short is turned again.
+const SCROLL_RETRIES: usize = 3;
+
 /// A form a run can open (`RETIRECRAFT_FORM`), by the button a user presses to open it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
@@ -399,6 +405,12 @@ pub struct Script {
     seeded: bool,
     /// Whether the folded sections were opened to find the button of the form.
     revealed: bool,
+    /// How many more times a section left closed is pressed again: one inside another, such as the figures inside a
+    /// chart's "About this chart", shows only once the one around it is open.
+    unfold_passes: usize,
+    /// How many more times a scroll that fell short is turned again: a page far longer than the window takes more than
+    /// one turn of the wheel.
+    scroll_retries: usize,
     /// How long the window draws between two steps.
     settle: Duration,
 }
@@ -440,6 +452,8 @@ impl Script {
             outcome: None,
             seeded: false,
             revealed: false,
+            unfold_passes: UNFOLD_PASSES,
+            scroll_retries: SCROLL_RETRIES,
             settle: SETTLE,
         }
     }
@@ -521,7 +535,15 @@ impl Script {
                     self.steps.push_front(Step::Unfold(looks + 1));
                 }
             }),
-            (Step::Unfolded, Some(tree)) => unfolded(tree),
+            (Step::Unfolded, Some(tree)) => match unfolded(tree) {
+                Err(_) if self.unfold_passes > 0 => {
+                    self.unfold_passes -= 1;
+                    self.steps.push_front(Step::Unfolded);
+                    self.steps.push_front(Step::Unfold(0));
+                    Ok(())
+                }
+                result => result,
+            },
             (Step::Opened(form), Some(tree)) => opened(tree, *form, &form.label(shell)),
             (Step::Scroll(wanted, depth), Some(tree)) => scroll(&host, tree, wanted, *depth).map(|more| {
                 // The regions inside it move with it, so each is turned once the one around it has settled.
@@ -535,7 +557,16 @@ impl Script {
                 }
                 Ok(())
             }
-            (Step::Scrolled(wanted), Some(tree)) => scrolled(tree, wanted),
+            (Step::Scrolled(wanted), Some(tree)) => match scrolled(tree, wanted) {
+                Err(_) if self.scroll_retries > 0 && named(tree, wanted).is_some() => {
+                    self.scroll_retries -= 1;
+                    self.steps.push_front(Step::Scrolled(wanted.clone()));
+                    self.steps.push_front(Step::Rest);
+                    self.steps.push_front(Step::Scroll(wanted.clone(), 0));
+                    Ok(())
+                }
+                result => result,
+            },
         };
         if let Err(message) = result {
             self.outcome = Some(Err(message));

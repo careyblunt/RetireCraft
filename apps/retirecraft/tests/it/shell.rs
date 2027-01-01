@@ -165,7 +165,20 @@ fn the_sample_opens_on_overview_with_the_projection() {
     });
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "Overview shows the projection's chart");
-    assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
+    // The figures and the disclaimer (R18) are in the chart's fold (#660): closed at first, its header names the tax year.
+    assert_eq!(fold_state(&window, "About this chart"), Some(false), "the fold starts closed");
+    assert!(!labels(&window).iter().any(|label| label.contains("not advice")), "the disclaimer is inside it");
+    let tree = window.tree();
+    let fold = tree
+        .with_role(Role::Node(AccessRole::Button))
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("About this chart: figures for tax year")))
+        .and_then(|key| window.target(key));
+    assert!(fold.is_some(), "its header names the figures' tax year");
+    if let Some(fold) = fold {
+        window.access(craft::ui::testing::focus::AccessActionKind::Click, &fold).idle(3);
+    }
+    assert!(labels(&window).iter().any(|label| label.contains("not advice")), "opened, it holds the disclaimer (R18)");
     // The top bar shows no title (#388): the content's heading names the view.
     let tree = window.tree();
     let headings = tree.with_role(Role::Node(AccessRole::Heading));
@@ -435,10 +448,10 @@ fn a_folded_section_opened_in_one_run_is_open_in_the_next() {
     }
     let (_app, window) = overview_over(&folder);
     let state = fold_state(&window, "Assumptions used");
-    let figures = fold_state(&window, "Figures used");
+    let about = fold_state(&window, "About this chart");
     let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(state, Some(true), "the next run shows it open");
-    assert_eq!(figures, Some(false), "and the section left closed, closed");
+    assert_eq!(about, Some(false), "and the section left closed, closed");
 }
 
 /// Tabs on until the focus is on a control whose name starts with `start`, checking it was reached.

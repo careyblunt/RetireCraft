@@ -17,6 +17,7 @@ use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
+use crate::still_paying;
 use crate::uncertainty::{DiagnosticsOut, run_monte_carlo, spending_rule};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
@@ -522,7 +523,9 @@ impl ProjectionScreen {
                     }
                     // The key figures first: the share of paths that last, said here once, and the median at the end.
                     overview::show_key_figures(ui, model, spending, progress.is_some());
-                    overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table);
+                    let still = model.still_paying.as_ref().filter(|s| spending && s.failed() > 0);
+                    let also = |index: usize| still.map(|s| s.readout(index)).unwrap_or_default();
+                    overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table, &also);
                     // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
                     if self.hosted {
                         let link = flat::icon_button(tr("See what net worth is made of"), flat::ROW_CLOSED)
@@ -532,12 +535,14 @@ impl ProjectionScreen {
                             .show(ui);
                         net_worth = link.clicks > 0;
                     }
+                    // The paths still paying, on the fan's axis, with "About this chart", which holds the figures and
+                    // disclaimer (R18, #660).
+                    still_paying::show(ui, output, model, spending, progress.is_some(), self.selected, self.table);
                     overview::show_key_dates(ui, model);
                     let total = self.panel_count.unwrap_or(model.warning_total);
                     panel = overview::show_top_warnings(ui, model, total);
                     overview::show_assumptions(ui, model);
                 });
-                figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
             (panel, form, net_worth)
         });
