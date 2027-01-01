@@ -46,6 +46,10 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
      shortfall for each tax year on the deterministic path, with each tax year's net worth in parts \
      (`accounts`, `properties` and `debts`: each one's id and amount at the year's end; their names are in the \
      top-level lists of the same names), the figures' tax years and sources, the warnings and the disclaimer. \
+     Each period also has `accounts_total`: every account's balance at the period's end, in the same basis as \
+     `net_worth`, which is net worth without property and debts; and `unpaid_so_far`: the running sum of \
+     `shortfall` from the plan's start to that period, which in real mode adds each year's amount at that year's \
+     start prices, as `shortfall` is. \
      Its `summary` also has key figures of the deterministic path, in the output's money (#638). \
      `retirement_cover_years`: the accounts' total (no property or debts) at the start of the first full tax year in \
      which everyone has retired, divided by that year's spending; a household already retired takes its first full \
@@ -212,7 +216,8 @@ pub struct PeriodOut {
     #[serde(default)]
     pub accounts_total: f64,
     /// The spending that could not be paid from the plan's start up to and including this period (#661): the
-    /// running sum of `shortfall`. It never falls, and is 0 until the first short period.
+    /// running sum of `shortfall`. It never falls, and is 0 until spending first goes unpaid (amounts too small to show can add up
+    /// before `summary.first_shortfall`).
     #[serde(default)]
     pub unpaid_so_far: f64,
     /// Each account's balance at the period's end, by id (#534). With `properties` less `debts` it sums to
