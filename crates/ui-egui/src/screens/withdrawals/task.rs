@@ -25,18 +25,19 @@ use crate::screens::task::{TaskPlace, TileStatus};
 use crate::shell::ShellModel;
 
 /// The phases in the order core runs them: by the month each starts. What a start is in months depends on the household
-/// (an age, a retirement), which this side does not work out, so only the starts it can place are ordered: the plan's
-/// first month first, fixed months by date, the plan's last month last; the others keep their place among themselves,
-/// between the fixed months and the plan's last.
+/// (an age, a retirement), which this side does not work out. So the phases are put in order of start only when every
+/// start is the plan's first month, a fixed month or the plan's last; with any other start, they keep their saved order.
 pub fn in_run_order(phases: &[PhaseData]) -> Vec<&PhaseData> {
     let key = |p: &PhaseData| match &p.start {
-        PhaseStartData::Boundary(Boundary::PlanStart) => (0u8, None),
-        PhaseStartData::Boundary(Boundary::Date(month)) => (1, Some(*month)),
-        PhaseStartData::Boundary(Boundary::PlanEnd) => (3, None),
-        _ => (2, None),
+        PhaseStartData::Boundary(Boundary::PlanStart) => Some((0u8, None)),
+        PhaseStartData::Boundary(Boundary::Date(month)) => Some((1, Some(*month))),
+        PhaseStartData::Boundary(Boundary::PlanEnd) => Some((2, None)),
+        _ => None,
     };
     let mut out: Vec<&PhaseData> = phases.iter().collect();
-    out.sort_by_key(|p| key(p));
+    if phases.iter().all(|p| key(p).is_some()) {
+        out.sort_by_key(|p| key(p));
+    }
     out
 }
 
@@ -411,7 +412,7 @@ impl WithdrawalsModel {
                 &[("target", &self.target_name(target))],
             ),
             PhaseRuleData::Stack if phase.stack.is_empty() => tr(
-                "by kind of account: cash, then taxable accounts, then pensions, then tax-free accounts, money free of a penalty first",
+                "by type of account: cash, then taxable accounts, then pensions, then tax-free accounts, then health accounts, then any other, money free of a penalty first",
             )
             .to_owned(),
             PhaseRuleData::Stack => {
@@ -459,7 +460,7 @@ impl WithdrawalsModel {
             Some(DrawdownData::Phased(phases)) if !phases.is_empty() => {
                 TileStatus::Count(trn(u64::try_from(phases.len()).unwrap_or(u64::MAX), "{n} phase", "{n} phases"))
             }
-            Some(DrawdownData::Phased(_)) => TileStatus::Attention(tr("needs a first phase").to_owned()),
+            Some(DrawdownData::Phased(_)) => TileStatus::Attention(tr("no phase yet").to_owned()),
             _ => TileStatus::Needs(tr("Choose drawing in phases first").to_owned()),
         }
     }
@@ -535,7 +536,7 @@ mod tests {
     /// one, and the hub says the plan needs a phase before it can be projected, not that it draws in proportion.
     #[test]
     fn a_phased_policy_with_no_phase_says_it_needs_one_and_not_that_it_draws_in_proportion() -> Got<()> {
-        let (_dir, mut shell, mut model) = typed_task()?;
+        let (_dir, _shell, mut model) = typed_task()?;
         model.close_task();
         let id = model.scenario.clone().ok_or("a plan is open")?;
         let reading = model.reading.as_mut().ok_or("the household is read")?;
@@ -547,7 +548,6 @@ mod tests {
         assert!(!line.contains("proportion"), "{line}");
         assert!(matches!(model.policy_status(), TileStatus::Attention(_)));
         assert!(matches!(model.phases_status(), TileStatus::Attention(_)));
-        let _ = &mut shell;
         Ok(())
     }
 }

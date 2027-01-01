@@ -724,23 +724,39 @@ fn the_lines_on_a_target_phase_and_a_phase_with_no_order_say_what_core_does() ->
     Ok(())
 }
 
-/// Phases are listed as core runs them, by start, whatever order they are saved in; core refuses phased with none.
+/// Phases are listed by start when every start is a fixed one, whatever order they are saved in; with a start that
+/// depends on the household they keep their saved order; core refuses phased with none.
 #[test]
 fn the_line_lists_phases_by_start_and_core_refuses_a_phased_plan_with_none() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
-    let later = Boundary::Date(retirecraft_ui::shell::results::Month { year: 2040, month: 6 });
-    let first = phase("a", "First", PhaseStartData::Boundary(Boundary::PlanStart), PhaseRuleData::Stack, Vec::new());
-    let second = phase("b", "Second", PhaseStartData::Boundary(later), PhaseRuleData::Stack, Vec::new());
-    // Saved out of order: the line lists them as core runs them.
-    model.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(vec![first, second])));
+    let date =
+        |year| PhaseStartData::Boundary(Boundary::Date(retirecraft_ui::shell::results::Month { year, month: 6 }));
+    let stack = PhaseRuleData::Stack;
+    let at = |id: &str, name: &str, start| phase(id, name, start, stack.clone(), Vec::new());
+    let plan_start = PhaseStartData::Boundary(Boundary::PlanStart);
+    let order = |line: &str, names: &[&str]| {
+        let places: Vec<Option<usize>> = names.iter().map(|n| line.find(n)).collect();
+        places.iter().all(Option::is_some) && places.windows(2).all(|w| w[0] < w[1])
+    };
+    // Fixed starts saved out of order: the line lists them as core runs them.
+    let list = vec![at("a", "First", plan_start.clone()), at("b", "Y2045", date(2045)), at("c", "Y2040", date(2040))];
+    model.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(list)));
+    assert_eq!(model.problem(), None);
     let line = model.policy_summary().expect("a line");
-    assert!(line.find("First").is_some_and(|a| line.find("Second").is_some_and(|b| a < b)), "{line}");
+    assert!(order(&line, &["First", "Y2040", "Y2045"]), "{line}");
+    // A start that depends on the household keeps the saved order: this side cannot tell where it falls.
+    let retire = PhaseStartData::Boundary(Boundary::AtRetirement("ellis".to_owned()));
+    let list = vec![at("a", "First", plan_start), at("b", "Retire", retire), at("c", "Y2045", date(2045))];
+    model.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(list)));
+    assert_eq!(model.problem(), None);
+    let line = model.policy_summary().expect("a line");
+    assert!(order(&line, &["First", "Retire", "Y2045"]), "{line}");
     // Core refuses phased with no phase, so the command is refused and the plan keeps its phases.
     let mut other = screen(&shell);
     other.apply(&mut shell, WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(Vec::new())));
     assert!(other.problem().is_some(), "the empty policy is refused");
-    assert_eq!(phases(&screen(&shell)), 2);
+    assert_eq!(phases(&screen(&shell)), 3);
 }
 
 /// A task on a proportional plan leads to the task that chooses phases, and the tile says to choose them first.

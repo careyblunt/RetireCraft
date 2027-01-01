@@ -418,7 +418,7 @@ fn stack(
     let currency = model.currency().to_owned();
     if phase.stack.is_empty() {
         Text::new(tr(
-            "No order is set, so the phase draws by kind of account: cash, then taxable accounts, then pensions, then tax-free accounts, money free of a penalty first, until an account is added.",
+            "No order is set, so the phase draws by type of account: cash, then taxable accounts, then pensions, then tax-free accounts, then health accounts, then any other, money free of a penalty first, until an account is added.",
         ))
         .show(ui);
     }
