@@ -12,8 +12,8 @@
 //! still going (§7.5 `RunControl`).
 
 use crate::flat;
+use crate::header::Header;
 use crate::i18n::{tr, tr_text, trf};
-use crate::outline;
 use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
@@ -628,24 +628,18 @@ fn running(ui: &mut Ui, done: u32, paths: u32) {
 
 /// The household and the scenario, with what kind of result this is.
 fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
-    outline::title(
-        ui,
-        trf("{household}: {scenario}", &[("household", &output.household.name), ("scenario", &output.scenario.name)]),
-    );
-    if output.household.sample {
-        Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+    let one_path = output.method == Method::Deterministic;
+    Header {
+        household: &output.household.name,
+        plan: &output.scenario.name,
+        sample: output.household.sample,
+        one_path,
     }
+    .show(ui);
     if what_if {
         Notice::new(
             Tone::Info,
             tr("What-if result: the held edits are applied to a copy of the household. Nothing is saved."),
-        )
-        .show(ui);
-    }
-    if output.method == Method::Deterministic {
-        Notice::new(
-            Tone::Info,
-            tr("This is one path at the plan's own assumptions: it shows no spread and no chance of any outcome."),
         )
         .show(ui);
     }

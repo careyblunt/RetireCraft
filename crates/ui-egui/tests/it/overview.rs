@@ -226,6 +226,22 @@ fn the_overview_leaves_the_tax_over_the_plan_to_cash_flow() {
 }
 
 #[test]
+fn the_overview_says_the_sample_note_and_the_one_path_note_once_each() {
+    let (window, _) = window(uk::session(None));
+    let said = texts(&window);
+    // The result has simulated paths, so it does not say it is one path.
+    assert_eq!(
+        said.iter().filter(|t| t.contains("This is a sample household, not a real one.")).count(),
+        1,
+        "{said:?}"
+    );
+    assert!(
+        !said.iter().any(|t| t.contains("shows no spread and no chance")),
+        "simulated paths are not one path: {said:?}"
+    );
+}
+
+#[test]
 fn the_overview_has_no_input_field() {
     let (window, _) = window(uk::session(None));
     for role in [

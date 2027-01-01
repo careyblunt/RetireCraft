@@ -1925,6 +1925,11 @@ pub fn reading_notices(ui: &mut Ui, reading: &Reading) {
     if reading.household.sample {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
     }
+    what_if_notices(ui, reading);
+}
+
+/// [`reading_notices`] without the sample note, for a screen whose header has said it (#560).
+pub fn what_if_notices(ui: &mut Ui, reading: &Reading) {
     if let Some(replayed) = &reading.what_if {
         what_if_notice(ui, replayed);
     }

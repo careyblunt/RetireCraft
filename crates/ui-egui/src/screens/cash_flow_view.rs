@@ -3,10 +3,10 @@
 //! to show. It changes nothing in the household: both screens only read.
 //!
 //! **Opening a year.** A click on a bar of the chart, or the "Inspect tax year" button for the year the chart's slider
-//! is on, opens the inspector on that year; the focus moves to the inspector's year picker (`focus::request`), and the
-//! change is announced. The picker changes the year there.
+//! is on, opens the inspector on that year; the focus moves to the inspector's year stepper (`focus::request`), and the
+//! change is announced. The stepper changes the year there.
 
-use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel, key_figure_tiles};
+use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel, Landed, key_figure_tiles};
 use super::chart_view::plan_ranges;
 use super::common::{Stamp, read_household, stamp};
 use super::data::HouseholdData;
@@ -16,23 +16,23 @@ use super::fields::{
 use super::needs::{self, AddForm};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
-use crate::format::{basis, integer, money, rate};
+use crate::format::{basis, integer, money, percent, rate};
+use crate::header::Header;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
-use crate::tile::key_figures;
+use crate::tile::{KeyFigure, key_figures};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
-use craft::ui::form::Field;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::pickers::Select;
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::sections::Section;
 use retirecraft_money::Style;
 
 /// The key the chart's readout is kept under.
@@ -42,14 +42,14 @@ const CHART: &str = "cashflow";
 #[derive(Default)]
 pub struct CashFlowScreen {
     buffers: Buffers,
-    /// The inspector was opened and its year picker is to take the focus once it has drawn.
+    /// The inspector was opened and its year stepper is to take the focus once it has drawn.
     focus_picker: bool,
     /// The household as last read, and what the shell showed then: for each person's retirement, a range the chart
     /// offers (#536). Read again when the shell's generation, household or scenario moves on.
     household: Option<(Stamp, Option<HouseholdData>)>,
 }
 
-/// What one pass drew: the year picked, whether the inspector or another run was asked for, and the picker to focus.
+/// What one pass drew: the year picked, whether the inspector or another run was asked for, and the stepper's button to focus.
 #[derive(Default)]
 struct Drawn {
     select: Option<usize>,
@@ -104,7 +104,7 @@ impl CashFlowScreen {
             shell.ask_form(form);
             return None;
         }
-        // The chart and the picker offer only the years of the run shown, so the year is one it has.
+        // The chart and the stepper offer only the years of the run shown, so the year is one it has.
         if let Some(index) = drawn.select {
             run.select(index);
         }
@@ -134,16 +134,13 @@ impl CashFlowScreen {
 pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
     if let Some(landed) = run.landed() {
         let output = &landed.output;
-        outline::title(
-            ui,
-            trf(
-                "{household}: {scenario}",
-                &[("household", &output.household.name), ("scenario", &output.scenario.name)],
-            ),
-        );
-        if output.household.sample {
-            Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+        Header {
+            household: &output.household.name,
+            plan: &output.scenario.name,
+            sample: output.household.sample,
+            one_path: true,
         }
+        .show(ui);
         if run.shows_other_mode() {
             // A result of the other mode stays only until the run going now lands; it says whose it is.
             let text = if landed.what_if.is_some() {
@@ -159,9 +156,6 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         } else if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
-        Text::new(tr("One path at the plan's own assumptions: it shows no spread and no chance of any outcome."))
-            .shade(Shade::Muted)
-            .show(ui);
         if let Some(line) = crate::overview::pay_tax_line(&output.warnings) {
             Text::new(line).shade(Shade::Muted).show(ui);
         }
@@ -314,27 +308,14 @@ fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
     };
-    let entries: Vec<Entry<usize>> =
-        landed.years.iter().enumerate().map(|(i, y)| Entry::new(i, y.tax_year.label.clone())).collect();
-    let mut index = model.index;
-    // The picker's label is shown beside it, so its name starts with what is seen.
-    let picker = Field::new(tr("Year inspected")).show(ui, |ui, _| {
-        Select::new(tr("Year inspected"), Bind::bound(&mut index), &entries)
-            .description(tr("The tax year the inspector shows."))
-            .show(ui)
-    });
-    if let Some(picker) = picker.inner {
-        drawn.picker = Some(picker.response.id);
-        if let Some(picked) = picker.events.committed() {
-            drawn.select = Some(*picked);
-        }
-    }
+    stepper(ui, &model, landed, drawn);
     let title = if model.ages.is_empty() {
         trf("Tax year {year}", &[("year", &model.label)])
     } else {
         trf("Tax year {year} ({ages})", &[("year", &model.label), ("ages", &model.ages)])
     };
     outline::heading(ui, title);
+    key_figures(ui, "taxyear", &inspector_tiles(&model));
     income(ui, &model);
     withdrawals(ui, &model);
     tax_lines(ui, &model);
@@ -344,6 +325,117 @@ fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
         "Not shown yet: the projection gives what each line is charged on, in the table above, but not the size of each band, so what is left in a band can't be shown. The next threshold above is how much more income fits before the rate changes.",
     ))
     .show(ui);
+    about_year(ui);
+}
+
+/// The key figures of the year (#560): its income, what was taken out of accounts, its tax, and the tax as a share of the
+/// income. Each is the total of the table below it, so they agree. A figure with nothing to show says so in words.
+pub fn inspector_tiles(model: &InspectorModel) -> Vec<KeyFigure> {
+    let whole = |value: f64| amount(model, value);
+    let basis = basis(model.real);
+    let income = KeyFigure::new(
+        tr("Income"),
+        whole(model.income_total),
+        trf(
+            "Pay, pensions, benefits and one-off sums in tax year {year}, {basis}.",
+            &[("year", &model.label), ("basis", basis)],
+        ),
+    );
+    let withdrawals = KeyFigure::new(
+        tr("Withdrawals from accounts"),
+        whole(model.withdrawals_total),
+        trf("Taken out of accounts in tax year {year}, {basis}.", &[("year", &model.label), ("basis", basis)]),
+    );
+    let mut said = trf("All the tax of tax year {year}, {basis}.", &[("year", &model.label), ("basis", basis)]);
+    if model.on_withdrawals != 0.0 {
+        said.push(' ');
+        said.push_str(&trf(
+            "Of it, {amount} is on the year's withdrawals.",
+            &[("amount", &whole(model.on_withdrawals))],
+        ));
+    }
+    if model.penalties != 0.0 {
+        said.push(' ');
+        said.push_str(&trf(
+            "Penalties for taking money out of an account before it opens, besides the tax: {amount}.",
+            &[("amount", &whole(model.penalties))],
+        ));
+    }
+    let tax = KeyFigure::new(tr("Tax"), whole(model.tax), said);
+    // The year's tax includes the tax on what was taken out of accounts, so it is shared over the income and the
+    // withdrawals together; over income alone it could pass 100%.
+    let money_in = model.income_total + model.withdrawals_total;
+    let share = if money_in > 0.0 {
+        KeyFigure::new(
+            tr("Tax as a share of income and withdrawals"),
+            percent(model.tax / money_in),
+            tr("The year's tax over the year's income plus what was taken out of accounts."),
+        )
+    } else {
+        KeyFigure::new(
+            tr("Tax as a share of income and withdrawals"),
+            tr("Nothing in"),
+            tr(
+                "There is no income and nothing was taken out of accounts in this tax year, so the tax is not a share of it.",
+            ),
+        )
+    };
+    vec![income, withdrawals, tax, share]
+}
+
+/// The year chooser: the year shown between "Previous tax year" and "Next tax year". At the plan's first or last year the
+/// button changes nothing and says so, so the focus is never taken from it. The focus on opening goes to "Previous tax
+/// year".
+fn stepper(ui: &mut Ui, model: &InspectorModel, landed: &Landed, drawn: &mut Drawn) {
+    let last = landed.years.len().saturating_sub(1);
+    let (mut previous, mut next) = (false, false);
+    Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+        let back = flat::button(tr("Previous tax year"))
+            .description(tr("Shows the tax year before the one inspected."))
+            .show(ui);
+        previous = back.clicks > 0;
+        drawn.picker = Some(back.response.id);
+        Text::new(trf("Year inspected: {year}", &[("year", &model.label)])).show(ui);
+        let forward =
+            flat::button(tr("Next tax year")).description(tr("Shows the tax year after the one inspected.")).show(ui);
+        next = forward.clicks > 0;
+    });
+    let ctx = ui.ctx().clone();
+    let stepped = if previous {
+        match model.index.checked_sub(1) {
+            Some(index) => Some(index),
+            None => {
+                pass::announce(&ctx, || [tr("This is the plan's first tax year.")]);
+                None
+            }
+        }
+    } else if next {
+        if model.index < last {
+            Some(model.index + 1)
+        } else {
+            pass::announce(&ctx, || [tr("This is the plan's last tax year.")]);
+            None
+        }
+    } else {
+        None
+    };
+    // The buttons keep their names, so a change of year is said in the live region (rule 21), in a real pass only.
+    if let Some(index) = stepped {
+        drawn.select = Some(index);
+        let year = landed.years.get(index).map(|y| y.tax_year.label.clone()).unwrap_or_default();
+        pass::announce(&ctx, || [trf("Tax year {year}.", &[("year", &year)])]);
+    }
+}
+
+/// The note on what the inspector does not show yet, in a fold that starts closed and opens only on the user's click.
+fn about_year(ui: &mut Ui) {
+    Section::new(tr("About this tax year")).id_salt("about_tax_year").initially_open(false).show(ui, |ui, _| {
+        Text::new(tr(
+            "Income by character and by person is not shown yet: the projection gives each stream's amount, but not its character or whose it is.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    });
 }
 
 /// How the inspector's tables are shown: as a results screen's, with the first column as wide as its words, so a long
@@ -367,11 +459,6 @@ fn income(ui: &mut Ui, model: &InspectorModel) {
     let data = TableData { label: heading.clone(), headers, rows };
     Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| {
         table(ui, &data, &inspector_table());
-        Text::new(tr(
-            "Income by character and by person is not shown yet: the projection gives each stream's amount, but not its character or whose it is.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
     });
 }
 
@@ -381,28 +468,31 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
         "Withdrawals from accounts in tax year {year}, {basis}",
         &[("year", &model.label), ("basis", basis(model.real))],
     );
+    if model.withdrawals.is_empty() {
+        // Nothing to tabulate: one sentence, not a panel around it.
+        Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
+        return;
+    }
     let mut rows: Vec<Vec<String>> =
         model.withdrawals.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
     rows.push(vec![tr("All withdrawals").to_owned(), amount(model, model.withdrawals_total)]);
     let headers = vec![tr("Account").to_owned(), tr("Amount").to_owned()];
     let data = TableData { label: heading.clone(), headers, rows };
-    Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| {
-        if model.withdrawals.is_empty() {
-            Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
-        } else {
-            table(ui, &data, &inspector_table());
-        }
-    });
+    Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| table(ui, &data, &inspector_table()));
 }
 
 /// The tax computation, line by line, with the year's tax beside what the lines add up to.
 fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
     let heading =
         trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    Panel::at(heading.clone(), SUBSECTION_LEVEL).show(ui, |ui| tax_lines_body(ui, model, &heading));
+    // The year's tax is a tile above; the lines behind it are a fold of their own, closed until the user opens it, so a
+    // closed one leaves no panel around nothing.
+    Section::new(tr("Tax line by line")).id_salt("tax_line_by_line").initially_open(false).show(ui, |ui, _| {
+        tax_lines_body(ui, model, &heading);
+    });
 }
 
-/// What the tax computation's panel holds under its title: the lines as a table, and the year's tax in words.
+/// What the tax computation's fold holds: the lines as a table, and whether they add up to the year's tax.
 fn tax_lines_body(ui: &mut Ui, model: &InspectorModel, heading: &str) {
     if model.lines.is_empty() {
         Text::new(tr("The tax computation has no lines for this tax year.")).show(ui);
@@ -423,29 +513,16 @@ fn tax_lines_body(ui: &mut Ui, model: &InspectorModel, heading: &str) {
         table(ui, &TableData { label: heading.to_owned(), headers, rows }, &inspector_table());
         Text::new(tr("Lines that charge nothing and show nothing are left out.")).shade(Shade::Muted).show(ui);
     }
-    let tax = amount(model, model.tax);
-    let mut said = vec![trf("Tax for the year: {tax}.", &[("tax", &tax)])];
-    // Compared as amounts, with room for each line's rounding, not as the whole units shown: two amounts a penny apart
-    // can show a pound apart.
-    said.push(if model.lines_add_up() {
-        tr("The lines add up to it.").to_owned()
+    // The year's tax, and what is on its withdrawals and its penalties, are the tile's: here, only whether the lines
+    // add up to it. Compared as amounts, with room for each line's rounding, not as the whole units shown: two amounts a
+    // penny apart can show a pound apart.
+    let said = if model.lines_add_up() {
+        tr("The lines add up to the year's tax.").to_owned()
     } else {
         let lines = money(&model.currency, model.lines_total(), Style::Full);
         trf("The lines add up to {lines}, which is not the year's tax.", &[("lines", &lines)])
-    });
-    if model.on_withdrawals != 0.0 {
-        said.push(trf(
-            "Of it, {amount} is on the year's withdrawals.",
-            &[("amount", &amount(model, model.on_withdrawals))],
-        ));
-    }
-    if model.penalties != 0.0 {
-        said.push(trf(
-            "Penalties for taking money out of an account before it opens, besides the tax: {amount}.",
-            &[("amount", &amount(model, model.penalties))],
-        ));
-    }
-    Text::new(said.join(" ")).show(ui);
+    };
+    Text::new(said).show(ui);
 }
 
 /// Each person's marginal rate and next threshold.

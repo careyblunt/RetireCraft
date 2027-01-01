@@ -3,7 +3,7 @@
 //! reader reach in them (C9, rule 21).
 
 use crate::RegionGuard;
-use crate::accounts::{Got, UK, focused_name, sample_shell, tab_to, uk_shell, window, window_over};
+use crate::accounts::{Got, UK, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
 use crate::scenarios::{add_backwards_conversion, rename};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
@@ -19,6 +19,7 @@ use retirecraft_ui::screens::cash_flow::{
     CashFlowRun, ExplainOut, Flow, FlowSeries, InspectorModel, LineRow, MOST_INCOME_LAYERS, MarginRow,
     key_figure_tiles, pile_income,
 };
+use retirecraft_ui::screens::cash_flow_view::inspector_tiles;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -514,7 +515,7 @@ fn the_keyboard_opens_the_year_on_the_slider_in_the_inspector_and_moves_the_focu
     assert_eq!(focused_name(&window), format!("Inspect tax year {label}"), "the button names the year: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert_eq!(shell.borrow().model.view(), View::TaxYear, "Enter opens the inspector");
-    assert!(focused_name(&window).starts_with("Year inspected"), "the focus moved to the year picker");
+    assert!(focused_name(&window).starts_with("Previous tax year"), "the focus moved to the year stepper");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     assert!(texts.iter().any(|t| t.starts_with(&format!("Tax year {label}"))), "on that year: {texts:?}");
     Ok(())
@@ -546,13 +547,18 @@ fn a_click_on_a_bar_opens_the_inspector_on_that_bar_s_year() -> Got<()> {
 
 #[test]
 fn the_inspector_names_its_tables_and_says_what_it_does_not_show() -> Got<()> {
-    let (_dir, window, _shell) = landed(View::TaxYear)?;
+    let (_dir, mut window, _shell) = landed(View::TaxYear)?;
+    crate::overview::open_fold(&mut window, "Tax line by line");
+    crate::overview::open_fold(&mut window, "About this tax year");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let tables = names(&window, AccessRole::Table);
     for start in ["Income in tax year", "Tax in tax year"] {
         assert!(tables.iter().any(|n| n.starts_with(start) && n.contains(", in ")), "{start}: {tables:?}");
     }
-    assert!(names(&window, AccessRole::ComboBox).iter().any(|n| n.starts_with("Year inspected")));
+    let buttons = names(&window, AccessRole::Button);
+    for stepper in ["Previous tax year", "Next tax year"] {
+        assert!(buttons.iter().any(|n| n.starts_with(stepper)), "{stepper}: {buttons:?}");
+    }
     assert_eq!(duplicates(&window, &CONTROLS), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(past_the_edge(&window), Vec::<String>::new(), "everything fits 1280 wide");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
@@ -560,6 +566,173 @@ fn the_inspector_names_its_tables_and_says_what_it_does_not_show() -> Got<()> {
     assert!(texts.iter().any(|t| t.starts_with("Not shown yet")), "the bands say they are not shown");
     assert!(texts.iter().any(|t| t.starts_with("Income by character and by person is not shown")));
     Ok(())
+}
+
+// The Tax year tab (#560).
+
+/// The shell's selected tax year.
+fn inspected_year(shell: &Rc<RefCell<Shell>>) -> Option<usize> {
+    shell.borrow_mut().model.cash_flow().map(|r| r.selected())
+}
+
+/// The names of the key-figure tiles of the Tax year tab.
+fn year_tiles(window: &Fixture) -> Vec<String> {
+    names(window, AccessRole::Group)
+        .into_iter()
+        .filter(|n| {
+            ["Income: ", "Withdrawals from accounts: ", "Tax: ", "Tax as a share of income and withdrawals: "]
+                .iter()
+                .any(|label| n.starts_with(label))
+        })
+        .collect()
+}
+
+#[test]
+fn the_tax_year_key_figures_are_the_totals_of_the_tables_below_them() -> Got<()> {
+    let (_dir, window, shell) = landed(View::TaxYear)?;
+    let model = shell.borrow_mut().model.cash_flow().and_then(|r| r.inspector()).ok_or("the year is inspected")?;
+    let sum = |rows: &[(String, f64)]| rows.iter().map(|(_, v)| v).sum::<f64>();
+    assert!(agree(model.income_total, sum(&model.income), model.income.len()), "the income table adds up");
+    assert!(agree(model.withdrawals_total, sum(&model.withdrawals), model.withdrawals.len()));
+    assert!(model.lines_add_up(), "the tax lines add up to the tax");
+    let tiles = year_tiles(&window);
+    assert_eq!(tiles.len(), 4, "four tiles: {tiles:?}");
+    let whole = |v: f64| money(&model.currency, v, Style::NoMinor);
+    let find = |label: &str| tiles.iter().find(|n| n.starts_with(label)).cloned().unwrap_or_default();
+    assert!(find("Income: ").starts_with(&format!("Income: {}. ", whole(model.income_total))));
+    assert!(
+        find("Withdrawals from accounts: ")
+            .starts_with(&format!("Withdrawals from accounts: {}. ", whole(model.withdrawals_total)))
+    );
+    assert!(find("Tax: ").starts_with(&format!("Tax: {}. ", whole(model.tax))));
+    let share = retirecraft_ui::format::percent(model.tax / (model.income_total + model.withdrawals_total));
+    let label = "Tax as a share of income and withdrawals";
+    assert!(find(label).starts_with(&format!("{label}: {share}. ")), "{:?}", find(label));
+    // The tiles are the first thing under the year's heading: above the tables.
+    let tree = window.tree();
+    let top_of = |role: AccessRole, start: &str| {
+        tree.with_role(Role::Node(role))
+            .into_iter()
+            .filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with(start)))
+            .filter_map(|key| tree.bounds_of(key))
+            .map(|rect| rect.top())
+            .fold(f32::INFINITY, f32::min)
+    };
+    assert!(top_of(AccessRole::Group, "Income: ") < top_of(AccessRole::Table, "Income in tax year"));
+    Ok(())
+}
+
+#[test]
+fn a_year_with_no_withdrawals_says_so_in_one_sentence_and_draws_no_panel() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::TaxYear)?;
+    let empty = {
+        let mut model = shell.borrow_mut();
+        let run = model.model.cash_flow().ok_or("the run")?;
+        let landed = run.landed().ok_or("landed")?;
+        let at = landed.years.iter().position(|y| y.withdrawals.by_account.is_empty()).ok_or("a year with none")?;
+        run.select(at);
+        at
+    };
+    window.idle(3);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let sentence = "Nothing was taken out of accounts in this tax year.";
+    assert_eq!(texts.iter().filter(|t| *t == sentence).count(), 1, "year {empty}: {texts:?}");
+    for role in [AccessRole::Group, AccessRole::Table, AccessRole::Heading, AccessRole::Region] {
+        let said = names(&window, role);
+        assert!(!said.iter().any(|n| n.starts_with("Withdrawals from accounts in tax year")), "{role:?}: {said:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_stepper_moves_the_year_by_one_both_ways_by_keyboard_and_stops_at_the_ends() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::TaxYear)?;
+    let years = shell.borrow_mut().model.cash_flow().and_then(|r| r.landed()).map_or(0, |l| l.years.len());
+    assert!(years > 3);
+    shell.borrow_mut().model.cash_flow().map(|r| r.select(0));
+    window.idle(3);
+    let press = |window: &mut Fixture, name: &str| -> Vec<String> {
+        let reached = tab_to(window, name);
+        assert!(focused_name(window).starts_with(name), "Tab reaches {name}: {reached:?}");
+        said_after(window, 3, |window| {
+            window.key(Key::Enter, Modifiers::NONE);
+        })
+    };
+    let label_of = |at: usize| -> String {
+        let mut model = shell.borrow_mut();
+        let landed = model.model.cash_flow().and_then(|r| r.landed());
+        landed.and_then(|l| l.years.get(at)).map(|y| y.tax_year.label.clone()).unwrap_or_default()
+    };
+    let said = press(&mut window, "Previous tax year");
+    assert!(said.iter().any(|s| s == "This is the plan's first tax year."), "the end is said: {said:?}");
+    assert_eq!(inspected_year(&shell), Some(0), "stops at the first year");
+    assert!(focused_name(&window).starts_with("Previous tax year"), "the focus stays on the button");
+    let said = press(&mut window, "Next tax year");
+    assert_eq!(inspected_year(&shell), Some(1));
+    assert!(said.iter().any(|s| *s == format!("Tax year {}.", label_of(1))), "the new year is said: {said:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert_eq!(inspected_year(&shell), Some(2), "Enter again steps again");
+    press(&mut window, "Previous tax year");
+    assert_eq!(inspected_year(&shell), Some(1));
+    shell.borrow_mut().model.cash_flow().map(|r| r.select(years - 1));
+    window.idle(3);
+    let said = press(&mut window, "Next tax year");
+    assert_eq!(inspected_year(&shell), Some(years - 1), "stops at the last year");
+    assert!(said.iter().any(|s| s == "This is the plan's last tax year."), "the end is said: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn the_line_by_line_fold_and_the_about_fold_start_closed_and_open_only_on_a_click() -> Got<()> {
+    use crate::overview::{expanded, open_fold};
+    let (_dir, mut window, _shell) = landed(View::TaxYear)?;
+    for fold in ["Tax line by line", "About this tax year"] {
+        assert_eq!(expanded(&window, fold), Some(false), "{fold} starts closed");
+    }
+    window.idle(5);
+    assert_eq!(expanded(&window, "Tax line by line"), Some(false), "and stays closed");
+    assert!(!names(&window, AccessRole::Table).iter().any(|n| n.starts_with("Tax in tax year")));
+    open_fold(&mut window, "Tax line by line");
+    assert!(names(&window, AccessRole::Table).iter().any(|n| n.starts_with("Tax in tax year")), "its table is inside");
+    Ok(())
+}
+
+#[test]
+fn the_sample_note_and_the_one_path_note_are_each_said_once_on_each_check_screen() -> Got<()> {
+    let said_once = |window: &Fixture, view: &str| {
+        let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+        for note in ["This is a sample household, not a real one.", "One path at the plan's own assumptions"] {
+            let n = texts.iter().filter(|t| t.contains(note)).count();
+            assert_eq!(n, 1, "{view}: \"{note}\" said {n} times: {texts:?}");
+        }
+    };
+    for (view, name) in [(View::CashFlow, "Cash flow"), (View::TaxYear, "Tax year")] {
+        let (_dir, window, _shell) = landed(view)?;
+        said_once(&window, name);
+    }
+    // Net worth's projection is read as the window draws, as its own tests draw it.
+    let (_dir, shell) = sample_shell(sample::UK_ENGLAND_COUPLE)?;
+    let (window, _shell) = window_over(shell, View::NetWorth);
+    said_once(&window, "Net worth");
+    Ok(())
+}
+
+#[test]
+fn the_share_of_income_and_withdrawals_stays_within_a_whole_when_withdrawals_are_large() {
+    let mut model = inspected(2500.0, &[2500.0]);
+    model.income_total = 100.0;
+    model.withdrawals_total = 50_000.0;
+    model.currency = "GBP".to_owned();
+    let tiles = inspector_tiles(&model);
+    let share = tiles.iter().find(|t| t.label() == "Tax as a share of income and withdrawals");
+    let Some(share) = share else { panic!("the tile: {tiles:?}") };
+    let percent: f64 = share.figure().trim_end_matches('%').parse().unwrap_or(f64::NAN);
+    assert!((0.0..=100.0).contains(&percent), "a share of the money in: {}", share.figure());
+    assert!(percent > 0.0, "and not nothing: {}", share.figure());
+    // Taxed withdrawals alone, with no income, are still a share of something.
+    model.income_total = 0.0;
+    let tiles = inspector_tiles(&model);
+    assert!(tiles.iter().any(|t| t.figure().ends_with('%')), "withdrawals alone: {tiles:?}");
 }
 
 /// Whether `text` holds a source's id in parentheses, such as "(S56)".
@@ -574,13 +747,16 @@ fn has_source_id(text: &str) -> bool {
 #[test]
 fn a_us_inspector_shows_the_base_of_a_line_that_charges_nothing_and_no_tax_for_it() -> Got<()> {
     let _region = RegionGuard::set("en-US");
-    let (_dir, window, shell) = landed_on(sample::US_ILLINOIS_COUPLE, View::TaxYear)?;
+    let (_dir, mut window, shell) = landed_on(sample::US_ILLINOIS_COUPLE, View::TaxYear)?;
+    crate::overview::open_fold(&mut window, "Tax line by line");
     let model = shell.borrow_mut().model.cash_flow().and_then(|r| r.inspector()).ok_or("the year is inspected")?;
     let information: Vec<&LineRow> = model.lines.iter().filter(|l| l.is_information()).collect();
     assert!(!information.is_empty(), "the US return shows figures it is worked from: {:?}", model.lines);
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
     let nothing = money(&model.currency, 0.0, Style::NoMinor);
-    assert!(!texts.contains(&nothing), "no \"{nothing}\" tax is drawn: {texts:?}");
+    // A year that takes nothing from accounts has a withdrawals tile that reads so; no tax line does.
+    let zeros = texts.iter().filter(|t| **t == nothing).count();
+    assert_eq!(zeros, usize::from(model.withdrawals_total == 0.0), "no \"{nothing}\" tax is drawn: {texts:?}");
     for line in information {
         let base = money(&model.currency, line.base, Style::NoMinor);
         assert!(texts.contains(&base), "the base {base} of {} is drawn: {texts:?}", line.label);
