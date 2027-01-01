@@ -1503,15 +1503,31 @@ fn series_body(
     };
     let current = readout
         .map(|mut r| {
-            let mut values: Vec<String> = r
-                .values
-                .iter()
-                .filter(|v| !shown.is_hidden(v.label))
+            let shown_values: Vec<_> = r.values.iter().filter(|v| !shown.is_hidden(v.label)).collect();
+            // A layer that shows as nothing in whole units is left out; the value itself is not rounded (P8).
+            let nothing =
+                |value: Option<f64>| value.is_some_and(|v| (if shares { v * 100.0 } else { v }).round() == 0.0);
+            let kept: Vec<_> = shown_values.iter().filter(|v| !(chart.parts.skip_zero && nothing(v.value))).collect();
+            let left_out = kept.len() < shown_values.len();
+            let mut values: Vec<String> = kept
+                .into_iter()
                 .map(|v| match v.value {
                     Some(value) => trf("{series} {amount}", &[("series", v.label), ("amount", &amount(value))]),
                     None => trf("{series} nothing recorded", &[("series", v.label)]),
                 })
                 .collect();
+            if left_out {
+                // "Other" only when a layer is named; "shown" when the user has switched some off, which may not be zero.
+                values.push(
+                    match (values.is_empty(), some_hidden) {
+                        (true, false) => tr("nothing from any layer"),
+                        (true, true) => tr("nothing from any shown layer"),
+                        (false, false) => tr("nothing from any other layer"),
+                        (false, true) => tr("nothing from any other shown layer"),
+                    }
+                    .to_owned(),
+                );
+            }
             if let Some(total) = r.total.filter(|_| total_said) {
                 let total = amount(total);
                 values.push(if some_hidden {

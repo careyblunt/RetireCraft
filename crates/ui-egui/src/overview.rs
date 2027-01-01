@@ -870,11 +870,6 @@ fn fan_body(
         Text::new(tr("On the single path at the plan's assumptions, spending is paid in full in every tax year."))
             .show(ui);
     }
-    Text::new(trf(
-        "Tax over the whole plan on the single path: {amount}.",
-        &[("amount", &money(&output.currency, output.summary.total_tax, Style::NoMinor))],
-    ))
-    .show(ui);
 }
 
 /// The key ages and dates, each with its month as the region writes it (C6) and the ages then.

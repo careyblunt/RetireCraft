@@ -15,7 +15,10 @@ use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{households, sample, scenarios};
 use retirecraft_ui::format::money;
-use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow, MarginRow};
+use retirecraft_ui::screens::cash_flow::{
+    CashFlowRun, ExplainOut, Flow, FlowSeries, InspectorModel, LineRow, MOST_INCOME_LAYERS, MarginRow,
+    key_figure_tiles, pile_income,
+};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
@@ -321,6 +324,183 @@ fn cash_flow_names_its_chart_and_controls_by_their_labels() -> Got<()> {
 }
 
 #[test]
+fn many_income_streams_pile_their_smallest_as_other_income_and_lose_nothing() {
+    let stream = |name: &str, values: [f64; 2]| FlowSeries {
+        flow: Flow::Income,
+        name: name.to_owned(),
+        values: values.to_vec(),
+    };
+    let few: Vec<FlowSeries> = (0..MOST_INCOME_LAYERS).map(|i| stream(&format!("S{i}"), [1.0, 2.0])).collect();
+    let (same, none) = pile_income(few.clone());
+    assert_eq!((same, none.len()), (few, 0), "up to the most, every stream has a layer");
+
+    let many: Vec<FlowSeries> =
+        (0..MOST_INCOME_LAYERS + 3).map(|i| stream(&format!("S{i}"), [i as f64, 1.0])).collect();
+    let (piled, names) = pile_income(many.clone());
+    assert_eq!(piled.len(), MOST_INCOME_LAYERS, "at most the most layers");
+    assert_eq!(piled.last().map(|s| s.name.as_str()), Some("Other income"));
+    assert_eq!(names.len(), 4, "the streams in the last layer are named: {names:?}");
+    assert!(names.iter().all(|n| piled.iter().all(|s| &s.name != n)), "and have no layer of their own");
+    assert!(piled.iter().any(|s| s.name == format!("S{}", MOST_INCOME_LAYERS + 2)), "the largest is kept");
+    for year in 0..2 {
+        let at = |s: &FlowSeries| s.values.get(year).copied().unwrap_or_default();
+        let before: f64 = many.iter().map(at).sum();
+        let after: f64 = piled.iter().map(at).sum();
+        assert!((before - after).abs() < 1e-9, "year {year}: the income is the same piled");
+    }
+}
+
+// The key figures (#639, #560).
+
+/// The names of the Cash flow screen's key-figure tiles: the groups whose name starts with a tile's label.
+fn tile_names(window: &Fixture) -> Vec<String> {
+    names(window, AccessRole::Group)
+        .into_iter()
+        .filter(|n| {
+            ["Withdrawals overtake income", "Largest yearly withdrawal", "Tax over the plan"]
+                .iter()
+                .any(|label| n.starts_with(label))
+        })
+        .collect()
+}
+
+#[test]
+fn each_key_figure_is_the_summary_s_own() -> Got<()> {
+    let (_dir, window, shell) = landed(View::CashFlow)?;
+    let mut model = shell.borrow_mut();
+    let output = model.model.cash_flow().and_then(|r| r.landed()).ok_or("the run landed")?.output.clone();
+    let summary = &output.summary;
+    let tiles = tile_names(&window);
+    assert_eq!(tiles.len(), 3, "three tiles: {tiles:?}");
+    let find = |label: &str| tiles.iter().find(|n| n.starts_with(label)).cloned().unwrap_or_default();
+    let (currency, whole) = (&output.currency, Style::NoMinor);
+
+    let largest = summary.largest_withdrawal.as_ref().ok_or("the sample draws on its accounts")?;
+    let said = find("Largest yearly withdrawal");
+    assert!(
+        said.starts_with(&format!("Largest yearly withdrawal: {}. ", money(currency, largest.amount, whole))),
+        "{said}"
+    );
+    assert!(said.contains(&format!("tax year {}", largest.tax_year.label)), "its tax year: {said}");
+
+    let tax = find("Tax over the plan");
+    assert!(tax.starts_with(&format!("Tax over the plan: {}. ", money(currency, summary.total_tax, whole))), "{tax}");
+
+    let overtake = find("Withdrawals overtake income");
+    match &summary.withdrawals_exceed_income {
+        Some(year) => assert!(overtake.starts_with(&format!("Withdrawals overtake income: Tax year {}. ", year.label))),
+        None => assert!(overtake.contains("never exceed income in any tax year"), "{overtake}"),
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plan_whose_withdrawals_never_overtake_income_says_so_in_words() -> Got<()> {
+    let (_dir, _window, shell) = landed(View::CashFlow)?;
+    let mut model = shell.borrow_mut();
+    let mut output = model.model.cash_flow().and_then(|r| r.landed()).ok_or("the run landed")?.output.clone();
+    output.summary.withdrawals_exceed_income = None;
+    output.summary.largest_withdrawal = None;
+    let tiles = key_figure_tiles(&output);
+    let sentences: Vec<String> = tiles.iter().map(|t| t.sentence()).collect();
+    assert!(sentences.iter().any(|s| s.contains("withdrawals from accounts never exceed income in any tax year")));
+    assert!(sentences.iter().any(|s| s.contains("nothing is taken out of accounts in any tax year")));
+    for tile in &tiles {
+        for text in [tile.figure(), tile.line()] {
+            assert!(!text.trim().is_empty() && text.trim() != "-" && text.trim() != "\u{2014}", "{text:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_key_figures_sit_above_the_chart() -> Got<()> {
+    let (_dir, window, _shell) = landed(View::CashFlow)?;
+    let tree = window.tree();
+    let top_of = |role: AccessRole, start: &str| {
+        tree.with_role(Role::Node(role))
+            .into_iter()
+            .filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with(start)))
+            .filter_map(|key| tree.bounds_of(key))
+            .map(|rect| rect.top())
+            .fold(f32::INFINITY, f32::min)
+    };
+    let chart = top_of(AccessRole::Image, "Money in and out");
+    assert!(chart.is_finite(), "the chart is drawn");
+    for label in ["Withdrawals overtake income", "Largest yearly withdrawal", "Tax over the plan"] {
+        let tile = top_of(AccessRole::Group, label);
+        assert!(tile < chart, "{label} ({tile}) is above the chart ({chart})");
+    }
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_readout_leaves_out_the_layers_that_are_zero_in_the_year() -> Got<()> {
+    let (_dir, window, shell) = landed(View::CashFlow)?;
+    let (model, index) = {
+        let mut shell = shell.borrow_mut();
+        let run = shell.model.cash_flow().ok_or("the run")?;
+        (run.model().ok_or("a result")?, run.selected())
+    };
+    let label = model.years.get(index).map(|y| y.label.clone()).ok_or("a year")?;
+    let zero: Vec<&str> = model
+        .series
+        .iter()
+        .filter(|s| s.values.get(index).is_some_and(|v| *v == 0.0))
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(!zero.is_empty(), "the last year has a layer that is zero: {:?}", model.series);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let readout = texts
+        .iter()
+        .find(|t| t.starts_with(&format!("{label}: ")) && t.contains("Spending (below zero)"))
+        .ok_or_else(|| format!("the readout of {label}: {texts:?}"))?;
+    let parts = readout_parts(readout, &label);
+    for name in zero {
+        let named = parts.iter().any(|p| *p == name || p.starts_with(&format!("{name} ")));
+        assert!(!named, "{name} is zero in {label}, so the readout leaves it out: {readout}");
+    }
+    assert!(parts.iter().any(|p| p == "nothing from any other layer"), "and says it did: {readout}");
+    Ok(())
+}
+
+/// The comma-separated parts of a readout of `label`'s year, after "label: ".
+fn readout_parts(readout: &str, label: &str) -> Vec<String> {
+    let rest = readout.strip_prefix(&format!("{label}: ")).unwrap_or(readout);
+    rest.split(", ").map(str::to_owned).collect()
+}
+
+#[test]
+fn with_a_layer_switched_off_the_readout_does_not_say_the_hidden_one_is_nothing() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::CashFlow)?;
+    let (model, index) = {
+        let mut shell = shell.borrow_mut();
+        let run = shell.model.cash_flow().ok_or("the run")?;
+        (run.model().ok_or("a result")?, run.selected())
+    };
+    let label = model.years.get(index).map(|y| y.label.clone()).ok_or("a year")?;
+    let hidden = "Tax (below zero)";
+    assert!(
+        model.series.iter().any(|s| s.name == hidden && s.values.get(index).is_some_and(|v| *v != 0.0)),
+        "the layer to hide is not zero in {label}"
+    );
+    let reached = tab_to(&mut window, hidden);
+    assert!(focused_name(&window).starts_with(hidden), "Tab reaches its switch: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let readout = texts
+        .iter()
+        .find(|t| t.starts_with(&format!("{label}: ")) && t.contains("Spending (below zero)"))
+        .ok_or_else(|| format!("the readout of {label}: {texts:?}"))?;
+    let parts = readout_parts(readout, &label);
+    assert!(!parts.iter().any(|p| p.starts_with(hidden)), "the hidden layer is not in it: {readout}");
+    assert!(parts.iter().any(|p| p == "nothing from any other shown layer"), "{readout}");
+    assert!(!readout.contains("any other layer"), "a hidden layer may not be nothing: {readout}");
+    Ok(())
+}
+
+#[test]
 fn the_keyboard_opens_the_year_on_the_slider_in_the_inspector_and_moves_the_focus_there() -> Got<()> {
     let (_dir, mut window, shell) = landed(View::CashFlow)?;
     let reached = tab_to(&mut window, "Year on the chart");
@@ -351,7 +531,10 @@ fn a_click_on_a_bar_opens_the_inspector_on_that_bar_s_year() -> Got<()> {
         chart.and_then(|key| tree.bounds_of(key)).ok_or("the chart is drawn")?
     };
     let years = shell.borrow_mut().model.cash_flow().and_then(|r| r.landed()).map_or(0, |l| l.years.len());
-    window.click_at(chart.center()).idle(3);
+    // A bar is picked by where the pointer is across the chart, so the click is in the part of the chart the window shows:
+    // the key figures over it push its lower half past the window's foot.
+    let at = craft::egui::pos2(chart.center().x, chart.top() + 60.0);
+    window.click_at(at).idle(3);
     assert_eq!(shell.borrow().model.view(), View::TaxYear, "the click opens the inspector: {chart:?}");
     let picked = shell.borrow_mut().model.cash_flow().map_or(0, |r| r.selected());
     assert!(

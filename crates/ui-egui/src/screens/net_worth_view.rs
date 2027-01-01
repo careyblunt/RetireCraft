@@ -346,6 +346,7 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
             ages: &ages,
             places: &model.places,
             controls: Some(ChartControls { ranges: &model.ranges, kept: None, lead: None }),
+            skip_zero: false,
         },
     };
     let figures = key_figures(model);

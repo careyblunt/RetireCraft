@@ -39,6 +39,9 @@ pub struct ChartParts<'a> {
     /// The row of controls over the picture (#536): a switch for each layer and the years shown. `None`, the default,
     /// draws none, and the chart shows every layer over every period.
     pub controls: Option<ChartControls<'a>>,
+    /// Whether the readout leaves out a layer that is zero in the period read, and says "nothing from any other layer" in
+    /// its place (#560): for a chart of many layers most of which are zero in most periods. Off by default.
+    pub skip_zero: bool,
 }
 
 impl<'a> ChartParts<'a> {

@@ -219,6 +219,13 @@ fn tile_names(window: &Fixture) -> Vec<String> {
 }
 
 #[test]
+fn the_overview_leaves_the_tax_over_the_plan_to_cash_flow() {
+    let (window, _) = window(uk::session(None));
+    let said: Vec<String> = texts(&window);
+    assert!(!said.iter().any(|t| t.contains("Tax over the whole plan")), "said on Cash flow, once: {said:?}");
+}
+
+#[test]
 fn the_overview_has_no_input_field() {
     let (window, _) = window(uk::session(None));
     for role in [

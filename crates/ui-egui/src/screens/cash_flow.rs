@@ -17,10 +17,13 @@
 //! remaining, are said to be not shown (rule 15; gaps `157-income-by-character`, `157-tax-bands`).
 
 use super::common::{Reading, Replayed};
+use crate::format::{basis, money};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{self, Failure, warning_out};
 use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarning, read};
+use crate::tile::KeyFigure;
+use retirecraft_money::Style;
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{Args, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut};
 use retirecraft_ops::{OpError, Session};
@@ -497,6 +500,55 @@ impl CashFlowRun {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The key figures (#639, #560).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The key figures at the top of Cash flow: when withdrawals from accounts first overtake income, the largest yearly
+/// withdrawal, and the tax over the plan. Each is `project`'s own summary figure (#638), so the CLI and MCP give the
+/// same numbers, in the run's money and whole units. A figure with nothing to show says so in words, never a blank or
+/// a dash. None says whether it is enough (R17).
+pub fn key_figure_tiles(output: &Output) -> Vec<KeyFigure> {
+    let summary = &output.summary;
+    let (currency, basis) = (output.currency.as_str(), basis(output.real));
+    let overtake = match &summary.withdrawals_exceed_income {
+        Some(year) => KeyFigure::new(
+            tr("Withdrawals overtake income"),
+            trf("Tax year {year}", &[("year", &year.label)]),
+            tr("The first tax year on this path in which more is taken out of accounts than comes in as income."),
+        ),
+        None => KeyFigure::new(
+            tr("Withdrawals overtake income"),
+            tr("Never"),
+            tr("On this path, withdrawals from accounts never exceed income in any tax year."),
+        ),
+    };
+    let largest = match &summary.largest_withdrawal {
+        Some(largest) => KeyFigure::new(
+            tr("Largest yearly withdrawal"),
+            money(currency, largest.amount, Style::NoMinor),
+            trf(
+                "Taken out of accounts in tax year {year}, {basis}.",
+                &[("year", &largest.tax_year.label), ("basis", basis)],
+            ),
+        ),
+        None => KeyFigure::new(
+            tr("Largest yearly withdrawal"),
+            tr("None"),
+            tr("On this path, nothing is taken out of accounts in any tax year."),
+        ),
+    };
+    let tax = KeyFigure::new(
+        tr("Tax over the plan"),
+        money(currency, summary.total_tax, Style::NoMinor),
+        trf(
+            "All the tax on this path from {first} to {last}, {basis}.",
+            &[("first", &summary.first.label), ("last", &summary.last.label), ("basis", basis)],
+        ),
+    );
+    vec![overtake, largest, tax]
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The view models (C1).
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -560,9 +612,16 @@ pub struct CashFlowModel {
     pub real: bool,
     /// Each tax year, in order.
     pub years: Vec<YearFlow>,
-    /// The chart's series: each income stream that pays anything, then withdrawals, spending and tax.
+    /// The chart's series: each income stream that pays anything, then withdrawals, spending and tax. With more income
+    /// streams than [`MOST_INCOME_LAYERS`], the smallest are piled as one, "Other income" (#560).
     pub series: Vec<FlowSeries>,
+    /// The income streams "Other income" holds, by name, in the order they pay; none when every stream has a layer of its own.
+    pub other_income: Vec<String>,
 }
+
+/// The most income layers the chart draws (#560): the chart's eight colours and fill patterns, less the three layers
+/// of withdrawals, spending and tax, so no two layers share both. With more streams, the smallest are piled as one.
+pub const MOST_INCOME_LAYERS: usize = 5;
 
 /// Each person's age at the start of period `index`, as "name age".
 fn ages_at(output: &Output, index: usize) -> String {
@@ -601,7 +660,7 @@ impl CashFlowModel {
                 streams.push((stream.id.clone(), stream.name.clone()));
             }
         }
-        let mut series: Vec<FlowSeries> = streams
+        let income: Vec<FlowSeries> = streams
             .into_iter()
             .map(|(id, name)| FlowSeries {
                 flow: Flow::Income,
@@ -613,6 +672,7 @@ impl CashFlowModel {
                     .collect(),
             })
             .collect();
+        let (mut series, other_income) = pile_income(income);
         let out = |flow: Flow, name: &str, sign: f64, of: fn(&YearFlow) -> f64| FlowSeries {
             flow,
             name: name.to_owned(),
@@ -630,6 +690,7 @@ impl CashFlowModel {
             real: output.real,
             years,
             series,
+            other_income,
         }
     }
 
@@ -637,6 +698,35 @@ impl CashFlowModel {
     pub fn stacked_income(&self, index: usize) -> f64 {
         self.series.iter().filter(|s| s.flow == Flow::Income).filter_map(|s| s.values.get(index)).sum()
     }
+}
+
+/// `income`'s layers as the chart draws them: each as it is while there are at most [`MOST_INCOME_LAYERS`]; with more,
+/// the largest by their total over the plan kept in their order, and the rest piled as one last layer, "Other income".
+/// Also the names of the streams piled, in the order they pay.
+pub fn pile_income(income: Vec<FlowSeries>) -> (Vec<FlowSeries>, Vec<String>) {
+    if income.len() <= MOST_INCOME_LAYERS {
+        return (income, Vec::new());
+    }
+    let mut ranked: Vec<(usize, f64)> = income.iter().enumerate().map(|(at, s)| (at, s.values.iter().sum())).collect();
+    // Largest first; of two the same, the one that pays first.
+    ranked.sort_by(|(a, x), (b, y)| y.total_cmp(x).then(a.cmp(b)));
+    // One place of the five is "Other income" itself.
+    let piled: Vec<usize> = ranked.into_iter().skip(MOST_INCOME_LAYERS - 1).map(|(at, _)| at).collect();
+    let years = income.iter().map(|s| s.values.len()).max().unwrap_or(0);
+    let mut other = vec![0.0; years];
+    let (mut kept, mut names) = (Vec::new(), Vec::new());
+    for (at, series) in income.into_iter().enumerate() {
+        if piled.contains(&at) {
+            for (sum, value) in other.iter_mut().zip(&series.values) {
+                *sum += value;
+            }
+            names.push(series.name);
+        } else {
+            kept.push(series);
+        }
+    }
+    kept.push(FlowSeries { flow: Flow::Income, name: tr("Other income").to_owned(), values: other });
+    (kept, names)
 }
 
 /// One line of the tax computation, as the inspector shows it.

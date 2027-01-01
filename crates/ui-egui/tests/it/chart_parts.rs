@@ -58,6 +58,7 @@ fn window_as(
                 ages: &rows,
                 places: &[],
                 controls: None,
+                skip_zero: false,
             }
         } else {
             ChartParts::default()
