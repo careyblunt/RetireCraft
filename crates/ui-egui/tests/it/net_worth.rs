@@ -5,7 +5,7 @@
 
 use crate::QUICK_PATHS;
 use crate::accounts::{
-    Got, UK, add, focused_name, record_elsewhere, said_after, screen, tab_to, uk_shell, window_over,
+    Got, UK, add, focused_name, record_elsewhere, said_after, sample_shell, screen, tab_to, uk_shell, window_over,
 };
 use crate::event_tiles::{event_of, flow, shell_with};
 use crate::events::{field_value, pick, type_into};
@@ -13,17 +13,23 @@ use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, Rect};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
+use retirecraft_money::Style;
 use retirecraft_ops::facts::ADD_LIABILITY;
+use retirecraft_ops::project::MilestoneKind;
 use retirecraft_ops::project::Output;
 use retirecraft_ops::{Session, sample};
 use retirecraft_store::Store;
+use retirecraft_ui::format::money;
 use retirecraft_ui::format::month_text;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::common::read_household;
-use retirecraft_ui::screens::net_worth::{Dated, NetWorthModel, debts_layer, property_layer};
+use retirecraft_ui::screens::net_worth::{
+    Dated, MOST_MILESTONE_TILES, NetWorthModel, debts_layer, key_figure_tiles, property_layer,
+};
 use retirecraft_ui::screens::net_worth_view::NetWorthScreen;
 use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Destination, Intent, Shell, ShellModel, Source, View};
+use retirecraft_ui::tile::KeyFigure;
 use serde_json::json;
 
 /// `n` months before `month`.
@@ -199,22 +205,118 @@ fn net_worth_at_retirement_is_of_the_period_each_person_retires_in() -> Got<()> 
         assert_eq!(at.amount, output.periods[j].net_worth, "{}: the period's net worth", at.person);
         assert_eq!(at.label, output.periods[j].label);
     }
+    let tiles = key_figure_tiles(&model, &output);
     let (window, _shell) = window_over(shell, View::NetWorth);
-    // Each figure is said in full, as its label's name, which starts with the shorter label on screen.
-    let names = names_of(&window, AccessRole::Label);
-    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    let mut figures = vec!["Now".to_owned()];
-    for at in &model.retirements {
-        let shown = format!("At {}'s retirement (", at.person);
-        let label = texts.iter().find(|t| t.starts_with(&shown)).ok_or(format!("{shown}: {texts:?}"))?;
-        assert!(label.contains(&at.label), "{label}: in {}", at.label);
-        figures.push(label.clone());
+    // Each tile is one group whose name starts with its visible label.
+    let tree = window.tree();
+    let names: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .chain(tree.with_role(Role::Node(AccessRole::Label)))
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect();
+    for tile in &tiles {
+        let said = format!("{}: ", tile.label());
+        assert!(names.iter().any(|n| n.starts_with(&said)), "{}: named by its label in {names:?}", tile.label());
     }
-    figures.push(texts.iter().find(|t| t.starts_with("At the plan's end (")).cloned().ok_or("the end's label")?);
-    for label in &figures {
-        let line = names.iter().find(|n| n.starts_with(&format!("{label}: "))).ok_or(format!("{label}: {names:?}"))?;
-        assert!(line.contains("net worth") || line.contains("nothing"), "{line} says the figure");
+    Ok(())
+}
+
+/// The tile labelled `label`.
+fn tile_of<'a>(tiles: &'a [KeyFigure], label: &str) -> Option<&'a KeyFigure> {
+    tiles.iter().find(|t| t.label() == label)
+}
+
+fn whole(output: &Output, amount: f64) -> String {
+    money(&output.currency, amount, Style::NoMinor)
+}
+
+#[test]
+fn each_key_figure_is_the_summary_s_in_the_chart_s_money_and_whole_units() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, output) = model_of(&mut shell)?;
+    let tiles = key_figure_tiles(&model, &output);
+    let summary = &output.summary;
+    assert!(summary.first_shortfall.is_none(), "the sample pays its spending");
+    let lasts = tile_of(&tiles, "Money lasts until").ok_or("the money-lasts tile")?;
+    assert!(lasts.line().contains("every year"), "no shortfall says so: {}", lasts.line());
+    let years = summary.retirement_cover_years.ok_or("the sample has a cover")?;
+    let cover = tile_of(&tiles, "Years of spending covered at retirement").ok_or("the cover tile")?;
+    assert!(cover.figure().contains(&format!("{years:.1}")), "{} is the summary's {years}", cover.figure());
+    assert!(cover.line().contains("Accounts only"), "says what is counted: {}", cover.line());
+    // Milestones: each of the summary's has its figure, whole units, on a tile or in the list.
+    let shown: String = tiles.iter().map(|t| format!("{} {}", t.figure(), t.line())).collect::<Vec<_>>().join(" ");
+    assert!(!summary.at_milestones.is_empty());
+    for milestone in &summary.at_milestones {
+        let figure = whole(&output, milestone.net_worth);
+        assert!(shown.contains(&figure), "{:?}: {figure} in {shown}", milestone.kind);
+        assert!(!figure.contains('.'), "{figure} is in whole units");
     }
+    // A single's few milestones have a tile each, whose figure is the summary's.
+    let (_dir, mut single) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    let (model, output) = model_of(&mut single)?;
+    let tiles = key_figure_tiles(&model, &output);
+    let end = tile_of(&tiles, "Net worth at the plan's end").ok_or("the end tile")?;
+    assert_eq!(end.figure(), whole(&output, output.summary.end_net_worth));
+    assert!(end.line().contains(&output.summary.last.label));
+    let retires = output.summary.at_milestones.iter().find(|m| m.kind == MilestoneKind::Retirement).ok_or("one")?;
+    assert!(tiles.iter().any(|t| t.figure() == whole(&output, retires.net_worth)), "the retirement's tile");
+    Ok(())
+}
+
+#[test]
+fn a_plan_that_runs_short_names_its_first_short_year() -> Got<()> {
+    let mut huge = event_of("huge", "Huge bill", json!([flow("Expense", 50_000_000.0)]));
+    if let Some(start) = huge.get_mut("start") {
+        *start = json!({ "Date": { "year": 2030, "month": 1 } });
+    }
+    let (_dir, mut shell) = shell_with(&[huge])?;
+    let (model, output) = model_of(&mut shell)?;
+    let mut bill = output;
+    let year = bill.summary.first_shortfall.clone().ok_or("a first short year")?;
+    let tiles = key_figure_tiles(&model, &bill);
+    let lasts = tile_of(&tiles, "Money lasts until").ok_or("the tile")?;
+    assert!(lasts.figure().contains(&year.label), "{} names {}", lasts.figure(), year.label);
+    bill.summary.first_shortfall = None;
+    let fine = key_figure_tiles(&model, &bill);
+    let lasts = tile_of(&fine, "Money lasts until").ok_or("the tile")?;
+    assert!(!lasts.figure().contains(&year.label), "with no shortfall it names no year");
+    Ok(())
+}
+
+#[test]
+fn a_couple_has_a_first_death_tile_and_a_single_has_none() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, output) = model_of(&mut shell)?;
+    assert!(
+        output.summary.at_milestones.iter().any(|m| m.kind == MilestoneKind::FirstDeath),
+        "the couple's plan has one"
+    );
+    let tiles = key_figure_tiles(&model, &output);
+    let said = |tiles: &[KeyFigure]| {
+        tiles.iter().any(|t| t.label().contains("assumed death") || t.line().contains("assumed death"))
+    };
+    assert!(said(&tiles), "the couple's milestones say the first assumed death");
+    let (_dir, mut single) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    let (model, output) = model_of(&mut single)?;
+    let tiles = key_figure_tiles(&model, &output);
+    assert!(!said(&tiles), "a single's plan has no first death apart from its end");
+    assert!(tile_of(&tiles, "Net worth at the plan's end").is_some());
+    Ok(())
+}
+
+#[test]
+fn more_than_three_milestones_share_one_tile_and_fewer_have_one_each() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, output) = model_of(&mut shell)?;
+    let tiles = key_figure_tiles(&model, &output);
+    let milestones = tile_of(&tiles, "Net worth at milestones");
+    let count = output.summary.at_milestones.len() + usize::from(model.now.is_some());
+    assert_eq!(milestones.is_some(), count > MOST_MILESTONE_TILES, "{count} milestones");
+    let (_dir, mut single) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    let (model, output) = model_of(&mut single)?;
+    let tiles = key_figure_tiles(&model, &output);
+    assert!(tiles.len() > 2, "the milestones each have a tile beyond the first two");
     Ok(())
 }
 
@@ -237,17 +339,11 @@ fn the_chart_is_the_destination_s_output_taller_than_a_chart_over_tiles_and_than
     let (_dir, shell) = uk_shell()?;
     let (window, _shell) = window_over(shell, View::NetWorth);
     let shown = picture(&window, "Net worth by kind").ok_or("the net worth picture")?;
-    // The key figures: from the top of "Now" to the foot of the lowest amount over the picture.
+    // The key figures are tiles over the picture, and the picture is taller than the row of them.
     let texts = window.texts();
-    let now = texts.iter().find(|t| t.text == "Now").ok_or("the figure Now")?.rect;
-    let foot = texts
-        .iter()
-        .filter(|t| t.rect.top() >= now.top() && t.rect.bottom() < shown.top() && t.text.starts_with('£'))
-        .map(|t| t.rect.bottom())
-        .fold(now.bottom(), f32::max);
-    let figures = foot - now.top();
-    assert!(figures > now.height(), "each label has its amount under it");
-    assert!(shown.height() > 2.0 * figures, "the picture {shown:?} is well over the figures' {figures}");
+    let first = texts.iter().find(|t| t.text == "Money lasts until").ok_or("the first tile")?.rect;
+    assert!(first.bottom() <= shown.top(), "the tiles {first:?} are over the picture {shown:?}");
+    assert!(shown.height() > first.bottom() - first.top(), "the picture {shown:?} is over the tile's label");
     // A chart over tiles at the normal height: Cash flow's, once its run has landed.
     let (_dir, window, _shell) = crate::cash_flow::landed(View::CashFlow)?;
     let other = picture(&window, "Money in and out by tax year")

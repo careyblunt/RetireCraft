@@ -1,7 +1,7 @@
 //! The Net worth destination's view (docs/07 §11.2 "Net worth", §11.4, §11.7 C1, C4, C9; #537, epic #533 N1–N7,
 //! R1–R7): net worth by kind of wealth, from the recorded history to the plan's end, as stacked bars with the total as a
 //! line, a "Today" divider, the plan's events, each person's stages and ages, the layer switches and the years shown;
-//! the key figures over it, one fact under it, and the ways to where each part is changed. It changes nothing in the
+//! the key figures as tiles over it (#640), one fact under it, and the ways to where each part is changed. It changes nothing in the
 //! household: it only reads.
 //!
 //! It reads the projection the Overview shows ([`ShellModel::projection`]), so it starts no run of its own, and in the
@@ -16,20 +16,20 @@ use super::fields::{
     Buffers, ChartControls, ChartKind, ChartNotes, ChartParts, SeriesChart, series_chart_headed, what_if_notices,
 };
 use super::needs;
-use super::net_worth::{Dated, NetWorthModel, debts_layer, property_layer};
+use super::net_worth::{Dated, NetWorthModel, debts_layer, key_figure_tiles, property_layer};
 use crate::flat;
-use crate::format::{basis, money, month_text};
+use crate::format::{basis, money};
 use crate::header::Header;
 use crate::i18n::{tr, trf};
 use crate::pass;
 use crate::projection::{Failure, ProjectionScreen, failure_notice, figures_and_disclaimer};
 use crate::shell::{ShellModel, View};
+use crate::tile::{KeyFigure, key_figures};
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use retirecraft_money::Style;
 use retirecraft_ops::project::{FiguresOut, TextOut};
@@ -47,6 +47,8 @@ struct Built {
     header: Option<(String, String, bool)>,
     /// The chart and the figures, once a result and the household are read.
     model: Option<NetWorthModel>,
+    /// The key figures over the chart.
+    tiles: Vec<KeyFigure>,
     /// The figures and disclaimer of the result.
     figures: Option<(FiguresOut, TextOut)>,
     /// Why the last run failed, while it stands.
@@ -144,7 +146,7 @@ impl NetWorthScreen {
                 failure_notice(ui, failure);
             }
             match built.and_then(|b| b.model.as_ref()) {
-                Some(model) => page(ui, model, buffers, &mut drawn),
+                Some(model) => page(ui, model, built.map_or(&[], |b| b.tiles.as_slice()), buffers, &mut drawn),
                 // A result with no household read to draw it over: say what that means, under the notice saying why,
                 // rather than wait for ever (rule 15).
                 None if built.is_some_and(|b| b.header.is_some()) => {
@@ -198,7 +200,14 @@ fn build(events: &EventsModel, screen: &ProjectionScreen) -> Built {
     let model = events
         .reading()
         .map(|reading| NetWorthModel::of(output, &reading.household, &output.scenario.id, &dated_events(events)));
-    Built { header: Some(header), model, figures: Some((output.figures.clone(), output.disclaimer.clone())), failure }
+    let tiles = model.as_ref().map(|m| key_figure_tiles(m, output)).unwrap_or_default();
+    Built {
+        header: Some(header),
+        model,
+        tiles,
+        figures: Some((output.figures.clone(), output.disclaimer.clone())),
+        failure,
+    }
 }
 
 /// The money of `model` in words.
@@ -206,96 +215,9 @@ fn amount(model: &NetWorthModel, value: f64) -> String {
     money(&model.currency, value, Style::NoMinor)
 }
 
-/// One key figure (#533 N3): its short label over its amount, and the full sentence that is its accessible name.
-struct Figure {
-    /// The short label shown over the amount.
-    label: String,
-    /// The amount, or what stands for it.
-    amount: String,
-    /// The whole figure in one sentence: its accessible name.
-    sentence: String,
-}
-
-/// The key figures (#533 N3): net worth now, at each person's retirement and at the plan's end.
-fn key_figures(model: &NetWorthModel) -> Vec<Figure> {
-    let mut figures = Vec::new();
-    figures.push(match model.now {
-        Some((month, total)) => {
-            let total = amount(model, total);
-            Figure {
-                label: tr("Now").to_owned(),
-                sentence: trf(
-                    "Now: net worth {amount}, as recorded in {month}.",
-                    &[("amount", &total), ("month", &month_text(month))],
-                ),
-                amount: total,
-            }
-        }
-        None => Figure {
-            label: tr("Now").to_owned(),
-            amount: tr("Nothing recorded yet").to_owned(),
-            sentence: tr("Now: nothing is recorded yet.").to_owned(),
-        },
-    });
-    for at in &model.retirements {
-        let total = amount(model, at.amount);
-        let (label, sentence) = match at.age {
-            Some(age) => (
-                trf(
-                    "At {person}'s retirement ({age}, {year})",
-                    &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label)],
-                ),
-                trf(
-                    "At {person}'s retirement ({age}, {year}): net worth {amount}, at age {age} in tax year {year}.",
-                    &[("person", &at.person), ("age", &age.to_string()), ("year", &at.label), ("amount", &total)],
-                ),
-            ),
-            None => (
-                trf("At {person}'s retirement ({year})", &[("person", &at.person), ("year", &at.label)]),
-                trf(
-                    "At {person}'s retirement ({year}): net worth {amount}, in tax year {year}.",
-                    &[("person", &at.person), ("year", &at.label), ("amount", &total)],
-                ),
-            ),
-        };
-        figures.push(Figure { label, amount: total, sentence });
-    }
-    if let Some(end) = &model.end {
-        let total = amount(model, end.amount);
-        let sentence = if end.ages.is_empty() {
-            trf("At the plan's end ({year}): net worth {amount}.", &[("year", &end.label), ("amount", &total)])
-        } else {
-            trf(
-                "At the plan's end ({year}): net worth {amount}, with {ages}.",
-                &[("year", &end.label), ("ages", &end.ages.join(", ")), ("amount", &total)],
-            )
-        };
-        figures.push(Figure {
-            label: trf("At the plan's end ({year})", &[("year", &end.label)]),
-            amount: total,
-            sentence,
-        });
-    }
-    figures
-}
-
-/// Draws `figure`: its label in caption type over its amount in strong type. A screen reader reads the label as the
-/// whole sentence, which starts with the label, and skips the amount, so the figure is said once, in full.
-fn show_figure(ui: &mut Ui, figure: &Figure) {
-    Stack::new().gap(Gap::None).show(ui, |ui, _| {
-        let label = Text::new(figure.label.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
-        let shown = Text::new(figure.amount.clone()).role(TypeRole::BodyStrong).show(ui);
-        // Only the nodes the texts wrote in this run: a measuring run writes none.
-        let ctx = ui.ctx().clone();
-        if ctx.has_accesskit_node(label.id) && ctx.has_accesskit_node(shown.id) {
-            ctx.accesskit_node_builder(label.id, |node| node.set_label(figure.sentence.clone()));
-            ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
-        }
-    });
-}
-
 /// The chart, the key figures over it, the fact under it and the ways to where each part is changed.
-fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut Drawn) {
+fn page(ui: &mut Ui, model: &NetWorthModel, tiles: &[KeyFigure], buffers: &mut Buffers, drawn: &mut Drawn) {
+    key_figures(ui, CHART, tiles);
     // With a history, the heading says its money differs from the projection's (C6, #549 review).
     let heading = if model.recorded > 0 {
         trf("Net worth by kind of wealth: recorded, then {basis}", &[("basis", basis(model.real))])
@@ -352,16 +274,7 @@ fn page(ui: &mut Ui, model: &NetWorthModel, buffers: &mut Buffers, drawn: &mut D
             skip_zero: false,
         },
     };
-    let figures = key_figures(model);
-    let head = |ui: &mut Ui| {
-        // The Overview's words for the single path are the model (#537).
-        // One row of labelled figures (#549 review), each label kept with its amount; it wraps when it must.
-        Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
-            for figure in &figures {
-                show_figure(ui, figure);
-            }
-        });
-    };
+    let head = |_: &mut Ui| {};
     let mut asked = None;
     let pick = series_chart_headed(ui, CHART, &chart, buffers, ChartNotes::Tall, head, |ui, pick| {
         // The events of the period the readout is on, each a way to its own task on Events (#541, epic #533 R3): a mark

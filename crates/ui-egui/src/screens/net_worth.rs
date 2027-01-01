@@ -18,10 +18,12 @@ use super::chart_view::{ChartRange, person_names, plan_ranges};
 use super::common::{Group, Recorded, Start, month_places};
 use super::data::{Birth, HouseholdData, PersonRow, Role};
 use super::timeline::age_at;
-use crate::format::month_text;
+use crate::format::{basis, decimal, integer, money, month_text};
 use crate::i18n::{tr, trf};
 use crate::shell::results::Month;
-use retirecraft_ops::project::{Output, PeriodOut};
+use crate::tile::KeyFigure;
+use retirecraft_money::Style;
+use retirecraft_ops::project::{MilestoneKind, Output, PeriodOut};
 
 /// The net worth at a person's retirement: in the projected period they retire in (#533 N3).
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +110,9 @@ pub struct NetWorthModel {
     pub retirements: Vec<AtRetirement>,
     /// Net worth at the plan's end.
     pub end: Option<AtEnd>,
+    /// Each person's id and the name the screen gives them (an empty name is "Person n", a shared one "(n)"), in
+    /// household order: how the key figures name the people of `project`'s milestones.
+    pub people: Vec<(String, String)>,
     /// The projected period with the highest net worth, the first of any that tie: its label and amount (#533 N7).
     pub highest: Option<(String, f64)>,
 }
@@ -358,6 +363,7 @@ impl NetWorthModel {
             })
             .map(|p| (p.label.clone(), p.net_worth));
 
+        let people = household.people.iter().zip(&names).map(|(p, name)| (p.id.clone(), name.clone())).collect();
         NetWorthModel {
             currency: output.currency.clone(),
             real: output.real,
@@ -374,6 +380,7 @@ impl NetWorthModel {
             now,
             retirements,
             end,
+            people,
             highest,
         }
     }
@@ -387,4 +394,136 @@ impl NetWorthModel {
     pub fn events_at(&self, index: usize) -> impl Iterator<Item = &Marked> {
         self.events.iter().filter(move |e| e.period == index)
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The key figures (#640, epic #562).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The most milestones that get a tile each: with more, they share one tile with a list (#640).
+pub const MOST_MILESTONE_TILES: usize = 3;
+
+/// One milestone of the plan as a line: what it is, and the net worth at it.
+struct Point {
+    /// The short label: "Now", "At Ellis's retirement", "At the plan's end".
+    label: String,
+    /// Net worth, in whole units of the chart's money.
+    amount: String,
+    /// What the figure is, as one sentence.
+    line: String,
+}
+
+/// The milestones: now, when the history has one, then `project`'s summary's, in tax-year order.
+fn points(model: &NetWorthModel, output: &Output) -> Vec<Point> {
+    let (currency, basis) = (output.currency.as_str(), basis(output.real));
+    let name_of = |id: &str, raw: &str| {
+        model.people.iter().find(|(pid, _)| pid == id).map_or_else(|| raw.to_owned(), |(_, name)| name.clone())
+    };
+    let mut points = Vec::new();
+    if let Some((month, total)) = model.now {
+        points.push(Point {
+            label: tr("Net worth now").to_owned(),
+            amount: money(&model.currency, total, Style::NoMinor),
+            line: trf("As recorded in {month}, in the money of that month.", &[("month", &month_text(month))]),
+        });
+    }
+    for milestone in &output.summary.at_milestones {
+        // With one person the first death is the only one, so it is the plan's end, which has its own.
+        if milestone.kind == MilestoneKind::FirstDeath && model.people.len() < 2 {
+            continue;
+        }
+        let person = milestone.person.as_ref().map(|p| name_of(&p.id, &p.name)).unwrap_or_default();
+        let year = milestone.tax_year.label.as_str();
+        let amount = money(currency, milestone.net_worth, Style::NoMinor);
+        let (label, line) = match milestone.kind {
+            MilestoneKind::Retirement => (
+                trf("Net worth at {person}'s retirement", &[("person", &person)]),
+                trf(
+                    "At the end of tax year {year}, the year {person} retires in, {basis}.",
+                    &[("year", year), ("person", &person), ("basis", basis)],
+                ),
+            ),
+            MilestoneKind::FirstDeath => (
+                trf("Net worth at {person}'s assumed death", &[("person", &person)]),
+                trf(
+                    "At the end of tax year {year}, the year of the first assumed death on this path, {basis}.",
+                    &[("year", year), ("basis", basis)],
+                ),
+            ),
+            MilestoneKind::End => (
+                tr("Net worth at the plan's end").to_owned(),
+                trf(
+                    "At the end of tax year {year}, the last year of the plan, {basis}.",
+                    &[("year", year), ("basis", basis)],
+                ),
+            ),
+        };
+        points.push(Point { label, amount, line });
+    }
+    points
+}
+
+/// The key figures over the chart (#640): when the money lasts until, the years of spending the accounts cover at
+/// retirement, and net worth at the plan's milestones. Each is `project`'s own summary figure (#638), so the CLI and
+/// MCP give the same numbers, in the chart's money and whole units. A figure with nothing to show says why in a
+/// sentence, never a blank or a dash. None says whether it is enough (R17).
+///
+/// With more than [`MOST_MILESTONE_TILES`] milestones they share one tile and a list; otherwise each has a tile.
+pub fn key_figure_tiles(model: &NetWorthModel, output: &Output) -> Vec<KeyFigure> {
+    let summary = &output.summary;
+    let lasts = match &summary.first_shortfall {
+        Some(year) => KeyFigure::new(
+            tr("Money lasts until"),
+            trf("Tax year {year}", &[("year", &year.label)]),
+            tr("On this path, this is the first tax year with spending that can't be paid."),
+        ),
+        None => KeyFigure::new(
+            tr("Money lasts until"),
+            tr("Every year"),
+            trf(
+                "Spending is paid in every year of the plan, tax years {first} to {last}.",
+                &[("first", &summary.first.label), ("last", &summary.last.label)],
+            ),
+        ),
+    };
+    let cover = match summary.retirement_cover_years {
+        Some(years) => KeyFigure::new(
+            tr("Years of spending covered at retirement"),
+            trf("{years} years", &[("years", &decimal(years, 1))]),
+            tr(
+                "Accounts only are counted, not property or debts: the accounts when everyone has retired, over that year's spending.",
+            ),
+        ),
+        None => KeyFigure::new(
+            tr("Years of spending covered at retirement"),
+            tr("Not worked out"),
+            tr(
+                "It needs a full tax year in the plan in which everyone has retired and spending is above zero, and this plan has none.",
+            ),
+        ),
+    };
+    let mut tiles = vec![lasts, cover];
+    let points = points(model, output);
+    if points.is_empty() {
+        tiles.push(KeyFigure::new(
+            tr("Net worth at milestones"),
+            tr("Nothing to show"),
+            tr("This plan has no retirement, assumed death or end within it, and nothing is recorded yet."),
+        ));
+    } else if points.len() > MOST_MILESTONE_TILES {
+        let list: Vec<String> =
+            points.iter().map(|p| trf("{label}: {amount}", &[("label", &p.label), ("amount", &p.amount)])).collect();
+        let count = integer(points.len() as u64);
+        tiles.push(
+            KeyFigure::new(
+                tr("Net worth at milestones"),
+                trf("{count} milestones", &[("count", &count)]),
+                list.join("\n"),
+            )
+            .named(trf("Net worth at milestones: {list}.", &[("list", &list.join("; "))])),
+        );
+    } else {
+        tiles.extend(points.iter().map(|p| KeyFigure::new(p.label.clone(), p.amount.clone(), p.line.clone())));
+    }
+    tiles
 }
