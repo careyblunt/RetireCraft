@@ -207,6 +207,14 @@ pub struct PeriodOut {
     pub taxes: f64,
     /// Spending that could not be paid.
     pub shortfall: f64,
+    /// Every account's balance at the period's end (#661): net worth without property and debts, the sum of
+    /// `accounts`. Named `accounts_total` because `accounts` is the list of each one's balance (#534).
+    #[serde(default)]
+    pub accounts_total: f64,
+    /// The spending that could not be paid from the plan's start up to and including this period (#661): the
+    /// running sum of `shortfall`. It never falls, and is 0 until the first short period.
+    #[serde(default)]
+    pub unpaid_so_far: f64,
     /// Each account's balance at the period's end, by id (#534). With `properties` less `debts` it sums to
     /// `net_worth`, within rounding.
     #[serde(default)]
@@ -707,6 +715,7 @@ fn period_out(
     pack: &dyn Jurisdiction,
     real: bool,
     digits: i32,
+    unpaid: &mut f64,
 ) -> Result<PeriodOut, OpError> {
     let (at_start, at_end) = if real { (p.deflator, p.deflator_end) } else { (1.0, 1.0) };
     let amounts =
@@ -715,6 +724,12 @@ fn period_out(
         return Err(OpError::NotFinite(p.tax_year));
     }
     let [net_worth, income, expenses, taxes, shortfall] = amounts.map(|a| round(a, digits));
+    // The running sums are of unrounded amounts and rounded once, as shown (P8).
+    *unpaid += p.shortfall / at_start;
+    let accounts_total = p.balances.values().sum::<f64>() / at_end;
+    if !unpaid.is_finite() || !accounts_total.is_finite() {
+        return Err(OpError::NotFinite(p.tax_year));
+    }
     let part = |map: &BTreeMap<String, f64>| -> Result<Vec<PartOut>, OpError> {
         map.iter()
             .map(|(id, v)| {
@@ -737,6 +752,8 @@ fn period_out(
         expenses,
         taxes,
         shortfall,
+        accounts_total: round(accounts_total, digits),
+        unpaid_so_far: round(*unpaid, digits),
         accounts: part(&p.balances)?,
         properties: part(&p.property)?,
         debts: part(&p.liabilities)?,
@@ -844,10 +861,11 @@ fn output(
     real: bool,
     digits: i32,
 ) -> Result<Output, OpError> {
+    let mut unpaid = 0.0;
     let periods = projection
         .periods
         .iter()
-        .map(|p| period_out(p, household, pack, real, digits))
+        .map(|p| period_out(p, household, pack, real, digits, &mut unpaid))
         .collect::<Result<Vec<_>, _>>()?;
     let (first, last) = match (periods.first(), periods.last()) {
         (Some(first), Some(last)) => (tax_year(pack, first.tax_year), tax_year(pack, last.tax_year)),
