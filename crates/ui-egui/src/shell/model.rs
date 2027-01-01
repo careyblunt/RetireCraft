@@ -1451,24 +1451,12 @@ impl ShellModel {
 
     /// Takes what the projection screen has finished since the last call: its warnings into the store, a "N new
     /// warnings" toast when some are new, and the household's name. Call once a frame, and after waiting on a run.
-    ///
-    /// The commands the screen's `set_field` made are sent on first, through [`ShellModel::command`].
     pub fn poll(&mut self) {
         self.poll_uncertainty();
         self.poll_cash_flow();
         self.poll_spending();
         self.poll_compare();
         self.poll_purchases();
-        let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
-        for (op, args) in commits {
-            match self.command(op, args) {
-                // The form says nothing of its own edits: the shell announces their new warnings, as a screen does.
-                Ok(Committed::Applied { fresh, .. }) => self.announce_warnings(&fresh),
-                Ok(Committed::Held(_)) => {}
-                // A refusal is toasted by `command` itself.
-                Err(_) => {}
-            }
-        }
         let Some(cached) = &mut self.cached else { return };
         if cached.screen.running() || cached.screen.runs() == cached.seen {
             return;

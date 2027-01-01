@@ -1,0 +1,1 @@
+- **Overview: removed the unused draft and commit path (#644).** `ProjectionScreen::set_field`, its draft, `commit` and `take_commits` had no caller outside tests and a bench; a change to the scenario's pack reaches Overview through `set_scenario_pack` and the shell's rerun, as Plans and the CLI send it.

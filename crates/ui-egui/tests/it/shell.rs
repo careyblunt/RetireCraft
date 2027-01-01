@@ -1414,19 +1414,6 @@ fn save_in_the_open_question_saves_the_household_in_the_what_if_mode_and_the_mod
 }
 
 #[test]
-fn set_field_on_the_hosted_screen_goes_through_the_command_path() {
-    let (_dir, mut model) = stored().expect("a stored household open");
-    if let Some(screen) = model.projection() {
-        screen.set_paths(QUICK_PATHS);
-        screen.wait();
-        screen.set_field("rate", json!(0.33));
-    }
-    model.poll();
-    assert!(model.unsaved(), "the edit reached the session as a command");
-    assert_eq!(rate_of(model.session(), "first", sample::SCENARIO), Some(json!(0.33)));
-}
-
-#[test]
 fn in_the_mode_command_holds_an_edit_exactly_when_what_if_takes_it_as_one() {
     // `command` keeps its own copy of what_if's check of a removal without `confirm`: they must agree.
     let (_dir, mut model) = stored().expect("a stored household open");
@@ -1603,30 +1590,6 @@ fn renamed_elsewhere(model: &mut ShellModel, name: &str) -> Result<Vec<String>, 
     let outcome = commit(model, None, scenarios::RENAME_SCENARIO, args, "Renamed.")?;
     assert!(outcome.warnings.iter().any(|w| w.code == SKIPPED), "the rename warns the same: {:?}", outcome.warnings);
     Ok(outcome.announcements())
-}
-
-#[test]
-fn a_projection_form_edits_warning_is_announced_once_and_not_again_by_an_edit_elsewhere()
--> Result<(), Box<dyn std::error::Error>> {
-    let (dir, mut model) = stored()?;
-    if let Some(screen) = model.projection() {
-        screen.wait();
-    }
-    model.poll();
-    model.take_announcements();
-    break_figures(&dir)?;
-    if let Some(screen) = model.projection() {
-        screen.set_field("rate", json!(0.33));
-    }
-    model.poll();
-    assert!(model.unsaved(), "the form's edit was applied");
-    let said = model.take_announcements();
-    assert_eq!(warned(&said), 1, "the form's edit announces its warning: {said:?}");
-
-    let said = renamed_elsewhere(&mut model, "Renamed")?;
-    assert!(!said.is_empty(), "the rename is announced");
-    assert_eq!(warned(&said), 0, "but not the warning the form's edit said already: {said:?}");
-    Ok(())
 }
 
 #[test]
