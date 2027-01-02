@@ -13,7 +13,7 @@ use retirecraft_core::model::assumptions::{Resolved, RunKind, StrategyRates};
 use retirecraft_core::model::household::Household;
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::monte_carlo::{
-    MonteCarloDiagnostics, MonteCarloResult, RunError, Spread, monte_carlo as run_monte_carlo,
+    MonteCarloDiagnostics, MonteCarloResult, RunError, SAMPLE_HALF, Spread, monte_carlo as run_monte_carlo,
 };
 use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_rates};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
@@ -443,6 +443,9 @@ struct MonteCarloArgs {
     paths: Option<u32>,
     #[serde(default)]
     seed: Option<u64>,
+    /// Whether to give the sample of whole paths (#662); false when left out.
+    #[serde(default)]
+    sample: bool,
 }
 
 fn spread_json(s: &Spread, digits: i32) -> Value {
@@ -451,7 +454,13 @@ fn spread_json(s: &Spread, digits: i32) -> Value {
 
 /// The Monte Carlo result as the operation gives it. Net-worth bands follow `real`; the diagnostics' amounts are
 /// nominal, each taken at a different period, and the result says so.
-fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool) -> Result<Value, OpError> {
+fn monte_carlo_json(
+    result: &MonteCarloResult,
+    ctx: &Ctx,
+    seed: u64,
+    real: bool,
+    with_sample: bool,
+) -> Result<Value, OpError> {
     let digits = ctx.digits;
     let bands = result
         .percentiles
@@ -463,6 +472,13 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             let mut band = json!({
                 "tax_year": tax_year, "label": ctx.label(tax_year),
                 "p10": at(p.p10)?, "p25": at(p.p25)?, "p50": at(p.p50)?, "p75": at(p.p75)?, "p90": at(p.p90)?,
+                "accounts": {
+                    "p2": at(p.accounts.p2)?, "p10": at(p.accounts.p10)?, "p25": at(p.accounts.p25)?,
+                    "p50": at(p.accounts.p50)?, "p75": at(p.accounts.p75)?, "p90": at(p.accounts.p90)?,
+                    "p98": at(p.accounts.p98)?,
+                },
+                "at_zero": p.at_zero,
+                "deflator_end": finite(p.deflator_end, At::TaxYear(tax_year))?,
             });
             // Present only when a spending rule acts, as in the core (§7.9).
             if let (Some(share), Some(map)) = (p.cut_share, band.as_object_mut()) {
@@ -471,7 +487,7 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             Ok(band)
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    Ok(json!({
+    let mut out = json!({
         "paths": result.n_paths,
         "seed": seed,
         "success_rate": result.success_rate,
@@ -481,6 +497,51 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
         "real": real,
         "bands": bands,
         "diagnostics": diagnostics_json(&result.diagnostics, ctx.pack(), ctx.run().periods(), digits),
+    });
+    if let (true, Some(map)) = (with_sample, out.as_object_mut()) {
+        map.insert("sample".to_owned(), sample_json(result, ctx, real)?);
+    }
+    Ok(out)
+}
+
+/// The sample rule, in words, as the result states it (#662).
+const SAMPLE_RULE: &str = "Up to 100 paths spread evenly from the lowest end balance to the highest, and up to 100 of the paths that ran short.";
+
+/// The sample of whole paths (#662). `accounts` follows `real` as the bands do (each period's end balance over its
+/// `deflator_end`); `withdrawn_so_far` is the running sum of the period's withdrawals, in real terms each over its own
+/// period's start `deflator`, rounded once at output, as `unpaid_so_far` is.
+fn sample_json(result: &MonteCarloResult, ctx: &Ctx, real: bool) -> Result<Value, OpError> {
+    let digits = ctx.digits;
+    let periods = ctx.run().periods();
+    let year_of = |i: usize| periods.get(i).map_or(0, |p| p.tax_year);
+    let even = SAMPLE_HALF.min(result.n_paths as usize).min(result.sample.len());
+    let mut paths = Vec::with_capacity(result.sample.len());
+    for path in &result.sample {
+        let mut so_far = 0.0;
+        let mut accounts = Vec::with_capacity(path.accounts.len());
+        let mut withdrawn = Vec::with_capacity(path.accounts.len());
+        for (i, p) in result.percentiles.iter().enumerate() {
+            let at = At::TaxYear(year_of(i));
+            let (at_start, at_end) = if real { (p.deflator, p.deflator_end) } else { (1.0, 1.0) };
+            let (at_start, at_end) =
+                (if at_start > 0.0 { at_start } else { 1.0 }, if at_end > 0.0 { at_end } else { 1.0 });
+            accounts.push(round(finite(path.accounts.get(i).copied().unwrap_or(0.0) / at_end, at)?, digits));
+            so_far += path.withdrawals.get(i).copied().unwrap_or(0.0) / at_start;
+            withdrawn.push(round(finite(so_far, at)?, digits));
+        }
+        let ran_short = path.first_short.map(|i| json!({"tax_year": year_of(i), "label": ctx.label(year_of(i))}));
+        paths.push(json!({
+            "rank": path.rank,
+            "ran_short": ran_short,
+            "accounts": accounts,
+            "withdrawn_so_far": withdrawn,
+        }));
+    }
+    Ok(json!({
+        "even": even,
+        "ran_short": result.sample.len() - even,
+        "rule": SAMPLE_RULE,
+        "paths": paths,
     }))
 }
 
@@ -527,7 +588,7 @@ pub(crate) fn diagnostics_json(
 /// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles, the share of
 /// paths cut in each tax year by the spending rule, and what the failed paths had in common (§7.5, §7.7, §7.9). The same seed and input give the same result (R6).
 pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
-    let MonteCarloArgs { household, scenario, real, paths, seed } = parse(args)?;
+    let MonteCarloArgs { household, scenario, real, paths, seed, sample } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
     let snapshot = Snapshot::take(session, &household)?;
     let ctx = snapshot.ctx(&scenario, RunKind::MonteCarlo)?;
@@ -541,7 +602,7 @@ pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>)
         "scenario": {"id": scenario, "name": ctx.scenario_name},
         "currency": ctx.prepared.currency.code(),
         "engine_version": retirecraft_core::ENGINE_VERSION,
-        "result": monte_carlo_json(&result, &ctx, seed, real)?,
+        "result": monte_carlo_json(&result, &ctx, seed, real, sample)?,
         "figures": ctx.figures_out(),
         "disclaimer": disclaimer(),
     });
@@ -990,7 +1051,8 @@ pub fn explain_purchases_schema() -> Value {
 pub fn monte_carlo_schema() -> Value {
     let mut extra = paths_seed();
     if let Value::Object(map) = &mut extra {
-        map.insert("real".to_owned(), json!({"type": "boolean", "description": "Net-worth percentiles in today's money (true) or nominal (false)."}));
+        map.insert("real".to_owned(), json!({"type": "boolean", "description": "Net-worth and account percentiles, and the sample's amounts, in today's money (true) or nominal (false)."}));
+        map.insert("sample".to_owned(), json!({"type": "boolean", "description": "Also give a sample of whole paths in `result.sample` (default false): up to 100 spread evenly by end balance and up to 100 that ran short, each with its accounts' balance and withdrawals so far for every band."}));
     }
     schema_of(&["household", "scenario"], extra)
 }

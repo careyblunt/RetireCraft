@@ -123,6 +123,12 @@ pub struct PeriodPercentiles {
     pub p75: f64,
     /// The 90th percentile.
     pub p90: f64,
+    /// Percentiles of the accounts' balance at the period's end, nominal: net worth without property and debts.
+    pub accounts: AccountBands,
+    /// How many paths have an accounts' balance at the period's end below [`AT_ZERO_BELOW`]: what rounds to 0 at output.
+    /// Balances are never negative. A path that ran short can still hold money in a locked account, and a drained
+    /// account can keep a float remainder, so this is not the count of paths that ran short.
+    pub at_zero: u32,
     /// The share of all the paths that ran ([`MonteCarloResult::n_paths`]) in which the scenario's spending rule cut
     /// spending in this period (§7.9). It counts every path, the failed ones too, not only the successful ones, so it
     /// does not move with the success rate. `None` when the run has no spending rule that acts: the scenario has none,
@@ -130,6 +136,48 @@ pub struct PeriodPercentiles {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut_share: Option<f64>,
 }
+
+/// Nearest-rank percentiles of the accounts' balance across all paths at one period end, nominal (#662). The outer
+/// pair is 2/98: 1/99 is noisy at 1,000 paths.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct AccountBands {
+    /// The 2nd percentile.
+    pub p2: f64,
+    /// The 10th percentile.
+    pub p10: f64,
+    /// The 25th percentile.
+    pub p25: f64,
+    /// The median.
+    pub p50: f64,
+    /// The 75th percentile.
+    pub p75: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+    /// The 98th percentile.
+    pub p98: f64,
+}
+
+/// One path kept whole, as the sample (#662): its accounts' balance and gross withdrawals for each period, nominal.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct SampledPath {
+    /// 1-based rank over all the paths by the accounts' balance at the plan's end, lowest first; a tie goes to the
+    /// lower path index.
+    pub rank: u32,
+    /// The accounts' balance at each period's end.
+    pub accounts: Vec<f64>,
+    /// The projection's gross withdrawals in each period (not summed): required withdrawals that are reinvested and
+    /// one-time outflows included.
+    pub withdrawals: Vec<f64>,
+    /// The period the path first ran short in; `None` when it never did.
+    pub first_short: Option<usize>,
+}
+
+/// Half of the smallest whole unit of money: a balance below it rounds to 0 at output. The core knows no currency, so
+/// this is in the plan's own unit.
+pub const AT_ZERO_BELOW: f64 = 0.5;
+
+/// The most paths each half of the sample takes: the paths spread evenly by rank, and the ones that ran short.
+pub const SAMPLE_HALF: usize = 100;
 
 /// Nearest-rank 10th, 50th and 90th percentiles of one per-path statistic over a group of paths.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
@@ -213,6 +261,12 @@ pub struct MonteCarloResult {
     pub percentiles: Vec<PeriodPercentiles>,
     /// The shape of the failures.
     pub diagnostics: MonteCarloDiagnostics,
+    /// A sample of whole paths, ordered by `rank` (#662). With [`SAMPLE_HALF`] paths or fewer, every path. Otherwise
+    /// [`SAMPLE_HALF`] paths spread evenly by rank, at ranks `round(i × (n − 1) / 99) + 1` for `i` in `0..100`, the
+    /// lowest and the highest included; then every path that ran short and is not in it, up to [`SAMPLE_HALF`],
+    /// spread evenly by rank by the same formula when there are more. It depends only on the paths, so the same run
+    /// gives the same sample.
+    pub sample: Vec<SampledPath>,
 }
 
 /// The plan-level facts every path's summary is measured against, worked out once per run.
@@ -238,6 +292,10 @@ impl Anchor {
 /// 10,000 paths of snapshots would be gigabytes.
 struct PathSummary {
     net_worth: Vec<f64>,
+    /// The accounts' balance at each period's end; dropped once the sample is taken.
+    accounts: Vec<f64>,
+    /// Gross withdrawals in each period; dropped once the sample is taken.
+    withdrawals: Vec<f64>,
     depleted_period: Option<usize>,
     min_net_worth: f64,
     end_net_worth: f64,
@@ -274,6 +332,8 @@ impl PathSummary {
         });
         Self {
             net_worth: periods.iter().map(|s| s.net_worth).collect(),
+            accounts: periods.iter().map(|s| s.balances.values().sum()).collect(),
+            withdrawals: periods.iter().map(|s| s.withdrawals.values().sum()).collect(),
             depleted_period: projection.depleted_period(),
             min_net_worth: if min_net_worth.is_finite() { min_net_worth } else { 0.0 },
             end_net_worth: periods.last().map_or(0.0, |s| s.net_worth),
@@ -300,6 +360,66 @@ fn spread(values: impl Iterator<Item = f64>) -> Option<Spread> {
     }
     values.sort_by(f64::total_cmp);
     Some(Spread { p10: percentile(&values, 0.10), p50: percentile(&values, 0.50), p90: percentile(&values, 0.90) })
+}
+
+/// The `i`th of `count` ranks (0-based) spread evenly over `total` ranks, 0-based: `round(i × (total − 1) / (count − 1))`.
+/// Worked in integers, so the round is half up and exact.
+fn spread_rank(i: usize, count: usize, total: usize) -> usize {
+    let span = count.saturating_sub(1).max(1);
+    (2 * i * total.saturating_sub(1) + span) / (2 * span)
+}
+
+/// `count` of `items`, spread evenly from the first to the last, or all of them when there are no more than `count`.
+fn spread_evenly<T: Copy>(items: &[T], count: usize) -> Vec<T> {
+    if items.len() <= count {
+        return items.to_vec();
+    }
+    (0..count).filter_map(|i| items.get(spread_rank(i, count, items.len())).copied()).collect()
+}
+
+/// The sample of whole paths (#662), ordered by rank; see [`MonteCarloResult::sample`].
+fn sample(summaries: &[PathSummary]) -> Vec<SampledPath> {
+    let ends: Vec<f64> = summaries.iter().map(|s| s.accounts.last().copied().unwrap_or(0.0)).collect();
+    // Path indices, lowest end balance first; the sort is stable, so a tie goes to the lower path index.
+    let mut by_rank: Vec<usize> = (0..summaries.len()).collect();
+    by_rank.sort_by(|a, b| {
+        let at = |i: &usize| ends.get(*i).copied().unwrap_or(0.0);
+        at(a).total_cmp(&at(b))
+    });
+    // `chosen[rank]` is whether the path at that 0-based rank is in the sample.
+    let mut chosen = vec![false; by_rank.len()];
+    for rank in spread_evenly(&(0..by_rank.len()).collect::<Vec<_>>(), SAMPLE_HALF) {
+        if let Some(c) = chosen.get_mut(rank) {
+            *c = true;
+        }
+    }
+    let short_ranks: Vec<usize> = by_rank
+        .iter()
+        .enumerate()
+        .filter(|(rank, path)| {
+            !chosen.get(*rank).copied().unwrap_or(false) && summaries.get(**path).is_some_and(|s| !s.succeeded())
+        })
+        .map(|(rank, _)| rank)
+        .collect();
+    for rank in spread_evenly(&short_ranks, SAMPLE_HALF) {
+        if let Some(c) = chosen.get_mut(rank) {
+            *c = true;
+        }
+    }
+    by_rank
+        .iter()
+        .enumerate()
+        .filter(|(rank, _)| chosen.get(*rank).copied().unwrap_or(false))
+        .filter_map(|(rank, path)| {
+            let s = summaries.get(*path)?;
+            Some(SampledPath {
+                rank: u32::try_from(rank + 1).unwrap_or(u32::MAX),
+                accounts: s.accounts.clone(),
+                withdrawals: s.withdrawals.clone(),
+                first_short: s.depleted_period,
+            })
+        })
+        .collect()
 }
 
 fn group_stats(paths: &[&PathSummary]) -> Option<PathGroupStats> {
@@ -395,6 +515,10 @@ pub fn monte_carlo(
             let mut net_worths: Vec<f64> =
                 summaries.iter().map(|s| s.net_worth.get(period).copied().unwrap_or(0.0)).collect();
             net_worths.sort_by(f64::total_cmp);
+            let mut balances: Vec<f64> =
+                summaries.iter().map(|s| s.accounts.get(period).copied().unwrap_or(0.0)).collect();
+            balances.sort_by(f64::total_cmp);
+            let at_zero = balances.iter().filter(|b| **b < AT_ZERO_BELOW).count();
             // An integer count over every path, as for the success rate.
             let cut_share = has_rule.then(|| {
                 let n = summaries.iter().filter(|s| s.cut.get(period).copied().unwrap_or(false)).count();
@@ -410,6 +534,16 @@ pub fn monte_carlo(
                 p50: percentile(&net_worths, 0.50),
                 p75: percentile(&net_worths, 0.75),
                 p90: percentile(&net_worths, 0.90),
+                accounts: AccountBands {
+                    p2: percentile(&balances, 0.02),
+                    p10: percentile(&balances, 0.10),
+                    p25: percentile(&balances, 0.25),
+                    p50: percentile(&balances, 0.50),
+                    p75: percentile(&balances, 0.75),
+                    p90: percentile(&balances, 0.90),
+                    p98: percentile(&balances, 0.98),
+                },
+                at_zero: u32::try_from(at_zero).unwrap_or(u32::MAX),
                 cut_share,
             }
         })
@@ -423,5 +557,6 @@ pub fn monte_carlo(
         periods_cut: spread(cut.iter().map(|s| s.periods_cut as f64)),
         percentiles,
         diagnostics: diagnostics(&summaries, &anchor, n_periods),
+        sample: sample(&summaries),
     })
 }

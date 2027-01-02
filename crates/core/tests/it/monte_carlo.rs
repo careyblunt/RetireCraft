@@ -5,6 +5,7 @@
 use std::sync::atomic::Ordering;
 
 use retirecraft_core::Character;
+use retirecraft_core::model::account::AllocationRef;
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::event::{Effect, Event, EventCategory};
 use retirecraft_core::model::plan::Plan;
@@ -262,4 +263,132 @@ fn hostile_returns_do_not_panic() {
         let table = Table(vec![bad, bad, bad, bad]);
         let _ = monte_carlo(&run, &table, 4, None);
     }
+}
+
+// The accounts' bands and the sample of whole paths (#662).
+
+fn mixed(paths: u32, seed: u64) -> Result<MonteCarloResult, Cancelled> {
+    let plan = long_plan();
+    monte_carlo(&prepared(&plan), &stochastic(&plan, seed), paths, None)
+}
+
+#[test]
+fn the_accounts_percentiles_are_ordered_and_the_outer_pair_is_wider_than_the_inner() {
+    let result = mixed(500, 7).expect("runs");
+    for p in &result.percentiles {
+        let a = &p.accounts;
+        let ordered = [a.p2, a.p10, a.p25, a.p50, a.p75, a.p90, a.p98];
+        assert!(ordered.windows(2).all(|w| w[0] <= w[1]), "period {}: {ordered:?}", p.period);
+    }
+    // Early in a plan with varied returns nobody is out of money yet, so the outer pair is wider than the 10th to 90th.
+    let early = result.percentiles.get(5).expect("periods");
+    assert!(early.accounts.p2 < early.accounts.p10 && early.accounts.p90 < early.accounts.p98);
+}
+
+#[test]
+fn at_zero_counts_the_paths_out_of_money_and_matches_those_that_ran_short_when_none_recovers() {
+    // 60,000 and 20,000 spent a year with no returns: every path is empty from period 2 and fails in period 3.
+    let mut poor = four_years();
+    poor.accounts[0].account.observations[0].balance = 60_000.0;
+    let result = monte_carlo(&prepared(&poor), &FixedReturns::new(tiers(0.0)), 50, None).expect("runs");
+    let at_zero: Vec<u32> = result.percentiles.iter().map(|p| p.at_zero).collect();
+    assert_eq!(at_zero.first(), Some(&0));
+    let failed: u32 = result.diagnostics.depletion_histogram.iter().sum();
+    assert_eq!(at_zero.last(), Some(&failed));
+    assert_eq!(at_zero.last(), Some(&result.n_paths));
+    // Nobody is out of money in the plan that lasts.
+    let fine = monte_carlo(&prepared(&four_years()), &FixedReturns::new(tiers(0.0)), 50, None).expect("runs");
+    assert!(fine.percentiles.iter().all(|p| p.at_zero == 0));
+}
+
+#[test]
+fn the_sample_is_the_same_for_the_same_seed_and_differs_for_another() {
+    assert_eq!(mixed(400, 3).expect("runs").sample, mixed(400, 3).expect("runs").sample);
+    assert_ne!(mixed(400, 3).expect("runs").sample, mixed(400, 4).expect("runs").sample);
+}
+
+#[test]
+fn every_failed_path_in_the_sample_has_a_period_it_ran_short_in_and_is_empty_by_then() {
+    let result = mixed(1_000, 11).expect("runs");
+    let failed: Vec<_> = result.sample.iter().filter(|s| s.first_short.is_some()).collect();
+    assert!(!failed.is_empty(), "the plan has failures, so the sample has some");
+    for path in &failed {
+        let short = path.first_short.expect("filtered");
+        assert!(
+            path.accounts.get(short).is_some_and(|b| *b <= 0.0),
+            "rank {}: empty by the period it ran short",
+            path.rank
+        );
+    }
+    // Paths that lasted never name a period.
+    assert!(result.sample.iter().filter(|s| s.first_short.is_none()).all(|s| s.accounts.iter().all(|b| *b > 0.0)));
+}
+
+#[test]
+fn the_even_sample_includes_the_lowest_and_highest_end_balance_and_keeps_rank_order() {
+    let result = mixed(1_000, 5).expect("runs");
+    let ranks: Vec<u32> = result.sample.iter().map(|s| s.rank).collect();
+    assert!(ranks.windows(2).all(|w| w[0] < w[1]), "ordered by rank, no path twice");
+    assert_eq!(ranks.first(), Some(&1));
+    assert_eq!(ranks.last(), Some(&1_000));
+    let ends: Vec<f64> = result.sample.iter().map(|s| s.accounts.last().copied().unwrap_or(f64::NAN)).collect();
+    assert!(ends.windows(2).all(|w| w[0] <= w[1]), "a higher rank never has a lower end balance");
+    assert!(result.sample.len() <= 2 * retirecraft_core::monte_carlo::SAMPLE_HALF);
+    assert!(
+        result
+            .sample
+            .iter()
+            .all(|s| s.accounts.len() == result.percentiles.len() && s.withdrawals.len() == s.accounts.len())
+    );
+}
+
+#[test]
+fn a_run_of_a_hundred_paths_or_fewer_is_sampled_whole() {
+    let result = mixed(60, 2).expect("runs");
+    let ranks: Vec<u32> = result.sample.iter().map(|s| s.rank).collect();
+    assert_eq!(ranks, (1..=60).collect::<Vec<u32>>());
+}
+
+#[test]
+fn with_two_accounts_and_nothing_locked_the_paths_at_zero_are_the_paths_that_ran_short() {
+    // 362,086.63 in the aggressive tier and 237,913.37 in the moderate one, no income, proportional drawdown: nothing
+    // is locked and no path recovers, so a path that ran short is a path with nothing left. Drawing down in
+    // proportion leaves a float remainder of about 1e-12 in one account.
+    let mut plan = long_plan();
+    plan.accounts[0].account.observations[0].balance = 362_086.63;
+    let mut second = plan.accounts[0].clone();
+    second.account.id = "second".into();
+    second.account.allocation = AllocationRef::Moderate;
+    second.account.observations[0].balance = 237_913.37;
+    plan.accounts.push(second);
+    let result = monte_carlo(&prepared(&plan), &stochastic(&plan, 11), 1_000, None).expect("runs");
+    let failed: u32 = result.diagnostics.depletion_histogram.iter().sum();
+    assert!(failed > 0 && failed < result.n_paths, "a mixture of outcomes: {failed}");
+    let last = result.percentiles.last().expect("periods");
+    assert_eq!(last.at_zero, failed);
+    let short: Vec<_> = result.sample.iter().filter(|s| s.first_short.is_some()).collect();
+    assert!(!short.is_empty());
+    for path in short {
+        let at = path.first_short.expect("filtered");
+        assert!(path.accounts.get(at).is_some_and(|b| *b < 0.5), "rank {}: {:?}", path.rank, path.accounts.get(at));
+    }
+}
+
+#[test]
+fn the_ran_short_half_of_the_sample_adds_the_failed_paths_the_even_spread_missed() {
+    let result = mixed(1_000, 11).expect("runs");
+    let failed = result.sample.iter().filter(|s| s.first_short.is_some()).count();
+    let total_failed: u32 = result.diagnostics.depletion_histogram.iter().sum();
+    // The even set is the ranks round(i * 999 / 99) + 1; a failed path in it is not an addition.
+    let even_ranks: std::collections::BTreeSet<usize> = (0..100).map(|i| (2 * i * 999 + 99) / 198 + 1).collect();
+    let failed_in_even =
+        result.sample.iter().filter(|s| s.first_short.is_some() && even_ranks.contains(&(s.rank as usize))).count();
+    let added = result.sample.len() - 100;
+    assert_eq!(added, (total_failed as usize - failed_in_even).min(100));
+    if total_failed as usize - failed_in_even <= 100 {
+        assert_eq!(failed, total_failed as usize, "every failed path is in the sample");
+    }
+    let mut ranks: Vec<u32> = result.sample.iter().map(|s| s.rank).collect();
+    ranks.dedup();
+    assert_eq!(ranks.len(), result.sample.len(), "no rank twice");
 }
