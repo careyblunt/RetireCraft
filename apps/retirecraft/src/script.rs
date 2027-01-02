@@ -480,6 +480,11 @@ impl Script {
         self.steps.insert(at, Step::Unfolded);
         self.steps.insert(at, Step::Sweep(UNFOLD_SWEEPS));
         self.steps.insert(at, Step::Unfold(0));
+        // Results that land after the sweep, such as the simulated paths on a slow machine, bring folded sections the
+        // sweep never saw: once the section is scrolled to, those in view are opened too.
+        if matches!(self.steps.back(), Some(Step::Scrolled(_))) {
+            self.steps.extend([Step::Unfold(0), Step::Unfolded]);
+        }
         self
     }
 
