@@ -483,6 +483,19 @@ fn clip(corners: &[Pos2], sign: f32, origin: Pos2, dir: egui::Vec2, reach: f32) 
 
 /// A line through `points` in `dash`, solid when the dash lengths are not usable.
 pub(crate) fn dashed(painter: &Painter, points: Vec<Pos2>, stroke: Stroke, dash: Dash, style: &ChartStyle) {
+    dashed_from(painter, points, stroke, dash, style, 0.0);
+}
+
+/// [`dashed`], starting `phase` of the way (0 to 1) through a dash and its gap, so that many lines that start at the same
+/// place don't put their dashes in the same columns.
+pub(crate) fn dashed_from(
+    painter: &Painter,
+    points: Vec<Pos2>,
+    stroke: Stroke,
+    dash: Dash,
+    style: &ChartStyle,
+    phase: f32,
+) {
     let (on, off) = style.dash;
     let lengths = match dash {
         Dash::Solid => None,
@@ -492,7 +505,7 @@ pub(crate) fn dashed(painter: &Painter, points: Vec<Pos2>, stroke: Stroke, dash:
     };
     match lengths.filter(|(a, b)| *a > 0.5 && *b > 0.5 && a.is_finite() && b.is_finite()) {
         Some((a, b)) if points.len() >= 2 => {
-            painter.extend(Shape::dashed_line(&points, stroke, a, b));
+            painter.extend(Shape::dashed_line_with_offset(&points, stroke, &[a], &[b], phase.fract() * (a + b)));
         }
         _ => {
             painter.add(Shape::line(points, PathStroke::from(stroke)));

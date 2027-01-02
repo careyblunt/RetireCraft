@@ -21,6 +21,7 @@ use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
+use crate::sampled_paths::{self, PathsModel, PathsState, SampleOut};
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::results::{OpWarning, read};
@@ -136,6 +137,9 @@ pub struct MonteCarloResultOut {
     pub bands: Vec<MonteCarloBandOut>,
     /// What the failed paths had in common.
     pub diagnostics: DiagnosticsOut,
+    /// A sample of whole paths; `None` unless the run asked for it.
+    #[serde(default)]
+    pub sample: Option<SampleOut>,
 }
 
 /// One tax year of `monte_carlo`'s bands: `project`'s band, and the share of paths cut in it.
@@ -438,18 +442,23 @@ struct MonteCarloArgs<'a> {
     scenario: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     paths: Option<u32>,
+    /// Also the sample of whole paths, which only Uncertainty draws.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sample: bool,
 }
 
-/// `monte_carlo` for `scenario` of `household`, with `paths` paths or the operation's default. The Overview asks it for
-/// when the paths that ran short first did so, which `project` does not say.
+/// `monte_carlo` for `scenario` of `household`, with `paths` paths or the operation's default, and with the sample of
+/// whole paths when `sample`. The Overview asks it for when the paths that ran short first did so, which `project` does
+/// not say, and leaves the sample out.
 pub(crate) fn run_monte_carlo(
     session: &Session,
     household: &str,
     scenario: &str,
     paths: Option<u32>,
+    sample: bool,
     control: Option<&RunControl>,
 ) -> Result<MonteCarloOut, OpError> {
-    let request = MonteCarloArgs { household, scenario, paths };
+    let request = MonteCarloArgs { household, scenario, paths, sample };
     let request = serde_json::to_value(request).map_err(|e| OpError::Internal(e.to_string()))?;
     read(retirecraft_ops::call_with(session, MONTE_CARLO, request, control)?)
 }
@@ -465,7 +474,7 @@ fn run(session: &Session, args: &Args, edits: Option<&[Value]>, control: &RunCon
     let single = Args { method: Some(Method::Deterministic), paths: None, ..args.clone() };
     let output = projection::call(session, &single, None, None)?;
     let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
-    let monte_carlo = run_monte_carlo(session, &args.household, &args.scenario, args.paths, Some(control))?;
+    let monte_carlo = run_monte_carlo(session, &args.household, &args.scenario, args.paths, true, Some(control))?;
     Ok(Landed { output, monte_carlo: Some(monte_carlo), what_if: false, spending_rule })
 }
 
@@ -491,6 +500,10 @@ pub struct UncertaintyScreen {
     bin: f64,
     /// Whether the histogram shows as a table.
     table: bool,
+    /// The sampled paths of the last run that landed, made once when it landed (#667).
+    sampled: Option<PathsModel>,
+    /// The path in focus and the tax year read on the sampled paths.
+    paths_state: PathsState,
     /// What the last run to land is to be announced as, until the shell or the screen says it.
     said: Option<String>,
     /// What the plan still needs, set by the shell before each frame: said above the results, and with no spending
@@ -524,6 +537,8 @@ impl UncertaintyScreen {
             cancelled: false,
             bin: 0.0,
             table: false,
+            sampled: None,
+            paths_state: PathsState::default(),
             said: None,
             needs: Vec::new(),
             wants_form: None,
@@ -554,6 +569,16 @@ impl UncertaintyScreen {
     /// What the screen shows, as plain data; `None` before a run has landed.
     pub fn model(&self) -> Option<UncertaintyModel> {
         self.landed.as_ref().and_then(UncertaintyModel::of)
+    }
+
+    /// The sampled paths of the last run that landed; `None` before one has, and for a what-if result.
+    pub fn sampled_paths(&self) -> Option<&PathsModel> {
+        self.sampled.as_ref()
+    }
+
+    /// The path in focus and the tax year read on the sampled paths.
+    pub fn paths_state(&self) -> PathsState {
+        self.paths_state
     }
 
     /// Why the last run failed, if it did.
@@ -676,6 +701,9 @@ impl UncertaintyScreen {
                 let depletion = self.model().and_then(|m| m.depletion);
                 let fullest = depletion.as_ref().and_then(Depletion::fullest).unwrap_or_default();
                 self.bin = fullest as f64;
+                // The sampled paths are read at the same tax year, with no path in focus: the old one is not in the new sample.
+                self.sampled = self.landed.as_ref().and_then(PathsModel::of);
+                self.paths_state = PathsState { focus: None, year: fullest as f64 };
             }
             // A cancelled run is no failure: the result before it stays, as it was.
             Ok(Err(OpError::Cancelled)) => self.cancelled = true,
@@ -783,6 +811,7 @@ impl UncertaintyScreen {
                 if spending {
                     overview = show_overview_link(ui, model);
                     show_depletion(ui, model, &mut self.bin, &mut self.table);
+                    sampled_paths::show(ui, self.sampled.as_ref(), landed.what_if, &mut self.paths_state);
                     show_failures(ui, model);
                 } else {
                     needs::needs_spending(ui);

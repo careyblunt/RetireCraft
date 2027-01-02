@@ -97,7 +97,7 @@ type Ran = (Output, Option<DiagnosticsOut>);
 /// Monte Carlo runs once, through the operation the CLI and MCP call, and the bands, the share of paths that last and the
 /// seed are its own.
 fn with_monte_carlo(session: &Session, args: &Args, single: Output, control: &RunControl) -> Result<Ran, OpError> {
-    let run = run_monte_carlo(session, &args.household, &args.scenario, args.paths, Some(control))?.result;
+    let run = run_monte_carlo(session, &args.household, &args.scenario, args.paths, false, Some(control))?.result;
     let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
     let mut output = single;
     output.method = Method::MonteCarlo;

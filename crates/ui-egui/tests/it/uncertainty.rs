@@ -75,7 +75,12 @@ fn a_cancelled_run_leaves_the_previous_result_shown() {
 // The view: names, roles and the keyboard (C9).
 
 fn window() -> (Fixture, Rc<RefCell<UncertaintyScreen>>) {
-    let screen = Rc::new(RefCell::new(screen(uk::session(Some(STRETCHED)), 200)));
+    window_of(200)
+}
+
+/// The window of a run of `paths` paths.
+fn window_of(paths: u32) -> (Fixture, Rc<RefCell<UncertaintyScreen>>) {
+    let screen = Rc::new(RefCell::new(screen(uk::session(Some(STRETCHED)), paths)));
     let shown = screen.clone();
     let mut fixture = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
     fixture.window(vec2(1280.0, 1400.0)).idle(4);
@@ -493,4 +498,167 @@ fn the_note_is_in_a_fold_that_starts_closed_and_opens_only_on_a_click() {
     assert!(!shown(&window), "the note is not shown while the fold is closed");
     open_fold(&mut window, "About these comparisons");
     assert!(shown(&window), "opened, it gives the note");
+}
+
+// The sample of simulated paths, drawn as lines (#667).
+
+/// The sample `monte_carlo` gives for the stretched household with 200 paths, straight from the operation.
+fn ops_sample(session: &Session) -> Option<retirecraft_ui::sampled_paths::SampleOut> {
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": 200, "sample": true });
+    let out = retirecraft_ops::call(session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok();
+    out.and_then(|o| o.result.sample)
+}
+
+#[test]
+fn the_screen_draws_every_path_the_operation_sampled_and_each_that_ran_short_is_marked_at_its_tax_year() {
+    let session = uk::session(Some(STRETCHED));
+    let screen = screen(session.clone(), 200);
+    let Some(model) = screen.sampled_paths() else { panic!("the run lands with a sample: {:?}", screen.failure()) };
+    let Some(sampled) = ops_sample(&session) else { panic!("the operation gives the sample when asked") };
+    assert_eq!(model.paths.len(), sampled.paths.len(), "every sampled path is one to draw");
+    assert_eq!(model.lines().len(), sampled.paths.len());
+    assert!(model.paths.iter().all(|p| p.accounts.len() == model.labels.len()), "a point for every tax year");
+    for (drawn, op) in model.paths.iter().zip(&sampled.paths) {
+        assert_eq!(drawn.rank, op.rank);
+        assert_eq!(drawn.accounts, op.accounts, "the line is the path's balances");
+        let at = drawn.short_at.map(|i| model.labels.get(i).cloned());
+        assert_eq!(at, op.ran_short.as_ref().map(|y| Some(y.label.clone())), "marked at the tax year it ran short");
+    }
+    assert!(model.drawn_short() > 0, "the stretched household has paths that ran short, which are drawn");
+    assert!(model.drawn_short() <= model.failed as usize, "and no more of them than ran");
+}
+
+#[test]
+fn a_plain_run_has_a_sample_and_no_path_in_focus() {
+    let screen = screen(uk::session(Some(STRETCHED)), 100);
+    assert!(screen.sampled_paths().is_some());
+    assert!(screen.paths_state().focus.is_none(), "no path is in focus until one is picked");
+}
+
+/// Tabs until the focused node's name starts with `name`.
+fn tab_to(window: &mut Fixture, name: &str) {
+    let reached = (0..60).any(|_| {
+        window.key(Key::Tab, Modifiers::NONE);
+        let tree = window.tree();
+        tree.name_of(tree.focused_key()).is_some_and(|n| n.starts_with(name))
+    });
+    assert!(reached, "Tab does not reach {name}");
+}
+
+/// What the window announces over the next `frames` frames.
+fn said_after(window: &mut Fixture, frames: usize) -> Vec<String> {
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..frames {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    said
+}
+
+#[test]
+fn the_keyboard_focuses_one_path_at_a_time_stops_at_both_ends_and_says_so() {
+    // Few paths, so that every one is drawn and the stepping is quick.
+    let (mut window, screen) = window_of(30);
+    let count = screen.borrow().sampled_paths().map_or(0, |m| m.paths.len());
+    assert!(count > 2, "a sample to step through");
+    tab_to(&mut window, "Previous path");
+    assert!(window.tree().name_of(window.tree().focused_key()).is_some(), "the button is focused, by egui's own focus");
+    let mut visited = Vec::new();
+    // From no path, the previous is the last; back to the first, each one once.
+    window.key(Key::Enter, Modifiers::NONE);
+    window.idle(2);
+    for _ in 1..count {
+        visited.push(screen.borrow().paths_state().focus);
+        window.key(Key::Enter, Modifiers::NONE);
+        window.idle(2);
+    }
+    visited.push(screen.borrow().paths_state().focus);
+    let mut all: Vec<usize> = visited.iter().filter_map(|f| *f).collect();
+    assert_eq!(all.len(), count, "each step landed on a path: {visited:?}");
+    all.sort_unstable();
+    assert_eq!(all, (0..count).collect::<Vec<_>>(), "stepping covers every path, once");
+    assert_eq!(screen.borrow().paths_state().focus, Some(0), "it ends on the first");
+    let _ = said_after(&mut window, 2);
+    window.key(Key::Enter, Modifiers::NONE);
+    let said = said_after(&mut window, 3);
+    assert_eq!(screen.borrow().paths_state().focus, Some(0), "one more step back stays on the first");
+    assert!(said.iter().any(|s| s.contains("no earlier path")), "and says why: {said:?}");
+    tab_to(&mut window, "Next path");
+    for _ in 1..count {
+        window.key(Key::Enter, Modifiers::NONE);
+        window.idle(2);
+    }
+    assert_eq!(screen.borrow().paths_state().focus, Some(count - 1), "forward reaches the last");
+    let _ = said_after(&mut window, 2);
+    window.key(Key::Enter, Modifiers::NONE);
+    let said = said_after(&mut window, 3);
+    assert_eq!(screen.borrow().paths_state().focus, Some(count - 1), "and stays there");
+    assert!(said.iter().any(|s| s.contains("no later path")), "saying why: {said:?}");
+    // "Show no path in focus" keeps the keyboard focus whether or not a path is in focus, and says what it did.
+    tab_to(&mut window, "Show no path in focus");
+    for first in [true, false] {
+        window.key(Key::Enter, Modifiers::NONE);
+        let said = said_after(&mut window, 3);
+        let tree = window.tree();
+        let name = tree.name_of(tree.focused_key()).map(str::to_owned);
+        assert!(
+            name.is_some_and(|n| n.starts_with("Show no path in focus")),
+            "the button keeps the focus, pressed with a path in focus or without"
+        );
+        assert_eq!(said.iter().any(|s| s == "No path is in focus."), !first, "said only when there was none: {said:?}");
+    }
+    assert_eq!(screen.borrow().paths_state().focus, None);
+}
+
+#[test]
+fn the_readout_of_the_focused_path_is_its_own_data_and_the_chart_is_named_by_it() {
+    let (mut window, screen) = window();
+    tab_to(&mut window, "Next path");
+    window.key(Key::Enter, Modifiers::NONE);
+    window.idle(3);
+    let (model, state) = {
+        let screen = screen.borrow();
+        (screen.sampled_paths().cloned().expect("a sample"), screen.paths_state())
+    };
+    let Some(path) = state.focus else { panic!("Next focuses a path") };
+    let period = state.period(&model);
+    let drawn = &model.paths[path];
+    let readout = state.readout(&model);
+    assert!(readout.contains(&format!("ranked {} of {}", drawn.rank, model.total)), "its rank: {readout}");
+    let whole = |v: f64| retirecraft_ui::format::money(&model.currency, v, retirecraft_money::Style::NoMinor);
+    let balance = format!("balance {}", whole(drawn.accounts[period]));
+    assert!(readout.contains(&balance), "its balance at the year read: {readout}");
+    let withdrawn = format!("{} withdrawn so far", whole(drawn.withdrawn[period]));
+    assert!(readout.contains(&withdrawn), "and what it has withdrawn so far: {readout}");
+    assert_eq!(
+        readout.contains("first ran short in"),
+        drawn.short_at.is_some(),
+        "it says when it ran short only if it did: {readout}"
+    );
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("Simulated paths, one by one") && n.contains(&readout)), "{images:?}");
+    let long = images.iter().filter(|n| n.starts_with("Simulated paths, one by one")).map(String::len).max();
+    assert!(long.is_some_and(|l| l < 1000), "the chart's description is the summary, not a line for each path");
+}
+
+#[test]
+fn with_no_path_focused_the_chart_is_described_by_the_year_s_counts_of_the_paths_drawn() {
+    let (window, screen) = window();
+    let screen = screen.borrow();
+    let model = screen.sampled_paths().cloned().expect("a sample");
+    let state = screen.paths_state();
+    let period = state.period(&model);
+    let text = state.readout(&model);
+    assert!(text.contains(&format!("{} paths are drawn.", model.paths.len())), "{text}");
+    let zero = format!("{} of them are at zero in {}.", model.at_zero(period), model.labels[period]);
+    assert!(text.contains(&zero), "{text}");
+    assert!(text.contains(&format!("{} of them are drawn.", model.drawn_short())), "those that ran short: {text}");
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("Simulated paths, one by one") && n.contains(&text)), "{images:?}");
+    let labels = names(&window, AccessRole::Label);
+    assert!(
+        labels.iter().any(|l| l.contains("spread evenly from the lowest end balance")),
+        "how it was chosen: {labels:?}"
+    );
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 }
