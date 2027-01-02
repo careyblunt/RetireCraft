@@ -14,6 +14,7 @@ pub mod panel;
 pub(crate) mod pass;
 pub mod projection;
 pub(crate) mod run_guard;
+pub mod sampled_paths;
 pub mod screens;
 pub mod sentences;
 pub mod shell;

@@ -180,6 +180,8 @@ const NOT_TEXT: &[&str] = &[
     "about_depletion",
     // The id of Overview's "Paths still paying" "About this chart" fold (#664).
     "about_paths_still_paying",
+    // The id of Uncertainty's "About the simulated paths" fold (#667).
+    "about_paths",
     // The name of the `{when}` argument of the first-short readout (#665).
     "when",
     // The id of Uncertainty's "About these comparisons" fold (#641).
