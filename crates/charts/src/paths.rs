@@ -210,7 +210,7 @@ impl<'a> Paths<'a> {
                 dashed(painter, run, line, stroke.dash, style);
             }
             if let Some(at) = stroke.mark {
-                let size = if stroke.strong { radius } else { radius * 0.75 };
+                let size = if stroke.strong { radius } else { radius * 0.45 };
                 paint_marker_as(painter, Marker::Square, at, size, stroke.colour, None);
             }
         }
