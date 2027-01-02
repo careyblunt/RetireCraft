@@ -1,0 +1,1 @@
+- **`monte_carlo` gives the accounts' bands and a sample of whole paths (#662, epic #669, R22).** Each period has the accounts' 2/10/25/50/75/90/98 percentiles, `at_zero` and `deflator_end`; with `sample: true` the result adds up to 100 paths spread evenly by end balance and up to 100 that ran short, each with its balances and withdrawals so far. The UI is unchanged.

@@ -555,3 +555,96 @@ fn the_diagnostics_name_each_tax_year_and_the_retirement_by_the_projection_s_own
     let expected = periods.iter().find(|p| p["start"].as_str().unwrap() >= first_retirement.as_str()).unwrap();
     assert_eq!(diagnostics["retirement"]["tax_year"], expected["tax_year"], "first retirement {first_retirement}");
 }
+
+// The accounts' bands and the sample of whole paths of `monte_carlo` (#662).
+
+fn mc(session: &Session, extra: Value) -> Value {
+    let mut a = json!({"paths": 150, "seed": 3});
+    a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    call(session, "monte_carlo", args(a)).unwrap()
+}
+
+#[test]
+fn every_band_has_ordered_accounts_percentiles_and_the_deflator_that_turns_real_into_nominal() {
+    let session = session();
+    let (real, nominal) = (mc(&session, json!({"real": true})), mc(&session, json!({"real": false})));
+    let (real, nominal) = (real["result"]["bands"].as_array().unwrap(), nominal["result"]["bands"].as_array().unwrap());
+    assert_eq!(real.len(), nominal.len());
+    for (r, n) in real.iter().zip(nominal) {
+        let p: Vec<f64> =
+            ["p2", "p10", "p25", "p50", "p75", "p90", "p98"].iter().map(|k| num(&r["accounts"][*k])).collect();
+        assert!(p.windows(2).all(|w| w[0] <= w[1]), "{r}");
+        assert!(r["at_zero"].is_u64() && r["at_zero"] == n["at_zero"], "{r}");
+        let deflator = num(&r["deflator_end"]);
+        assert!(deflator > 0.0 && deflator == num(&n["deflator_end"]), "the same in either basis: {r}");
+        let (real_mid, nominal_mid) = (num(&r["accounts"]["p50"]), num(&n["accounts"]["p50"]));
+        assert!((real_mid * deflator - nominal_mid).abs() <= 1.0 + deflator * 0.5, "{r} {n}");
+    }
+    assert!(real.iter().any(|b| num(&b["deflator_end"]) > 1.0), "prices rise over the plan");
+}
+
+#[test]
+fn the_sample_is_only_given_when_asked_for_and_leaves_the_rest_of_the_result_as_it_was() {
+    let session = session();
+    let without = mc(&session, json!({}));
+    assert!(without["result"].get("sample").is_none());
+    assert_eq!(without, mc(&session, json!({"sample": false})));
+    let mut with = mc(&session, json!({"sample": true}));
+    assert!(with["result"]["sample"].is_object());
+    with["result"].as_object_mut().unwrap().remove("sample");
+    assert_eq!(with, without);
+}
+
+#[test]
+fn the_sample_lines_up_with_the_bands_and_names_the_year_a_path_first_ran_short() {
+    let session = session();
+    let out = mc(&session, json!({"sample": true, "real": false, "paths": 300}));
+    let bands = out["result"]["bands"].as_array().unwrap();
+    let sample = &out["result"]["sample"];
+    let paths = sample["paths"].as_array().unwrap();
+    assert!(!paths.is_empty() && paths.len() <= 200);
+    assert_eq!(paths.len() as u64, sample["even"].as_u64().unwrap() + sample["ran_short"].as_u64().unwrap());
+    assert!(sample["rule"].as_str().is_some_and(|r| !r.is_empty()));
+    let ranks: Vec<u64> = paths.iter().map(|p| p["rank"].as_u64().unwrap()).collect();
+    assert!(ranks.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!((ranks.first(), ranks.last()), (Some(&1), Some(&300)));
+    for path in paths {
+        let (accounts, withdrawn) =
+            (path["accounts"].as_array().unwrap(), path["withdrawn_so_far"].as_array().unwrap());
+        assert_eq!((accounts.len(), withdrawn.len()), (bands.len(), bands.len()));
+        let w: Vec<f64> = withdrawn.iter().map(num).collect();
+        assert!(w.windows(2).all(|p| p[0] <= p[1]), "a running sum never falls: {path}");
+        // Nominal, a path's balance sits within the bands' outer pair only by rank, but never below zero.
+        assert!(accounts.iter().all(|a| num(a) >= 0.0));
+        if !path["ran_short"].is_null() {
+            let year = &path["ran_short"]["tax_year"];
+            let at = bands.iter().position(|b| &b["tax_year"] == year).expect("a tax year of the bands");
+            assert!(num(&accounts[at]) <= 0.0, "empty by the year it ran short: {path}");
+            assert!(path["ran_short"]["label"].is_string());
+        }
+    }
+}
+
+#[test]
+fn a_real_sample_is_the_nominal_one_over_each_years_prices() {
+    let session = session();
+    let nominal = mc(&session, json!({"sample": true, "real": false}));
+    let real = mc(&session, json!({"sample": true, "real": true}));
+    let bands = nominal["result"]["bands"].as_array().unwrap();
+    let (n, r) = (
+        nominal["result"]["sample"]["paths"].as_array().unwrap(),
+        real["result"]["sample"]["paths"].as_array().unwrap(),
+    );
+    assert_eq!(n.len(), r.len());
+    for (n, r) in n.iter().zip(r) {
+        for (i, band) in bands.iter().enumerate() {
+            let deflator = num(&band["deflator_end"]);
+            assert!((num(&r["accounts"][i]) * deflator - num(&n["accounts"][i])).abs() <= 1.0 + deflator * 0.5);
+        }
+        let last = bands.len() - 1;
+        assert!(
+            num(&r["withdrawn_so_far"][last]) <= num(&n["withdrawn_so_far"][last]) + 1e-9,
+            "today's money is never more"
+        );
+    }
+}
