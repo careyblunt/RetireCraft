@@ -13,6 +13,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, sample};
 use retirecraft_ui::ProjectionScreen;
 use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::spendable::FanView;
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -82,17 +83,23 @@ fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
 
 #[test]
 fn the_chart_is_named_in_words_with_its_bands() {
-    let (mut window, _) = window();
+    let (mut window, screen) = window();
     // The sources are one step away, behind the figures' disclosure (R18, #344).
     open_fold(&mut window, "About this chart");
     open_fold(&mut window, "Figures used");
-    let images = names(&window, AccessRole::Image);
-    assert!(
-        images.iter().any(|name| name.contains("simulated paths") && name.contains("median")),
-        "the chart's name says what it shows: {images:?}"
-    );
+    // Each fan, the one of spendable money first, says what each mark is in words, not colour alone.
+    for (view, mark) in [(FanView::Spendable, "Solid line: their median"), (FanView::NetWorth, "Dashed line")] {
+        screen.borrow_mut().set_fan_view(view);
+        window.idle(3);
+        let images = names(&window, AccessRole::Image);
+        assert!(
+            images.iter().any(|name| name.contains("simulated paths") && name.contains("median")),
+            "the chart's name says what it shows: {images:?}"
+        );
+        let labels = names(&window, AccessRole::Label);
+        assert!(labels.iter().any(|l| l.contains(mark)), "{view:?}: a key says what each mark is, not colour alone");
+    }
     let labels = names(&window, AccessRole::Label);
-    assert!(labels.iter().any(|l| l.contains("Dashed line")), "a key says what each mark is, not colour alone");
     assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer is shown (R18)");
     assert!(labels.iter().any(|l| l.contains("test data")), "the figures name their source (R18)");
 }
@@ -122,23 +129,34 @@ fn the_keyboard_reaches_the_year_and_moves_the_focus() {
 
 #[test]
 fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
-    let (mut window, _) = window();
-    assert_eq!(window.by_role(Role::Node(AccessRole::Slider)).len(), 1, "one year slider");
+    // Each fan has its own window, so the focus starts where a user's does.
+    for (view, says) in [(FanView::Spendable, "Spendable money"), (FanView::NetWorth, "net worth")] {
+        let (mut window, screen) = window();
+        screen.borrow_mut().set_fan_view(view);
+        window.idle(3);
+        assert_eq!(window.by_role(Role::Node(AccessRole::Slider)).len(), 1, "one year slider");
+        year_slider_speaks(&mut window, says);
+    }
+}
+
+/// The year slider, reached by Tab, speaks the fan's values of the year it is on, as `says` begins, and a step to the
+/// next year changes what is spoken.
+fn year_slider_speaks(window: &mut Fixture, says: &str) {
     let focused = |window: &Fixture| {
         let tree = window.tree();
         (tree.name_of(tree.focused_key()).map(str::to_owned), tree.value_of(tree.focused_key()).map(str::to_owned))
     };
     for _ in 0..4 {
         window.key(Key::Tab, Modifiers::NONE);
-        if focused(&window).0.is_some_and(|name| name.starts_with("Tax year")) {
+        if focused(window).0.is_some_and(|name| name.starts_with("Tax year")) {
             break;
         }
     }
-    let (name, before) = focused(&window);
+    let (name, before) = focused(window);
     assert!(name.is_some_and(|n| n.starts_with("Tax year")), "Tab reaches the year slider");
-    assert!(before.as_deref().is_some_and(|v| v.contains("net worth")), "{before:?}");
+    assert!(before.as_deref().is_some_and(|v| v.contains(says)), "{says}: {before:?}");
     window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
-    let (_, after) = focused(&window);
+    let (_, after) = focused(window);
     assert_ne!(after, before, "a step to the next year changes what is spoken");
 }
 
@@ -254,12 +272,16 @@ fn the_disclaimer_shown_is_the_operation_s_in_english() {
 
 #[test]
 fn the_chart_s_name_starts_with_its_visible_heading() {
-    let (window, _) = window();
-    let headings = names(&window, AccessRole::Heading);
-    let heading = headings.iter().find(|l| l.starts_with("Net worth, ")).cloned();
-    let Some(heading) = heading else { panic!("the chart has a heading: {headings:?}") };
-    let images = names(&window, AccessRole::Image);
-    assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
+    let (mut window, screen) = window();
+    for (view, start) in [(FanView::Spendable, "Spendable money: "), (FanView::NetWorth, "Net worth, ")] {
+        screen.borrow_mut().set_fan_view(view);
+        window.idle(3);
+        let headings = names(&window, AccessRole::Heading);
+        let heading = headings.iter().find(|l| l.starts_with(start)).cloned();
+        let Some(heading) = heading else { panic!("the chart has a heading: {headings:?}") };
+        let images = names(&window, AccessRole::Image);
+        assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
+    }
 }
 
 /// Whether the chart's name, the readout of the year slider or any label speaks of where the simulated paths are,

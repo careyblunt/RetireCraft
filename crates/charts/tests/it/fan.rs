@@ -268,3 +268,53 @@ fn the_summary_follows_the_values_and_says_when_there_are_none() {
     assert_eq!(s.periods, 3);
     assert!(s.bands[0].low.first.is_none() && s.median.unwrap().highest.is_none(), "no numbers, said as none");
 }
+
+#[test]
+fn a_fan_of_three_bands_holds_its_contrast_over_all_three_fills_and_its_fills_deepen_inward() {
+    let rgba = |c: egui::Color32| Rgba(c.to_srgba_unmultiplied());
+    let mut failures = Vec::new();
+    for theme in builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let appearance = Appearance {
+                mode,
+                contrast: Contrast::Standard,
+                size: Size::Compact,
+                text_size: TextSize::Small,
+                reduced_motion: false,
+            };
+            let t = resolve(theme, appearance, None).tokens;
+            let surface = t.color.surface.background;
+            let colours = FanColours::on_surface_with_bands(&t, surface, retirecraft_charts::Palette::Accent, 3);
+            let fills: Vec<Rgba> = colours.bands.iter().copied().map(rgba).collect();
+            if fills.len() != 3 {
+                failures.push(format!("{} {mode:?}: {} fills for 3 bands", theme.id.as_str(), fills.len()));
+                continue;
+            }
+            let alphas: Vec<u8> = fills.iter().map(|f| f.0[3]).collect();
+            if !(alphas[0] <= alphas[1] && alphas[1] <= alphas[2]) {
+                failures.push(format!("{} {mode:?}: fills do not deepen inward: {alphas:?}", theme.id.as_str()));
+            }
+            let under = backdrops(surface, &fills);
+            for (name, mark) in [("median", colours.median), ("marker", colours.marker), ("line", colours.line)] {
+                let least = least_contrast(rgba(mark), &under);
+                if least < LINE_CONTRAST {
+                    failures.push(format!("{} {mode:?}: {name} {least:.2} over three fills", theme.id.as_str()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn two_bands_are_coloured_as_they_always_were() {
+    let t = tokens(Mode::Light);
+    let surface = t.color.surface.background;
+    for palette in [retirecraft_charts::Palette::Data, retirecraft_charts::Palette::Accent] {
+        assert_eq!(
+            FanColours::on_surface_in(&t, surface, palette),
+            FanColours::on_surface_with_bands(&t, surface, palette, 2)
+        );
+        assert_eq!(FanColours::on_surface_in(&t, surface, palette).bands.len(), 2);
+    }
+}

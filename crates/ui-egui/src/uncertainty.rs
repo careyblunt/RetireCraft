@@ -148,6 +148,33 @@ pub struct MonteCarloBandOut {
     /// rule acts (docs/07 §7.9).
     #[serde(default)]
     pub cut_share: Option<f64>,
+    /// The accounts' balance at the tax year's end across the paths: net worth without property and debts (#662).
+    pub accounts: AccountBandsOut,
+    /// How many paths have an accounts' balance of less than half a currency unit at the tax year's end, which rounds to
+    /// 0 (#662).
+    pub at_zero: u32,
+    /// The prices at the tax year's end relative to the plan's start: a real figure times this is nominal, so a screen
+    /// can show either basis without a run (#662).
+    pub deflator_end: f64,
+}
+
+/// The percentiles of the accounts' balance at one tax year's end, in the result's money (`monte_carlo`'s `accounts`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct AccountBandsOut {
+    /// The 2nd percentile.
+    pub p2: f64,
+    /// The 10th percentile.
+    pub p10: f64,
+    /// The 25th percentile.
+    pub p25: f64,
+    /// The median.
+    pub p50: f64,
+    /// The 75th percentile.
+    pub p75: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+    /// The 98th percentile.
+    pub p98: f64,
 }
 
 /// `monte_carlo`.
