@@ -182,6 +182,8 @@ const NOT_TEXT: &[&str] = &[
     "about_paths_still_paying",
     // The name of the `{when}` argument of the first-short readout (#665).
     "when",
+    // The name of the `{zero}` argument of the count of paths at zero (#666).
+    "zero",
     // The id of Uncertainty's "About these comparisons" fold (#641).
     "about_contrast",
     // The ids of the Plans hub's folds (#558): the assumptions table, and what the survivor share is.

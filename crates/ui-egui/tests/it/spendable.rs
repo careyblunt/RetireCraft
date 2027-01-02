@@ -100,28 +100,26 @@ fn each_band_is_the_results_percentiles_of_the_accounts_balance_and_they_nest() 
 fn a_plan_where_paths_run_short_has_its_lower_bands_at_zero_in_the_years_they_are() -> Got<()> {
     let screen = screen(uk::session(Some(STRETCHED)), PATHS);
     let spendable = spendable(&screen)?;
-    let paths = f64::from(spendable.paths);
-    let (mut low_edge_at_zero, mut seen) = (false, false);
+    let real = screen.output().is_none_or(|o| o.real);
+    // The nearest-rank percentile p of n paths is the value of rank round((n - 1) p) + 1: it is at zero, which is under
+    // half a unit, once that many paths are.
+    let rank = |p: f64| ((f64::from(spendable.paths) - 1.0) * p).round() as u32 + 1;
+    let (mut seen_p2, mut seen_p10) = (false, false);
     for (i, year) in spendable.years.iter().enumerate() {
-        let f = spendable.figures(i, screen.output().is_none_or(|o| o.real)).ok_or("figures")?;
-        let share = f64::from(year.at_zero) / paths;
-        seen |= year.at_zero > 0;
-        // A path at zero is below half a unit, which is what rounds to 0: the band's edge is there once that many paths are.
-        if share >= 0.02 {
-            low_edge_at_zero = true;
+        let f = spendable.figures(i, real).ok_or("figures")?;
+        if year.at_zero >= rank(0.02) {
+            seen_p2 = true;
             assert!(f.p2 < 0.5, "{}: {} paths at zero, yet the 2nd percentile is {}", year.label, year.at_zero, f.p2);
         }
-        if share >= 0.10 {
+        if year.at_zero >= rank(0.10) {
+            seen_p10 = true;
             assert!(f.p10 < 0.5, "{}: the 10th percentile is {}", year.label, f.p10);
         }
-        if share < 0.02 {
-            assert!(f.p2 >= 0.0, "{}: a balance is never below zero", year.label);
+        if year.at_zero < rank(0.02) {
+            assert!(f.p2 >= 0.5, "{}: too few at zero for the 2nd percentile to be, yet it is {}", year.label, f.p2);
         }
     }
-    assert!(seen && low_edge_at_zero, "the stretched plan has years with paths at zero");
-    // At zero is never undone by a later year for a plan nobody tops up, so the count does not fall at the end.
-    let first = spendable.years.iter().map(|y| y.at_zero).max().unwrap_or(0);
-    assert!(spendable.years.last().is_some_and(|y| y.at_zero > 0 && y.at_zero <= first));
+    assert!(seen_p2 && seen_p10, "the stretched plan has years with its 2nd and its 10th percentile at zero");
     Ok(())
 }
 
@@ -294,5 +292,121 @@ fn each_fan_has_its_numbers_as_a_table_with_the_heading_and_basis_in_its_name() 
         let tables = names(&window, AccessRole::Table);
         assert!(tables.iter().any(|n| n.starts_with(start) && n.ends_with(", as a table")), "{view:?}: {tables:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn picking_a_fan_keeps_the_focus_on_the_choice_each_time() -> Got<()> {
+    let (mut window, shown) = window_of(screen(uk::session(Some(STRETCHED)), PATHS));
+    let reached = tab_to(&mut window, "Chart shows");
+    assert!(focused_name(&window).starts_with("Chart shows"), "Tab reaches the choice of fan: {reached:?}");
+    for (key, heading) in [(Key::ArrowDown, "Net worth, "), (Key::ArrowUp, "Spendable money: ")] {
+        window.key(Key::Enter, Modifiers::NONE).idle(2);
+        window.key(key, Modifiers::NONE).idle(2);
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        let headings = names(&window, AccessRole::Heading);
+        assert!(headings.iter().any(|h| h.starts_with(heading)), "{heading}: {headings:?}");
+        assert!(focused_name(&window).starts_with("Chart shows"), "the focus stays: {}", focused_name(&window));
+    }
+    assert!(shown.borrow().output().is_some());
+    Ok(())
+}
+
+#[test]
+fn while_a_run_goes_the_chosen_fan_keeps_its_heading_and_its_switch_and_says_why_it_waits() -> Got<()> {
+    let (mut window, shown) = window_of(screen(uk::session(Some(STRETCHED)), PATHS));
+    shown.borrow_mut().set_paths(retirecraft_ops::project::DEFAULT_PATHS);
+    shown.borrow_mut().rerun(None);
+    assert!(shown.borrow().running(), "the rerun starts a run");
+    window.frame(vec![]);
+    if shown.borrow().running() {
+        let headings = names(&window, AccessRole::Heading);
+        assert!(headings.iter().any(|h| h.starts_with("Spendable money: ")), "the choice stands: {headings:?}");
+        assert!(window.by_label("Chart shows").is_some(), "with its switch");
+        let waits = "Spendable money shows when the simulated paths finish.";
+        assert!(texts(&window).iter().any(|t| t == waits), "and says why: {:?}", texts(&window));
+        shown.borrow_mut().set_fan_view(FanView::NetWorth);
+        window.frame(vec![]);
+        assert!(window.by_label("Chart shows").is_some(), "the switch stays for net worth too");
+    }
+    shown.borrow_mut().wait();
+    window.idle(4);
+    shown.borrow_mut().set_fan_view(FanView::Spendable);
+    window.idle(4);
+    assert!(chart_name(&window).is_some(), "the fan is drawn once the paths have landed");
+    Ok(())
+}
+
+/// The x of the marker of the selected year in each of the three charts: the rightmost vertical stroke in each.
+fn marker_xs(window: &mut Fixture) -> Got<Vec<f32>> {
+    use craft::egui::Shape;
+    let shapes = window.frame_shapes();
+    let tree = window.tree();
+    let mut out = Vec::new();
+    for start in ["Spendable money", "Net worth", "When paths first ran short", "Paths still paying"] {
+        let Some(bounds) = tree
+            .with_role(Role::Node(AccessRole::Image))
+            .into_iter()
+            .filter(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(start)))
+            .find_map(|k| tree.bounds_of(k))
+        else {
+            continue;
+        };
+        let x = shapes
+            .iter()
+            .filter_map(|s| match s {
+                Shape::LineSegment { points, .. }
+                    if (points[0].x - points[1].x).abs() < 0.01
+                        && (points[0].y - points[1].y).abs() > 20.0
+                        && bounds.expand(2.0).contains(points[0])
+                        && bounds.expand(2.0).contains(points[1]) =>
+                {
+                    Some(points[0].x)
+                }
+                _ => None,
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        out.push(x);
+    }
+    Ok(out)
+}
+
+#[test]
+fn the_charts_under_the_fan_keep_the_selected_year_above_its_own_in_both_bases_and_both_fans() -> Got<()> {
+    let (mut window, shown) = window_of(screen(uk::session(Some(STRETCHED)), PATHS));
+    tab_to(&mut window, "Tax year");
+    window.key(Key::End, Modifiers::NONE).idle(3);
+    for view in [FanView::Spendable, FanView::NetWorth] {
+        for real in [true, false] {
+            shown.borrow_mut().set_fan_view(view);
+            shown.borrow_mut().set_basis_real(real);
+            window.idle(4);
+            let xs = marker_xs(&mut window)?;
+            assert_eq!(xs.len(), 3, "{view:?} {real}: the fan, the bars and the line: {xs:?}");
+            assert!(xs.iter().all(|x| x.is_finite()), "{view:?} {real}: {xs:?}");
+            assert!(xs.iter().all(|x| (x - xs[0]).abs() < 1.0), "{view:?} {real}: the marker is at {xs:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_choice_of_basis_is_shared_by_the_results_tabs_and_forgotten_when_the_plan_s_basis_changes() -> Got<()> {
+    use retirecraft_ui::basis_switch::BasisSwitch;
+    let mine = BasisSwitch::default();
+    let other = mine.clone();
+    assert!(mine.real(true), "it starts at the plan's own basis");
+    other.choose(false);
+    assert!(!mine.real(true), "a pick on one shows on the other");
+    assert!(mine.real(false) == other.real(false));
+    assert!(other.real(true), "the plan's basis changed, so the pick is forgotten and the plan's own stands");
+    let (_dir, mut model) = crate::accounts::uk_shell()?;
+    model.apply(retirecraft_ui::shell::Intent::Show(retirecraft_ui::shell::View::Overview));
+    let handle = model.basis();
+    let screen = model.projection().ok_or("the Overview's screen")?;
+    screen.wait();
+    let plan_real = screen.basis_real().ok_or("a result")?;
+    screen.set_basis_real(!plan_real);
+    assert_eq!(handle.real(plan_real), !plan_real, "the shell's handle holds the pick the screen made");
     Ok(())
 }

@@ -816,6 +816,8 @@ pub struct FanState<'a> {
     pub selected: &'a mut f64,
     /// Whether the fan shows as a table.
     pub as_table: &'a mut bool,
+    /// Whether a run is going: its simulated paths are not in yet.
+    pub running: bool,
 }
 
 /// The Overview's fan: its heading, the choice of fan and of basis, the chart or its table, the key, the toggle, and the
@@ -836,12 +838,16 @@ pub fn show_fan(
     state: FanState<'_>,
     also: &dyn Fn(usize) -> String,
 ) {
-    let FanState { controls, selected, as_table } = state;
+    let FanState { controls, selected, as_table, running } = state;
     let Some(inputs) = inputs else {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
     };
-    let view = controls.view_in_force(model);
+    // While a run goes its paths are not in yet, but the choice of fan and its heading stay, and say so: a rerun must
+    // not look like the user's choice was dropped.
+    let waiting = running && !model.what_if && model.spendable.is_none();
+    let switchable = model.spendable.is_some() || waiting;
+    let view = if switchable { controls.view } else { FanView::NetWorth };
     match (view, model.spendable.as_ref()) {
         (FanView::Spendable, Some(spendable)) => {
             let heading = spendable::heading();
@@ -849,10 +855,9 @@ pub fn show_fan(
                 // The two switches share a line while they fit, and wrap together when they do not.
                 let mut real = controls.basis.real(output.real);
                 Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
-                    controls.view = spendable::view_switch(ui, FanView::Spendable);
+                    controls.view = spendable::view_switch(ui, FanView::Spendable, &mut controls.refocus);
                     real = controls.basis.show(ui, output.real);
                 });
-                // A pick changes the chart below this frame: what the chart is drawn from is the new pick's.
                 let inputs = FanInputs::of_spendable(spendable, real);
                 let last = output.periods.len().saturating_sub(1);
                 let index = (selected.round().max(0.0) as usize).min(last);
@@ -863,11 +868,17 @@ pub fn show_fan(
                 Text::new(current).show(ui);
             });
         }
+        (FanView::Spendable, None) => {
+            Panel::new(spendable::heading()).show(ui, |ui| {
+                controls.view = spendable::view_switch(ui, FanView::Spendable, &mut controls.refocus);
+                Text::new(tr("Spendable money shows when the simulated paths finish.")).shade(Shade::Muted).show(ui);
+            });
+        }
         _ => {
             let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
             Panel::new(heading.clone()).show(ui, |ui| {
-                if model.spendable.is_some() {
-                    controls.view = spendable::view_switch(ui, FanView::NetWorth);
+                if switchable {
+                    controls.view = spendable::view_switch(ui, FanView::NetWorth, &mut controls.refocus);
                 } else if let Some(why) = spendable_unavailable(model) {
                     Text::new(why).shade(Shade::Muted).show(ui);
                 }

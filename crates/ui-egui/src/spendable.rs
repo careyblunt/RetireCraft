@@ -159,12 +159,15 @@ impl FanInputs {
 
 /// The view's own state of the Overview's fan: which fan, and which basis. Not the household's, so a choice changes
 /// nothing saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct FanControls {
     /// The fan the user chose; spendable money until they choose net worth.
     pub view: FanView,
-    /// The basis of the spendable fan's amounts, the plan's own until a pick.
+    /// The basis of the spendable fan's amounts, the plan's own until a pick. It is shared with the other Results tabs.
     pub basis: BasisSwitch,
+    /// The choice of fan was just changed, and the chart under it with it: the switch takes the focus back on the next
+    /// frame, for the panel's title, which its id comes from, is now another.
+    pub refocus: bool,
 }
 
 impl FanControls {
@@ -188,21 +191,32 @@ pub fn heading() -> &'static str {
 }
 
 /// The choice of fan, its label beside it in a row of its own, and a pick said in the live region. Returns the pick.
-pub fn view_switch(ui: &mut Ui, now: FanView) -> FanView {
+///
+/// A pick changes the panel's title, and with it the id of the switch, so `refocus` is set and the switch asks for the
+/// focus in the next real frame, where it is drawn again.
+pub fn view_switch(ui: &mut Ui, now: FanView, refocus: &mut bool) -> FanView {
     let entries = [
         Entry::new(FanView::Spendable, tr("Spendable money").to_owned()),
         Entry::new(FanView::NetWorth, tr("Net worth").to_owned()),
     ];
     let mut picked = now;
+    let mut id = None;
     Row::new().gap(Gap::Item).show(ui, |ui, _| {
         Text::new(tr("Chart shows:")).show(ui);
-        Select::new(tr("Chart shows").to_owned(), Bind::bound(&mut picked), &entries)
+        let select = Select::new(tr("Chart shows").to_owned(), Bind::bound(&mut picked), &entries)
             .description(tr(
                 "Spendable money is the accounts' balance alone. Net worth also counts property and debts, and has the plan's single path.",
             ))
             .show(ui);
+        id = Some(select.response);
     });
+    if let Some(response) = id
+        && crate::pass::take_flag(ui.ctx(), refocus)
+    {
+        response.request_focus();
+    }
     if picked != now {
+        *refocus = true;
         let said = match picked {
             FanView::Spendable => tr("Showing spendable money."),
             FanView::NetWorth => tr("Showing net worth."),
@@ -212,12 +226,11 @@ pub fn view_switch(ui: &mut Ui, now: FanView) -> FanView {
     picked
 }
 
-/// "{n} of {paths} are at zero", the count of paths with no money left in accounts at a tax year's end.
+/// "{zero} of {n} paths are at zero", the count of paths with no money left in accounts at a tax year's end, agreeing
+/// in number with the paths.
 fn zero_text(at_zero: u32, paths: u32) -> String {
-    trf(
-        "{n} of {paths} are at zero.",
-        &[("n", &integer(u64::from(at_zero))), ("paths", &trn(u64::from(paths), "{n} path", "{n} paths"))],
-    )
+    let said = trn(u64::from(paths), "{zero} of {n} path is at zero.", "{zero} of {n} paths are at zero.");
+    craft::i18n::fmt(&said, &[("zero", &integer(u64::from(at_zero)))])
 }
 
 /// What a screen reader hears for one tax year, and what the year slider says: the percentiles of the accounts' balance

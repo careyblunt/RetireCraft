@@ -17,6 +17,7 @@ use super::results::{
 use super::screens::{Destination, View};
 use super::start::{self, NotListed, StartRow};
 use super::warnings::{ShellWarning, WarningStore, grouped};
+use crate::basis_switch::BasisSwitch;
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
@@ -348,6 +349,9 @@ pub struct Status {
 
 /// The shell's state.
 pub struct ShellModel {
+    /// The Results tabs' one choice of basis, today's money or the money of each year: each tab's chart of simulated
+    /// paths reads and changes this, so a pick on one shows on the others.
+    basis: BasisSwitch,
     /// Makes the session a newly opened household lives in.
     new_session: Box<dyn Fn() -> Session>,
     session: Session,
@@ -514,6 +518,7 @@ impl ShellModel {
             typed: false,
             creating: false,
             leaving_asked: 0,
+            basis: BasisSwitch::default(),
             cached: None,
             uncertainty: None,
             cash_flow: None,
@@ -646,6 +651,12 @@ impl ShellModel {
     /// The current scenario's id.
     pub fn scenario(&self) -> Option<&str> {
         self.scenario.as_deref()
+    }
+
+    /// The Results tabs' shared choice of basis: a handle on one state, which a tab that draws a chart of simulated paths
+    /// clones and reads through [`BasisSwitch::real`].
+    pub fn basis(&self) -> BasisSwitch {
+        self.basis.clone()
     }
 
     /// The view shown.
@@ -1042,7 +1053,9 @@ impl ShellModel {
                     old.screen.cancel();
                 }
                 let what_if = edits.is_some();
-                let screen = ProjectionScreen::hosted(self.session.clone(), household.clone(), scenario.clone(), edits);
+                let mut screen =
+                    ProjectionScreen::hosted(self.session.clone(), household.clone(), scenario.clone(), edits);
+                screen.share_basis(self.basis.clone());
                 *cached = Some(Cached { household, scenario, generation, what_if, screen, seen: 0 });
             }
         }

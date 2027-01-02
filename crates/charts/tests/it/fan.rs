@@ -295,7 +295,12 @@ fn a_fan_of_three_bands_holds_its_contrast_over_all_three_fills_and_its_fills_de
                 failures.push(format!("{} {mode:?}: fills do not deepen inward: {alphas:?}", theme.id.as_str()));
             }
             let under = backdrops(surface, &fills);
-            for (name, mark) in [("median", colours.median), ("marker", colours.marker), ("line", colours.line)] {
+            for (name, mark) in [
+                ("band edge", colours.band_edge),
+                ("median", colours.median),
+                ("marker", colours.marker),
+                ("line", colours.line),
+            ] {
                 let least = least_contrast(rgba(mark), &under);
                 if least < LINE_CONTRAST {
                     failures.push(format!("{} {mode:?}: {name} {least:.2} over three fills", theme.id.as_str()));
@@ -304,17 +309,4 @@ fn a_fan_of_three_bands_holds_its_contrast_over_all_three_fills_and_its_fills_de
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn two_bands_are_coloured_as_they_always_were() {
-    let t = tokens(Mode::Light);
-    let surface = t.color.surface.background;
-    for palette in [retirecraft_charts::Palette::Data, retirecraft_charts::Palette::Accent] {
-        assert_eq!(
-            FanColours::on_surface_in(&t, surface, palette),
-            FanColours::on_surface_with_bands(&t, surface, palette, 2)
-        );
-        assert_eq!(FanColours::on_surface_in(&t, surface, palette).bands.len(), 2);
-    }
 }

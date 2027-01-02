@@ -7,6 +7,7 @@
 //! keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
+use crate::basis_switch::BasisSwitch;
 use crate::flat;
 use crate::header::Header;
 use crate::i18n::{tr, tr_text, trf};
@@ -335,6 +336,12 @@ impl ProjectionScreen {
         self.fan.view = view;
     }
 
+    /// Has the screen read and change the Results tabs' shared choice of basis, in place of one of its own
+    /// ([`ShellModel::basis`](crate::shell::ShellModel::basis)).
+    pub fn share_basis(&mut self, basis: BasisSwitch) {
+        self.fan.basis = basis;
+    }
+
     /// Shows the fan of spendable money in today's money (`true`) or the money of each year: what the chart's basis switch
     /// does, for scripts and tests. It is the view's own state; nothing runs.
     pub fn set_basis_real(&mut self, real: bool) {
@@ -568,6 +575,7 @@ impl ProjectionScreen {
                         controls: &mut self.fan,
                         selected: &mut self.selected,
                         as_table: &mut self.table,
+                        running: progress.is_some(),
                     };
                     overview::show_fan(ui, output, model, inputs.as_ref(), spending, fan, &also);
                     // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
