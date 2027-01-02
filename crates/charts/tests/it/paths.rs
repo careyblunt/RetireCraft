@@ -96,3 +96,36 @@ fn input_with_nothing_drawable_paints_without_panicking() {
         }
     });
 }
+
+#[test]
+fn a_point_standing_alone_between_gaps_is_a_dot_and_not_lost() {
+    let labels = names(3);
+    let lone = [f64::NAN, 4.0, f64::NAN];
+    let lines = [PathLine { values: &lone, short_at: None }];
+    with_painter(|painter| {
+        let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+        let chart = Paths::new(&labels, &lines);
+        let layout = chart.layout(painter, rect(), &style, &|v| v.to_string());
+        let strokes = chart.strokes(&layout, &style);
+        assert_eq!(strokes.first().map(|s| s.dots.len()), Some(1));
+    });
+}
+
+#[test]
+fn paths_not_in_focus_are_translucent_and_those_that_ran_short_differ_from_those_that_lasted_by_colour_too() {
+    let labels = names(5);
+    let lines = lines();
+    with_painter(|painter| {
+        let tokens = tokens(Mode::Light);
+        let style = ChartStyle::from_tokens(&tokens);
+        let colours = retirecraft_charts::PathColours::on_surface(&tokens, tokens.color.surface.background);
+        let chart = Paths::new(&labels, &lines).colours(colours).focused(Some(1));
+        let layout = chart.layout(painter, rect(), &style, &|v| v.to_string());
+        let strokes = chart.strokes(&layout, &style);
+        let of = |i: usize| strokes.iter().find(|s| s.path == i).unwrap().colour;
+        assert!(of(0).a() < 255 && of(2).a() < 255, "unfocused lines let the ones under them show");
+        assert_ne!(of(0), of(2), "short and lasting differ by colour");
+        assert_eq!(of(1), colours.focused, "the focused path has its own colour, opaque");
+        assert_ne!(colours.year, colours.focused, "the year line is not the focused path's colour");
+    });
+}

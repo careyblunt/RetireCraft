@@ -44,7 +44,7 @@ pub use frame::{LegendSwatch, PlotLayout, paint_swatch, swatch_size};
 pub use histogram::{Bin, Binned, Histogram, HistogramSummary, bin_values};
 pub use line::Line;
 pub use marks::{AxisRow, Divider, EventMark, MoreMarks, Overlay, Overline, Stage};
-pub use paths::{PathLine, PathStroke, Paths};
+pub use paths::{PathColours, PathLine, PathStroke, Paths};
 pub use stacked::{Slice, StackedArea, StackedBar, column_span, columns, stack_at};
 pub use style::{ChartStyle, Dash, Marker, Palette, Pattern, accent_tones, drawable, fill_backdrops, paint_bar};
 pub use ticks::nice_ticks;

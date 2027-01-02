@@ -6,10 +6,44 @@
 //!
 //! What is drawn is worked out by [`Paths::strokes`], apart from the painting, so a test or an app can read it.
 
+use craft_theme::{Rgba, Tokens};
 use egui::{Color32, Painter, Pos2, Rect, Stroke, pos2};
 
+use crate::fan::{color, pick};
 use crate::frame::{PlotLayout, Room, paint_labels, paint_value_axis, plan_with};
-use crate::style::{ChartStyle, Dash, Marker, dashed, drawable, paint_marker_as};
+use crate::style::{ChartStyle, Dash, Marker, dashed_from, drawable, paint_marker_as};
+
+/// How much of its colour a path not in focus keeps, so that lines lying over one another show as density and a single
+/// line can still be followed.
+const UNFOCUSED_OPACITY: f32 = 0.3;
+
+/// The colours of a paths chart, from theme tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathColours {
+    /// A path that lasted: the palette's main colour.
+    pub lasting: Color32,
+    /// A path that ran short: the theme's warning colour, with the dash and the mark.
+    pub short: Color32,
+    /// The path in focus, apart from both.
+    pub focused: Color32,
+    /// The line across the plot at the period read, which is not the focused path's colour.
+    pub year: Color32,
+}
+
+impl PathColours {
+    /// The colours `tokens` give on `surface`: each holds 3:1 over it where a token can, else the best there is.
+    pub fn on_surface(tokens: &Tokens, surface: Rgba) -> PathColours {
+        let style = ChartStyle::on_surface_in(tokens, surface, crate::style::Palette::Accent);
+        let text = &tokens.color.text;
+        let alone = [surface];
+        PathColours {
+            lasting: style.line(0),
+            short: color(pick(&[tokens.color.status.warn.fg, tokens.color.status.warn.solid, text.normal], &alone)),
+            focused: color(pick(&[text.normal], &alone)),
+            year: style.rule,
+        }
+    }
+}
 
 /// One path: a value for each period, and the period it first ran short in, if it did.
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +62,8 @@ pub struct PathStroke {
     pub path: usize,
     /// The points of each run of consecutive values, so a gap shows as a gap.
     pub runs: Vec<Vec<Pos2>>,
+    /// The points that stand alone between gaps, which a line would not show.
+    pub dots: Vec<Pos2>,
     /// How the line is dashed: a path that ran short is dashed.
     pub dash: Dash,
     /// The line's width.
@@ -46,12 +82,13 @@ pub struct Paths<'a> {
     labels: &'a [String],
     lines: &'a [PathLine<'a>],
     focused: Option<usize>,
+    colours: Option<PathColours>,
 }
 
 impl<'a> Paths<'a> {
     /// A chart over periods named `labels`, a line for each of `lines`.
     pub fn new(labels: &'a [String], lines: &'a [PathLine<'a>]) -> Self {
-        Paths { labels, lines, focused: None }
+        Paths { labels, lines, focused: None, colours: None }
     }
 
     /// The same chart with the path at `focused` drawn strong, over the rest.
@@ -59,6 +96,22 @@ impl<'a> Paths<'a> {
     pub fn focused(mut self, focused: Option<usize>) -> Self {
         self.focused = focused.filter(|i| *i < self.lines.len());
         self
+    }
+
+    /// The same chart in `colours`; without them it takes the style's first two line colours and its marker.
+    #[must_use]
+    pub fn colours(mut self, colours: PathColours) -> Self {
+        self.colours = Some(colours);
+        self
+    }
+
+    fn colours_in(&self, style: &ChartStyle) -> PathColours {
+        self.colours.unwrap_or(PathColours {
+            lasting: style.line(0),
+            short: style.line(1),
+            focused: style.marker,
+            year: style.rule,
+        })
     }
 
     /// The number of periods.
@@ -102,16 +155,15 @@ impl<'a> Paths<'a> {
         }
     }
 
-    /// How every path is drawn in `layout`, in the order it is painted: the paths that lasted, then those that ran
-    /// short, then the focused path over them.
+    /// How every path is drawn in `layout`, in the order it is painted: the paths that ran short, then those that
+    /// lasted over them (they are the fewer to follow, and a solid line reads over dashes), then the focused path.
     pub fn strokes(&self, layout: &PlotLayout, style: &ChartStyle) -> Vec<PathStroke> {
         let thin = style.grid_width.max(1.0);
         let mut out: Vec<PathStroke> = (0..self.lines.len())
             .filter(|i| Some(*i) != self.focused)
             .filter_map(|i| self.stroke(i, layout, style, thin, false))
             .collect();
-        // Those that lasted underneath, so the marked ones are not hidden by them.
-        out.sort_by_key(|s| s.dash != Dash::Solid);
+        out.sort_by_key(|s| s.dash == Dash::Solid);
         if let Some(stroke) = self.focused.and_then(|i| self.stroke(i, layout, style, style.line_width * 2.0, true)) {
             out.push(stroke);
         }
@@ -127,14 +179,18 @@ impl<'a> Paths<'a> {
         strong: bool,
     ) -> Option<PathStroke> {
         let line = self.lines.get(i)?;
+        let colours = self.colours_in(style);
         let mut runs: Vec<Vec<Pos2>> = Vec::new();
+        let mut dots: Vec<Pos2> = Vec::new();
         let mut run: Vec<Pos2> = Vec::new();
         for p in 0..=self.len() {
             match line.values.get(p).copied().filter(|v| p < self.len() && drawable(*v)) {
                 Some(v) => run.push(pos2(layout.x(p), layout.y(v))),
                 None => {
-                    if run.len() > 1 {
-                        runs.push(std::mem::take(&mut run));
+                    match run.len() {
+                        0 => {}
+                        1 => dots.extend(run.first().copied()),
+                        _ => runs.push(std::mem::take(&mut run)),
                     }
                     run.clear();
                 }
@@ -145,15 +201,16 @@ impl<'a> Paths<'a> {
             .and_then(|p| line.values.get(p).copied().filter(|v| drawable(*v)).map(|v| (p, v)))
             .map(|(p, v)| pos2(layout.x(p), layout.y(v)));
         let colour = if strong {
-            style.marker
+            colours.focused
         } else if short.is_some() {
-            style.line(1)
+            colours.short.gamma_multiply(UNFOCUSED_OPACITY)
         } else {
-            style.line(0)
+            colours.lasting.gamma_multiply(UNFOCUSED_OPACITY)
         };
         Some(PathStroke {
             path: i,
             runs,
+            dots,
             dash: if short.is_some() { Dash::Dashed } else { Dash::Solid },
             width,
             colour,
@@ -200,17 +257,24 @@ impl<'a> Paths<'a> {
             let x = layout.x(index);
             painter.line_segment(
                 [pos2(x, plot.top()), pos2(x, plot.bottom())],
-                Stroke::new(style.grid_width, style.marker),
+                Stroke::new(style.grid_width, self.colours_in(style).year),
             );
         }
         let radius = style.marker_radius();
-        for stroke in self.strokes(&layout, style) {
+        let strokes = self.strokes(&layout, style);
+        for stroke in &strokes {
             let line = Stroke::new(stroke.width, stroke.colour);
-            for run in stroke.runs {
-                dashed(painter, run, line, stroke.dash, style);
+            for run in &stroke.runs {
+                dashed_from(painter, run.clone(), line, stroke.dash, style, stroke.path as f32 * 0.618_034);
             }
+            for dot in &stroke.dots {
+                painter.circle_filled(*dot, stroke.width, stroke.colour);
+            }
+        }
+        // The marks over every line, so none is hidden by a line drawn after it.
+        for stroke in &strokes {
             if let Some(at) = stroke.mark {
-                let size = if stroke.strong { radius } else { radius * 0.45 };
+                let size = if stroke.strong { radius } else { radius * 0.6 };
                 paint_marker_as(painter, Marker::Square, at, size, stroke.colour, None);
             }
         }
@@ -221,7 +285,7 @@ impl<'a> Paths<'a> {
             painter.circle_stroke(
                 pos2(layout.x(index), layout.y(v)),
                 radius + style.marker_width,
-                Stroke::new(style.marker_width, style.marker),
+                Stroke::new(style.marker_width, self.colours_in(style).focused),
             );
         }
         layout

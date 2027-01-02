@@ -184,6 +184,8 @@ const NOT_TEXT: &[&str] = &[
     "about_paths",
     // The name of the `{when}` argument of the first-short readout (#665).
     "when",
+    // The name of the `{year}` argument of the sampled-paths summary (#667).
+    "year",
     // The id of Uncertainty's "About these comparisons" fold (#641).
     "about_contrast",
     // The ids of the Plans hub's folds (#558): the assumptions table, and what the survivor share is.

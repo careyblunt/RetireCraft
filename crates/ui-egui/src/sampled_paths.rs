@@ -7,8 +7,7 @@
 //! Overview's figure (R17). Everything is worked out once, when the result lands ([`PathsModel::of`]); a frame only
 //! draws.
 //!
-//! The chart draws the result's own basis (today's money or the money of each year). [`PathsModel::real`] says which;
-//! a shared real/nominal switch passes the per-year deflators to [`PathsModel::rescaled`].
+//! The chart draws the result's own basis (today's money or the money of each year); [`PathsModel::real`] says which.
 
 use crate::flat;
 use crate::format::{basis, integer, money};
@@ -26,7 +25,7 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::sections::Section;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{ChartStyle, PathLine, Paths, PlotLayout};
+use retirecraft_charts::{ChartStyle, PathColours, PathLine, Paths, PlotLayout};
 use retirecraft_money::Style;
 use retirecraft_ops::project::TaxYear;
 use serde::Deserialize;
@@ -120,26 +119,6 @@ impl PathsModel {
         })
     }
 
-    /// The same sample with every amount of period `i` multiplied by `scale[i]` and said to be in today's money or not
-    /// as `real` says: for the shared real/nominal switch, which holds the per-year deflators (a real amount times its
-    /// year's deflator is nominal). A period with no scale keeps its amount.
-    #[must_use]
-    pub fn rescaled(&self, real: bool, scale: &[f64]) -> PathsModel {
-        let by = |values: &[f64]| -> Vec<f64> {
-            values
-                .iter()
-                .enumerate()
-                .map(|(i, v)| v * scale.get(i).copied().filter(|s| *s > 0.0).unwrap_or(1.0))
-                .collect()
-        };
-        let paths = self
-            .paths
-            .iter()
-            .map(|p| SampledPath { accounts: by(&p.accounts), withdrawn: by(&p.withdrawn), ..p.clone() })
-            .collect();
-        PathsModel { paths, real, ..self.clone() }
-    }
-
     /// The last period's index.
     pub fn last_period(&self) -> usize {
         self.labels.len().saturating_sub(1)
@@ -155,7 +134,9 @@ impl PathsModel {
         self.paths.iter().filter(|p| p.short_at.is_some()).count()
     }
 
-    /// How many of the paths drawn hold nothing at the end of `period`: a balance that rounds to zero.
+    /// How many of the paths drawn hold nothing at the end of `period`: a balance that rounds to zero. The test is
+    /// core's `AT_ZERO_BELOW` (half a currency unit), as the #662 schema amendment says, so the count agrees with the
+    /// bands' `at_zero`; a `<= 0` test would miss a drained account's float remainder.
     pub fn at_zero(&self, period: usize) -> usize {
         self.paths.iter().filter(|p| p.accounts.get(period).is_some_and(|v| *v < 0.5)).count()
     }
@@ -164,28 +145,25 @@ impl PathsModel {
         self.labels.get(period).map_or("", String::as_str)
     }
 
-    /// The summary of the sample at `period`, for when no path is focused. Counts of the paths drawn, not a likelihood.
+    /// The summary of the sample at `period`, for when no path is focused: counts of the paths drawn, not a
+    /// likelihood. Each sentence is whole and takes its own plural.
     pub fn summary(&self, period: usize) -> String {
-        let drawn = trn(self.paths.len() as u64, "{n} path drawn", "{n} paths drawn");
-        let zero = integer(self.at_zero(period) as u64);
-        let year = self.label(period);
+        let year = [("year", self.label(period))];
+        let drawn = trn(self.paths.len() as u64, "{n} path is drawn.", "{n} paths are drawn.");
+        let zero = craft::i18n::fmt(
+            &trn(
+                self.at_zero(period) as u64,
+                "{n} of them is at zero in {year}.",
+                "{n} of them are at zero in {year}.",
+            ),
+            &year,
+        );
         if self.failed == 0 {
-            return trf(
-                "Of the {drawn}, {zero} are at zero in {year}. No simulated path ran short.",
-                &[("drawn", &drawn), ("zero", &zero), ("year", year)],
-            );
+            return format!("{drawn} {zero} {}", tr("No simulated path ran short."));
         }
-        let failed = trn(u64::from(self.failed), "{n} path that ran short", "{n} paths that ran short");
-        trf(
-            "Of the {drawn}, {zero} are at zero in {year}; of the {failed}, {short} are drawn.",
-            &[
-                ("drawn", &drawn),
-                ("zero", &zero),
-                ("year", year),
-                ("failed", &failed),
-                ("short", &integer(self.drawn_short() as u64)),
-            ],
-        )
+        let failed = trn(u64::from(self.failed), "{n} simulated path ran short.", "{n} simulated paths ran short.");
+        let short = trn(self.drawn_short() as u64, "{n} of them is drawn.", "{n} of them are drawn.");
+        format!("{drawn} {zero} {failed} {short}")
     }
 
     /// The readout of path `path` at `period`: its rank, its balance and what it has withdrawn so far, and the tax year
@@ -244,6 +222,8 @@ pub enum Moved {
     AtLast,
     /// No path is focused now.
     Cleared,
+    /// No path was focused, so there is nothing to clear.
+    NoneFocused,
 }
 
 impl PathsState {
@@ -257,7 +237,8 @@ impl PathsState {
         let last = count.saturating_sub(1);
         let moved = match (step, self.focus) {
             (_, _) if count == 0 => Moved::Cleared,
-            (Step::Clear, _) => Moved::Cleared,
+            (Step::Clear, None) => Moved::NoneFocused,
+            (Step::Clear, Some(_)) => Moved::Cleared,
             (Step::Next, None) => Moved::To(0),
             (Step::Previous, None) => Moved::To(last),
             (Step::Next, Some(i)) if i >= last => Moved::AtLast,
@@ -272,7 +253,7 @@ impl PathsState {
         match moved {
             Moved::To(i) => self.focus = Some(i),
             Moved::Cleared => self.focus = None,
-            Moved::AtFirst | Moved::AtLast => {}
+            Moved::AtFirst | Moved::AtLast | Moved::NoneFocused => {}
         }
         moved
     }
@@ -290,6 +271,7 @@ impl PathsState {
     pub fn said(&self, moved: Moved, model: &PathsModel) -> String {
         match moved {
             Moved::To(_) | Moved::Cleared => self.readout(model),
+            Moved::NoneFocused => tr("No path is in focus.").to_owned(),
             Moved::AtFirst => {
                 tr("This is the first path drawn, the one with the lowest end balance. There is no earlier path.")
                     .to_owned()
@@ -343,7 +325,10 @@ fn body(ui: &mut Ui, heading: &str, model: &PathsModel, state: &mut PathsState) 
         trf("{heading}: {readout}", &[("heading", heading), ("readout", &readout)]),
         ThumbAspect::new(3, 1),
         |cx: &ContentPainterCx<'_>, rect| {
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens).with_patterns(patterns);
+            let tokens = cx.style_cx().tokens;
+            let style = ChartStyle::from_tokens(tokens).with_patterns(patterns);
+            let colours = PathColours::on_surface(tokens, tokens.color.surface.background);
+            let chart = chart.colours(colours);
             *layout.borrow_mut() = Some(chart.paint(&cx.painter, rect, &style, &axis, Some(period)));
         },
     )
@@ -354,7 +339,7 @@ fn body(ui: &mut Ui, heading: &str, model: &PathsModel, state: &mut PathsState) 
     let clicked = pass::real(&ctx)
         .then(|| ui.input(|i| i.pointer.primary_clicked().then(|| i.pointer.interact_pos())).flatten())
         .flatten()
-        .filter(|at: &Pos2| picture.rect.contains(*at));
+        .filter(|_: &Pos2| picture.contains_pointer());
     let picked = clicked.and_then(|at| {
         let layout = layout.borrow();
         let layout = layout.as_ref().filter(|l| l.plot.contains(at))?;
@@ -362,7 +347,7 @@ fn body(ui: &mut Ui, heading: &str, model: &PathsModel, state: &mut PathsState) 
     });
 
     Text::new(tr(
-        "Each line is one simulated path. Dashed lines with a square are paths that ran short, the square at the tax year they first did; the path in focus is the heavy line.",
+        "Each line is one simulated path. Solid lines are paths that lasted. Dashed lines in the warning colour, each with a square at the tax year it first ran short, are paths that ran short. The path in focus is the heavy line.",
     ))
     .shade(Shade::Muted)
     .show(ui);
@@ -383,8 +368,7 @@ fn body(ui: &mut Ui, heading: &str, model: &PathsModel, state: &mut PathsState) 
             }
         }
         let none = flat::button(tr("Show no path in focus"))
-            .description(tr("Draws every path alike and reads the sample as a whole."))
-            .enabled(state.focus.is_some());
+            .description(tr("Draws every path alike and reads the sample as a whole."));
         if none.show(ui).clicks > 0 {
             step = Some(Step::Clear);
         }

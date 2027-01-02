@@ -594,6 +594,20 @@ fn the_keyboard_focuses_one_path_at_a_time_stops_at_both_ends_and_says_so() {
     let said = said_after(&mut window, 3);
     assert_eq!(screen.borrow().paths_state().focus, Some(count - 1), "and stays there");
     assert!(said.iter().any(|s| s.contains("no later path")), "saying why: {said:?}");
+    // "Show no path in focus" keeps the keyboard focus whether or not a path is in focus, and says what it did.
+    tab_to(&mut window, "Show no path in focus");
+    for first in [true, false] {
+        window.key(Key::Enter, Modifiers::NONE);
+        let said = said_after(&mut window, 3);
+        let tree = window.tree();
+        let name = tree.name_of(tree.focused_key()).map(str::to_owned);
+        assert!(
+            name.is_some_and(|n| n.starts_with("Show no path in focus")),
+            "the button keeps the focus, pressed with a path in focus or without"
+        );
+        assert_eq!(said.iter().any(|s| s == "No path is in focus."), !first, "said only when there was none: {said:?}");
+    }
+    assert_eq!(screen.borrow().paths_state().focus, None);
 }
 
 #[test]
@@ -612,8 +626,10 @@ fn the_readout_of_the_focused_path_is_its_own_data_and_the_chart_is_named_by_it(
     let readout = state.readout(&model);
     assert!(readout.contains(&format!("ranked {} of {}", drawn.rank, model.total)), "its rank: {readout}");
     let whole = |v: f64| retirecraft_ui::format::money(&model.currency, v, retirecraft_money::Style::NoMinor);
-    assert!(readout.contains(&whole(drawn.accounts[period])), "its balance at the year read: {readout}");
-    assert!(readout.contains(&whole(drawn.withdrawn[period])), "and what it has withdrawn so far: {readout}");
+    let balance = format!("balance {}", whole(drawn.accounts[period]));
+    assert!(readout.contains(&balance), "its balance at the year read: {readout}");
+    let withdrawn = format!("{} withdrawn so far", whole(drawn.withdrawn[period]));
+    assert!(readout.contains(&withdrawn), "and what it has withdrawn so far: {readout}");
     assert_eq!(
         readout.contains("first ran short in"),
         drawn.short_at.is_some(),
@@ -633,12 +649,10 @@ fn with_no_path_focused_the_chart_is_described_by_the_year_s_counts_of_the_paths
     let state = screen.paths_state();
     let period = state.period(&model);
     let text = state.readout(&model);
-    assert!(text.contains(&format!("Of the {} paths drawn", model.paths.len())), "{text}");
-    assert!(text.contains(&format!("{} are at zero in {}", model.at_zero(period), model.labels[period])), "{text}");
-    assert!(
-        text.contains(&format!("{} are drawn", model.drawn_short())),
-        "the paths that ran short that are drawn: {text}"
-    );
+    assert!(text.contains(&format!("{} paths are drawn.", model.paths.len())), "{text}");
+    let zero = format!("{} of them are at zero in {}.", model.at_zero(period), model.labels[period]);
+    assert!(text.contains(&zero), "{text}");
+    assert!(text.contains(&format!("{} of them are drawn.", model.drawn_short())), "those that ran short: {text}");
     let images = names(&window, AccessRole::Image);
     assert!(images.iter().any(|n| n.starts_with("Simulated paths, one by one") && n.contains(&text)), "{images:?}");
     let labels = names(&window, AccessRole::Label);
