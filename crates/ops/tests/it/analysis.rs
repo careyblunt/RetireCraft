@@ -608,6 +608,7 @@ fn the_sample_lines_up_with_the_bands_and_names_the_year_a_path_first_ran_short(
     let ranks: Vec<u64> = paths.iter().map(|p| p["rank"].as_u64().unwrap()).collect();
     assert!(ranks.windows(2).all(|w| w[0] < w[1]));
     assert_eq!((ranks.first(), ranks.last()), (Some(&1), Some(&300)));
+    assert!(paths.iter().any(|p| !p["ran_short"].is_null()), "a path ran short, so that branch is read");
     for path in paths {
         let (accounts, withdrawn) =
             (path["accounts"].as_array().unwrap(), path["withdrawn_so_far"].as_array().unwrap());
@@ -640,6 +641,15 @@ fn a_real_sample_is_the_nominal_one_over_each_years_prices() {
         for (i, band) in bands.iter().enumerate() {
             let deflator = num(&band["deflator_end"]);
             assert!((num(&r["accounts"][i]) * deflator - num(&n["accounts"][i])).abs() <= 1.0 + deflator * 0.5);
+        }
+        // Each year's real increment, at that year's start prices (the year before's end prices; 1 at the start),
+        // is its nominal increment, within rounding.
+        for i in 0..bands.len() {
+            let start = if i == 0 { 1.0 } else { num(&bands[i - 1]["deflator_end"]) };
+            let step = |p: &Value| {
+                num(&p["withdrawn_so_far"][i]) - if i == 0 { 0.0 } else { num(&p["withdrawn_so_far"][i - 1]) }
+            };
+            assert!((step(r) * start - step(n)).abs() <= 1.0 + start * 0.5, "year {i}: {r} {n}");
         }
         let last = bands.len() - 1;
         assert!(

@@ -125,7 +125,9 @@ pub struct PeriodPercentiles {
     pub p90: f64,
     /// Percentiles of the accounts' balance at the period's end, nominal: net worth without property and debts.
     pub accounts: AccountBands,
-    /// How many paths have an accounts' balance at the period's end of zero or below.
+    /// How many paths have an accounts' balance at the period's end below [`AT_ZERO_BELOW`]: what rounds to 0 at output.
+    /// Balances are never negative. A path that ran short can still hold money in a locked account, and a drained
+    /// account can keep a float remainder, so this is not the count of paths that ran short.
     pub at_zero: u32,
     /// The share of all the paths that ran ([`MonteCarloResult::n_paths`]) in which the scenario's spending rule cut
     /// spending in this period (§7.9). It counts every path, the failed ones too, not only the successful ones, so it
@@ -163,11 +165,16 @@ pub struct SampledPath {
     pub rank: u32,
     /// The accounts' balance at each period's end.
     pub accounts: Vec<f64>,
-    /// Gross withdrawals in each period (not summed).
+    /// The projection's gross withdrawals in each period (not summed): required withdrawals that are reinvested and
+    /// one-time outflows included.
     pub withdrawals: Vec<f64>,
     /// The period the path first ran short in; `None` when it never did.
     pub first_short: Option<usize>,
 }
+
+/// Half of the smallest whole unit of money: a balance below it rounds to 0 at output. The core knows no currency, so
+/// this is in the plan's own unit.
+pub const AT_ZERO_BELOW: f64 = 0.5;
 
 /// The most paths each half of the sample takes: the paths spread evenly by rank, and the ones that ran short.
 pub const SAMPLE_HALF: usize = 100;
@@ -511,7 +518,7 @@ pub fn monte_carlo(
             let mut balances: Vec<f64> =
                 summaries.iter().map(|s| s.accounts.get(period).copied().unwrap_or(0.0)).collect();
             balances.sort_by(f64::total_cmp);
-            let at_zero = balances.iter().filter(|b| **b <= 0.0).count();
+            let at_zero = balances.iter().filter(|b| **b < AT_ZERO_BELOW).count();
             // An integer count over every path, as for the success rate.
             let cut_share = has_rule.then(|| {
                 let n = summaries.iter().filter(|s| s.cut.get(period).copied().unwrap_or(false)).count();

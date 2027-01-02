@@ -5,6 +5,7 @@
 use std::sync::atomic::Ordering;
 
 use retirecraft_core::Character;
+use retirecraft_core::model::account::AllocationRef;
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::event::{Effect, Event, EventCategory};
 use retirecraft_core::model::plan::Plan;
@@ -346,4 +347,48 @@ fn a_run_of_a_hundred_paths_or_fewer_is_sampled_whole() {
     let result = mixed(60, 2).expect("runs");
     let ranks: Vec<u32> = result.sample.iter().map(|s| s.rank).collect();
     assert_eq!(ranks, (1..=60).collect::<Vec<u32>>());
+}
+
+#[test]
+fn with_two_accounts_and_nothing_locked_the_paths_at_zero_are_the_paths_that_ran_short() {
+    // 362,086.63 in the aggressive tier and 237,913.37 in the moderate one, no income, proportional drawdown: nothing
+    // is locked and no path recovers, so a path that ran short is a path with nothing left. Drawing down in
+    // proportion leaves a float remainder of about 1e-12 in one account.
+    let mut plan = long_plan();
+    plan.accounts[0].account.observations[0].balance = 362_086.63;
+    let mut second = plan.accounts[0].clone();
+    second.account.id = "second".into();
+    second.account.allocation = AllocationRef::Moderate;
+    second.account.observations[0].balance = 237_913.37;
+    plan.accounts.push(second);
+    let result = monte_carlo(&prepared(&plan), &stochastic(&plan, 11), 1_000, None).expect("runs");
+    let failed: u32 = result.diagnostics.depletion_histogram.iter().sum();
+    assert!(failed > 0 && failed < result.n_paths, "a mixture of outcomes: {failed}");
+    let last = result.percentiles.last().expect("periods");
+    assert_eq!(last.at_zero, failed);
+    let short: Vec<_> = result.sample.iter().filter(|s| s.first_short.is_some()).collect();
+    assert!(!short.is_empty());
+    for path in short {
+        let at = path.first_short.expect("filtered");
+        assert!(path.accounts.get(at).is_some_and(|b| *b < 0.5), "rank {}: {:?}", path.rank, path.accounts.get(at));
+    }
+}
+
+#[test]
+fn the_ran_short_half_of_the_sample_adds_the_failed_paths_the_even_spread_missed() {
+    let result = mixed(1_000, 11).expect("runs");
+    let failed = result.sample.iter().filter(|s| s.first_short.is_some()).count();
+    let total_failed: u32 = result.diagnostics.depletion_histogram.iter().sum();
+    // The even set is the ranks round(i * 999 / 99) + 1; a failed path in it is not an addition.
+    let even_ranks: std::collections::BTreeSet<usize> = (0..100).map(|i| (2 * i * 999 + 99) / 198 + 1).collect();
+    let failed_in_even =
+        result.sample.iter().filter(|s| s.first_short.is_some() && even_ranks.contains(&(s.rank as usize))).count();
+    let added = result.sample.len() - 100;
+    assert_eq!(added, (total_failed as usize - failed_in_even).min(100));
+    if total_failed as usize - failed_in_even <= 100 {
+        assert_eq!(failed, total_failed as usize, "every failed path is in the sample");
+    }
+    let mut ranks: Vec<u32> = result.sample.iter().map(|s| s.rank).collect();
+    ranks.dedup();
+    assert_eq!(ranks.len(), result.sample.len(), "no rank twice");
 }
