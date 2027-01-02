@@ -20,6 +20,7 @@ use crate::screens::data::{
 };
 use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
+use crate::spendable::{self, FanControls, FanView, Spendable};
 use crate::still_paying::StillPaying;
 use crate::tile::{KeyFigure, key_figures};
 use crate::uncertainty::{DiagnosticsOut, ages_of};
@@ -28,7 +29,7 @@ use craft::theme::Rgba;
 use craft::ui::contract::{Bind, Gap, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Env;
@@ -233,6 +234,9 @@ pub struct OverviewModel {
     /// The share of paths that have paid spending in every year so far, year by year (#664); `None` under the same
     /// conditions as [`OverviewModel::median_short_at`], and when the run's counts are not those of the plan's tax years.
     pub still_paying: Option<StillPaying>,
+    /// The accounts' balance across the simulated paths, which the fan of spendable money draws (#666); `None` until
+    /// [`OverviewModel::with_spendable`] gives it, and for a what-if, whose run has none.
+    pub spendable: Option<Spendable>,
     /// Whether the result is a what-if's: a copy of the household with the held edits.
     pub what_if: bool,
     /// Key ages and dates, in date order.
@@ -312,6 +316,14 @@ fn median_first_short(output: &Output, diagnostics: &DiagnosticsOut) -> Option<S
 }
 
 impl OverviewModel {
+    /// This model with the accounts' balance of the run, for the fan of spendable money (#666). It is left out when it is
+    /// not of `output`'s tax years, so nothing is drawn that the run did not say.
+    #[must_use]
+    pub fn with_spendable(mut self, output: &Output, spendable: Option<Spendable>) -> OverviewModel {
+        self.spendable = spendable.filter(|s| !self.what_if && s.is_of(output));
+        self
+    }
+
     /// The Overview of `output`. `facts` add the timeline's dates and the assumptions, or say why they could not be
     /// read; `edited` says the result is not of the household as saved (a what-if, or a draft), so the timeline's
     /// dates, which are, are left out.
@@ -371,6 +383,7 @@ impl OverviewModel {
             median_end,
             median_short_at,
             still_paying,
+            spendable: None,
             what_if: edited,
             key_dates: key_dates(output, facts, edited),
             timeline_left_out: edited || facts.is_none(),
@@ -795,40 +808,128 @@ fn fan_table(heading: &str, output: &Output, fan: &Fan<'_>) -> TableData {
     TableData { label: trf("{heading}, as a table", &[("heading", heading)]), headers, rows }
 }
 
-/// The net-worth fan: its heading, the chart or its table, the key, the toggle, and the year slider that steps along
-/// the tax years and speaks each one (§11.4, C9). `spending`: whether the plan has spending; without it, the line that
-/// says whether it is paid in full is left out (#392).
+/// The view's own state the Overview's fan reads and changes.
+pub struct FanState<'a> {
+    /// Which fan, and which basis.
+    pub controls: &'a mut FanControls,
+    /// The tax year the slider is on.
+    pub selected: &'a mut f64,
+    /// Whether the fan shows as a table.
+    pub as_table: &'a mut bool,
+    /// Whether a run is going: its simulated paths are not in yet.
+    pub running: bool,
+}
+
+/// The Overview's fan: its heading, the choice of fan and of basis, the chart or its table, the key, the toggle, and the
+/// year slider that steps along the tax years and speaks each one (§11.4, C9). It shows spendable money, the accounts'
+/// balance, unless the user chose net worth or the result has no accounts bands (a what-if's, which says so).
+/// `spending`: whether the plan has spending; without it, the line that says whether it is paid in full is left out
+/// (#392).
 ///
+/// `inputs` is what `controls.inputs` gives for this result, which the charts under the fan draw their axis from too.
 /// `also` is said with each year on the slider's value, after the fan's own sentence: the readout of a chart under the
 /// fan that the slider moves, so a screen reader hears it change (rule 21).
 pub fn show_fan(
     ui: &mut Ui,
     output: &Output,
+    model: &OverviewModel,
+    inputs: Option<&FanInputs>,
     spending: bool,
-    selected: &mut f64,
-    as_table: &mut bool,
+    state: FanState<'_>,
     also: &dyn Fn(usize) -> String,
 ) {
-    let Some(inputs) = FanInputs::of(output) else {
+    let FanState { controls, selected, as_table, running } = state;
+    let Some(inputs) = inputs else {
         Text::new(tr("The projection has no tax years.")).show(ui);
         return;
     };
-    let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &inputs, spending, selected, as_table, also));
+    // While a run goes its paths are not in yet, but the choice of fan and its heading stay, and say so: a rerun must
+    // not look like the user's choice was dropped.
+    let waiting = running && !model.what_if && model.spendable.is_none();
+    let switchable = model.spendable.is_some() || waiting;
+    let view = if switchable { controls.view } else { FanView::NetWorth };
+    match (view, model.spendable.as_ref()) {
+        (FanView::Spendable, Some(spendable)) => {
+            let heading = spendable::heading();
+            Panel::new(heading).show(ui, |ui| {
+                // The two switches share a line while they fit, and wrap together when they do not.
+                let mut real = controls.basis.real(output.real);
+                Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+                    controls.view = spendable::view_switch(ui, FanView::Spendable, &mut controls.refocus);
+                    real = controls.basis.show(ui, output.real);
+                });
+                let inputs = FanInputs::of_spendable(spendable, real);
+                let last = output.periods.len().saturating_sub(1);
+                let index = (selected.round().max(0.0) as usize).min(last);
+                spendable::show_chart(ui, output, spendable, &inputs, real, index, *as_table);
+                table_toggle(ui, as_table);
+                let current = spendable::point_text(output, spendable, real, index);
+                year_slider(ui, selected, last, &current, also(index));
+                Text::new(current).show(ui);
+            });
+        }
+        (FanView::Spendable, None) => {
+            Panel::new(spendable::heading()).show(ui, |ui| {
+                controls.view = spendable::view_switch(ui, FanView::Spendable, &mut controls.refocus);
+                Text::new(tr("Spendable money shows when the simulated paths finish.")).shade(Shade::Muted).show(ui);
+            });
+        }
+        _ => {
+            let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
+            Panel::new(heading.clone()).show(ui, |ui| {
+                if switchable {
+                    controls.view = spendable::view_switch(ui, FanView::NetWorth, &mut controls.refocus);
+                } else if let Some(why) = spendable_unavailable(model) {
+                    Text::new(why).shade(Shade::Muted).show(ui);
+                }
+                fan_body(ui, output, inputs, spending, selected, as_table, also);
+            });
+        }
+    }
 }
 
-/// What the net-worth fan is drawn from, owned: the tax years' labels, the single path, the bands of the simulated paths
-/// (the outer one first: the middle 80% of paths, then the middle 50%) and their median. The charts under the fan build
-/// it again to draw on the same axis.
-pub(crate) struct FanInputs {
+/// Why the fan of spendable money is not shown, in words, when there is a fan of net worth in its place (rule 15).
+fn spendable_unavailable(model: &OverviewModel) -> Option<&'static str> {
+    if model.what_if {
+        Some(tr(
+            "Spendable money is not shown for a what-if result yet: what-if gives net worth's bands, not the accounts' balance.",
+        ))
+    } else if model.gauge.is_some() {
+        Some(tr("Spendable money is not shown: the run did not give the accounts' balance for these tax years."))
+    } else {
+        None
+    }
+}
+
+/// The slider that steps along the tax years and speaks each one: the fan's own sentence, then `also`.
+fn year_slider(ui: &mut Ui, selected: &mut f64, last: usize, current: &str, also: String) {
+    let top = last as f64;
+    Field::new(tr("Tax year")).show(ui, |ui, _| {
+        let spoken = if also.is_empty() {
+            current.to_owned()
+        } else {
+            trf("{fan} {more}", &[("fan", current), ("more", &also)])
+        };
+        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(spoken).show(ui);
+    });
+}
+
+/// What a fan is drawn from, owned: the tax years' labels, the single path if it has one, the bands of the simulated
+/// paths (the outer one first) and their median. The charts under the fan build it again to draw on the same axis.
+pub struct FanInputs {
     labels: Vec<String>,
-    path: Vec<f64>,
+    path: Option<Vec<f64>>,
     pub(crate) bands: Vec<Band>,
     median: Vec<f64>,
 }
 
 impl FanInputs {
-    /// The inputs of `output`'s fan; `None` when it has no tax years.
+    /// A fan's inputs from its parts.
+    pub(crate) fn new(labels: Vec<String>, path: Option<Vec<f64>>, bands: Vec<Band>, median: Vec<f64>) -> FanInputs {
+        FanInputs { labels, path, bands, median }
+    }
+
+    /// The inputs of `output`'s fan of net worth; `None` when it has no tax years.
     pub(crate) fn of(output: &Output) -> Option<FanInputs> {
         let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
         if labels.is_empty() {
@@ -851,18 +952,22 @@ impl FanInputs {
             ]
         };
         let median = bands_out.iter().map(|b| b.p50).collect();
-        Some(FanInputs { labels, path, bands, median })
+        Some(FanInputs { labels, path: Some(path), bands, median })
     }
 
     /// The fan drawn from them.
     pub(crate) fn fan(&self) -> Fan<'_> {
-        let fan = Fan::new(&self.labels).line(&self.path);
+        let fan = Fan::new(&self.labels);
+        let fan = match &self.path {
+            Some(path) => fan.line(path),
+            None => fan,
+        };
         if self.bands.is_empty() { fan } else { fan.bands(&self.bands).median(&self.median) }
     }
 }
 
-/// What the fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and the
-/// lines that sum up the single path.
+/// What the net-worth fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and
+/// the lines that sum up the single path.
 fn fan_body(
     ui: &mut Ui,
     output: &Output,
@@ -908,14 +1013,7 @@ fn fan_body(
     table_toggle(ui, as_table);
 
     let current = fan.readout(index).map(|r| point_text(output, &r)).unwrap_or_default();
-    let top = last as f64;
-    Field::new(tr("Tax year")).show(ui, |ui, _| {
-        let spoken = match also(index) {
-            more if more.is_empty() => current.clone(),
-            more => trf("{fan} {more}", &[("fan", &current), ("more", &more)]),
-        };
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(spoken).show(ui);
-    });
+    year_slider(ui, selected, last, &current, also(index));
     Text::new(current).show(ui);
     if spending && output.summary.first_shortfall.is_none() {
         Text::new(tr("On the single path at the plan's assumptions, spending is paid in full in every tax year."))

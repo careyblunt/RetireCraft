@@ -18,6 +18,7 @@ use retirecraft_ui::projection::read_what_if;
 use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::spendable::FanView;
 use retirecraft_ui::uncertainty::MonteCarloOut;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -251,12 +252,17 @@ fn the_overview_has_no_input_field() {
         AccessRole::SearchInput,
         AccessRole::PasswordInput,
         AccessRole::SpinButton,
-        AccessRole::ComboBox,
         AccessRole::CheckBox,
         AccessRole::RadioButton,
     ] {
         assert!(names(&window, role).is_empty(), "no {role:?} on the Overview: {:?}", names(&window, role));
     }
+    // The two choices of what the chart shows are the view's own and change nothing of the plan (#666): no other
+    // choice is on the screen.
+    let choices = names(&window, AccessRole::ComboBox);
+    assert_eq!(choices.len(), 2, "only the chart's two switches: {choices:?}");
+    assert!(choices.iter().any(|n| n.starts_with("Chart shows")), "{choices:?}");
+    assert!(choices.iter().any(|n| n.starts_with("Amounts shown in")), "{choices:?}");
 }
 
 #[test]
@@ -409,8 +415,11 @@ fn the_keyboard_reaches_the_table_toggle_and_it_swaps_the_chart_for_a_table() {
     assert!(found, "Tab reaches the toggle, and egui's focus is on it");
     window.key(Key::Space, Modifiers::NONE).idle(3);
     let tables = names(&window, AccessRole::Table);
-    assert!(tables.iter().any(|n| n.starts_with("Net worth, ")), "the fan's numbers as a table: {tables:?}");
-    assert!(!names(&window, AccessRole::Image).iter().any(|n| n.starts_with("Net worth")), "in place of the chart");
+    assert!(tables.iter().any(|n| n.starts_with("Spendable money: ")), "the fan's numbers as a table: {tables:?}");
+    assert!(
+        !names(&window, AccessRole::Image).iter().any(|n| n.starts_with("Spendable money")),
+        "in place of the chart"
+    );
     let tree = window.tree();
     let toggle = tree.focused_key();
     assert!(tree.name_of(toggle).is_some_and(|n| n.starts_with("Show as table")), "the focus stays on the toggle");
@@ -594,10 +603,16 @@ fn the_fan_draws_in_the_accent_and_holds_3_to_1_on_the_surface_behind_it_in_ligh
 -> Result<(), Box<dyn std::error::Error>> {
     use craft::theme::{Mode, Rgba, contrast_ratio};
     use craft::ui::runtime::env::{Env, RootEnv};
-    for mode in [Mode::Light, Mode::Dark] {
+    for (mode, view, name) in [
+        (Mode::Light, FanView::Spendable, "Spendable money"),
+        (Mode::Dark, FanView::Spendable, "Spendable money"),
+        (Mode::Light, FanView::NetWorth, "Net worth"),
+        (Mode::Dark, FanView::NetWorth, "Net worth"),
+    ] {
         let (_dir, mut model) = crate::accounts::uk_shell()?;
         model.apply(Intent::Show(View::Overview));
         let screen = model.projection().ok_or("the Overview makes its results")?;
+        screen.set_fan_view(view);
         screen.set_paths(QUICK_PATHS);
         screen.wait();
         let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -612,10 +627,10 @@ fn the_fan_draws_in_the_accent_and_holds_3_to_1_on_the_surface_behind_it_in_ligh
         let charts: Vec<_> = tree
             .with_role(Role::Node(AccessRole::Image))
             .into_iter()
-            .filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("Net worth")))
+            .filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with(name)))
             .filter_map(|key| tree.bounds_of(key))
             .collect();
-        assert_eq!(charts.len(), 1, "{mode:?}: the fan is shown, and no bar of the share of paths beside it");
+        assert_eq!(charts.len(), 1, "{mode:?} {view:?}: the fan is shown, and no bar of the share of paths beside it");
         let tokens = (*Env::of_root(window.ctx()).tokens).clone();
         let accent = tokens.color.accent.solid;
         let shapes = window.frame_shapes();

@@ -14,6 +14,7 @@ use crate::i18n::{tr, trf, trn};
 use crate::overview::{FanInputs, OverviewModel, page_surface};
 use crate::panel::Panel;
 use crate::projection::figures_and_disclaimer;
+use crate::spendable::FanView;
 use crate::uncertainty::{DiagnosticsOut, ages_of};
 use craft::egui::Ui;
 use craft::egui::{Rect, pos2};
@@ -218,32 +219,43 @@ fn count_label(v: f64) -> String {
 fn fan_gutter(
     cx: &ContentPainterCx<'_>,
     rect: Rect,
-    output: &Output,
+    fan: Option<&FanInputs>,
+    currency: &str,
     surface: craft::theme::Rgba,
     patterns: bool,
 ) -> f32 {
-    let Some(inputs) = FanInputs::of(output) else { return 0.0 };
+    let Some(fan) = fan else { return 0.0 };
     let style = ChartStyle::on_surface(cx.style_cx().tokens, surface).with_patterns(patterns);
-    let axis = |v: f64| money(&output.currency, v, Style::Compact);
-    inputs.fan().layout(&cx.painter, rect, &style, &axis).plot.left() - rect.left()
+    let axis = |v: f64| money(currency, v, Style::Compact);
+    fan.fan().layout(&cx.painter, rect, &style, &axis).plot.left() - rect.left()
+}
+
+/// What the charts under the fan are drawn with: the result, the fan above them and the year its slider is on.
+pub struct UnderFan<'a> {
+    /// The result.
+    pub output: &'a Output,
+    /// The Overview of it.
+    pub model: &'a OverviewModel,
+    /// What the fan is drawn from, so these charts start their plot where the fan's does: a tax year is above its own.
+    pub fan: Option<&'a FanInputs>,
+    /// Which fan is above them.
+    pub view: FanView,
+    /// Whether the plan has spending.
+    pub spending: bool,
+    /// Whether the simulated paths are still running.
+    pub running: bool,
+    /// The fan's slider.
+    pub selected: f64,
+    /// The fan's "Show as table" toggle, which swaps these charts for their table as well.
+    pub as_table: bool,
 }
 
 /// "Paths still paying" and, above it, when the paths first ran short, both under the fan (#664, #665): the chart, its
 /// readout for the tax year the fan's slider is on, and "About this chart", closed until the user opens it, which holds
 /// what they are and the figures and disclaimer (#660). With no path short there is a sentence and nothing drawn; when
 /// the result has no such figures, the reason.
-///
-/// `selected` is the fan's slider; `as_table` is the fan's "Show as table" toggle, which swaps these charts for their
-/// table as well.
-pub fn show(
-    ui: &mut Ui,
-    output: &Output,
-    model: &OverviewModel,
-    spending: bool,
-    running: bool,
-    selected: f64,
-    as_table: bool,
-) {
+pub fn show(ui: &mut Ui, under: &UnderFan<'_>) {
+    let UnderFan { output, model, spending, running, selected, as_table, .. } = *under;
     let still = model.still_paying.as_ref().filter(|_| spending);
     let charted = still.filter(|s| s.failed() > 0);
     if let Some(still) = charted {
@@ -253,7 +265,7 @@ pub fn show(
             if as_table {
                 table(ui, &counts_table(heading, still, true), &TableOptions::full_height());
             } else {
-                bars(ui, output, heading, still, index);
+                bars(ui, under, heading, still, index);
                 Text::new(tr("Bars: how many simulated paths first ran short in each tax year. Its scale is its own, and it is marked on the tax year the slider above is on.")).shade(Shade::Muted).show(ui);
             }
             Text::new(still.first_short_readout(index)).show(ui);
@@ -272,9 +284,9 @@ pub fn show(
                 ))
                 .show(ui);
             }
-            Some(still) => chart(ui, output, heading, still, selected, as_table),
+            Some(still) => chart(ui, under, heading, still),
         }
-        about(ui, output, charted.is_some());
+        about(ui, output, charted.is_some(), under.view);
     });
 }
 
@@ -283,7 +295,8 @@ fn clamp(selected: f64, still: &StillPaying) -> usize {
 }
 
 /// The bars of how many paths first ran short in each tax year, on the fan's axis.
-fn bars(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying, index: usize) {
+fn bars(ui: &mut Ui, under: &UnderFan<'_>, heading: &'static str, still: &StillPaying, index: usize) {
+    let currency = under.output.currency.as_str();
     let labels: Vec<String> = still.years.iter().map(|y| y.label.clone()).collect();
     let (first, last) = (labels.first().cloned().unwrap_or_default(), labels.last().cloned().unwrap_or_default());
     let most = still.most();
@@ -302,7 +315,7 @@ fn bars(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying
     let top = f64::from(most.map_or(0, |(_, n)| n)).max(5.0);
     let (surface, patterns) = (page_surface(ui), crate::chart::patterns(ui));
     Picture::painter(name, ThumbAspect::new(8, 1), |cx: &ContentPainterCx<'_>, rect| {
-        let gutter = fan_gutter(cx, rect, output, surface, patterns);
+        let gutter = fan_gutter(cx, rect, under.fan, currency, surface, patterns);
         let style = ChartStyle::on_surface_in(cx.style_cx().tokens, surface, Palette::Accent).with_patterns(patterns);
         let series = [Series { label: heading, values: &[] }];
         let chart = Line::new(&labels, &series).without_legend().value_range(0.0, top).gutter_at_least(gutter);
@@ -329,9 +342,10 @@ fn bars(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying
 }
 
 /// The picture or its table, its key and the readout.
-fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPaying, selected: f64, as_table: bool) {
-    let index = clamp(selected, still);
-    if as_table {
+fn chart(ui: &mut Ui, under: &UnderFan<'_>, heading: &'static str, still: &StillPaying) {
+    let currency = under.output.currency.as_str();
+    let index = clamp(under.selected, still);
+    if under.as_table {
         table(ui, &counts_table(heading, still, false), &TableOptions::full_height());
     } else {
         let labels: Vec<String> = still.years.iter().map(|y| y.label.clone()).collect();
@@ -339,7 +353,7 @@ fn chart(ui: &mut Ui, output: &Output, heading: &'static str, still: &StillPayin
         let (surface, patterns) = (page_surface(ui), crate::chart::patterns(ui));
         let name = summary(tr("Paths still paying"), still);
         Picture::painter(name, ThumbAspect::new(6, 1), |cx: &ContentPainterCx<'_>, rect| {
-            let gutter = fan_gutter(cx, rect, output, surface, patterns);
+            let gutter = fan_gutter(cx, rect, under.fan, currency, surface, patterns);
             let tokens = cx.style_cx().tokens;
             let style = ChartStyle::on_surface_in(tokens, surface, Palette::Accent).with_patterns(patterns);
             let series = [Series { label: heading, values: &shares }];
@@ -375,12 +389,26 @@ pub fn about_title(output: &Output) -> String {
 }
 
 /// "About this chart": what the charts are, and the figures and disclaimer.
-fn about(ui: &mut Ui, output: &Output, charted: bool) {
+fn about(ui: &mut Ui, output: &Output, charted: bool, view: FanView) {
     Section::new(about_title(output)).id_salt("about_paths_still_paying").initially_open(false).show(ui, |ui, _| {
         Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+            match view {
+                FanView::Spendable => {
+                    Text::new(tr(
+                        "The fan shows spendable money: the balance of the accounts at the end of each tax year across the simulated paths, without property or debts. Its bands hold the middle 50%, 80% and 96% of paths, from the 25th to the 75th percentile, the 10th to the 90th and the 2nd to the 98th, with the median as a line. A path whose accounts are under half a currency unit is counted as at zero, so the bands reach 0 where paths run out; a path can run short while an account that can't be drawn on still holds money, and is then not at zero. The amounts switch between today's money and the money of each year by each year's prices at its end, with no new run. Choose net worth to see property and debts counted and the plan's single path.",
+                    ))
+                    .show(ui);
+                }
+                FanView::NetWorth => {
+                    Text::new(tr(
+                        "The fan shows net worth, which counts property and debts, so it can stay high after the money to pay spending has run out. Choose spendable money to see the accounts alone.",
+                    ))
+                    .show(ui);
+                }
+            }
             if charted {
                 Text::new(tr(
-                    "A simulated path has paid spending in every year so far until the first tax year in which its spending and tax were not paid in full. Each bar of the first chart is a tax year: its height is how many paths first ran short in it. The line of the second chart starts at 100% and can only fall, for a path that has run short stays out of it; it ends at the share of paths that last, which the first figure of this screen gives. The fan above shows net worth, which can stay high after the money to pay spending has run out.",
+                    "A simulated path has paid spending in every year so far until the first tax year in which its spending and tax were not paid in full. Each bar of the first chart is a tax year: its height is how many paths first ran short in it. The line of the second chart starts at 100% and can only fall, for a path that has run short stays out of it; it ends at the share of paths that last, which the first figure of this screen gives.",
                 ))
                 .show(ui);
                 Text::new(tr("\"Show as table\" gives each tax year's counts in place of the charts.")).show(ui);

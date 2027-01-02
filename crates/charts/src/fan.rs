@@ -197,19 +197,38 @@ fn band_candidates(tokens: &Tokens, palette: Palette) -> Vec<Rgba> {
 /// With [`Palette::Accent`], a tone is first tried only at fills that still show ([`ACCENT_MIN_BAND_OPACITY`]) and leave normal
 /// text its contrast: where the strong accent would hold only over fills too faint to see, a lighter accent tone takes
 /// the edges and the fills are tints of it.
-fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Palette) -> (Rgba, [Rgba; 2]) {
-    let fills_of = |series: Rgba, (outer, inner): (f32, f32)| -> [Rgba; 2] {
-        [painted(series.faded(outer)), painted(series.faded(inner))]
+fn band_colours(
+    tokens: &Tokens,
+    surface: Rgba,
+    candidates: &[Rgba],
+    palette: Palette,
+    bands: usize,
+) -> (Rgba, Vec<Rgba>) {
+    type Choice = (Rgba, Vec<Rgba>);
+    // The fills step from the outer band's opacity to the inner one's, evenly; with two bands they are the two.
+    let fills_of = |series: Rgba, (outer, inner): (f32, f32)| -> Vec<Rgba> {
+        let last = bands.saturating_sub(1).max(1);
+        (0..bands)
+            .map(|i| {
+                let opacity = if i == 0 {
+                    outer
+                } else if i >= last {
+                    inner
+                } else {
+                    outer + (inner - outer) * (i as f32) / (last as f32)
+                };
+                painted(series.faded(opacity))
+            })
+            .collect()
     };
-    let score = |(series, fills): &(Rgba, [Rgba; 2])| least_contrast(*series, &backdrops(surface, fills));
+    let score = |(series, fills): &Choice| least_contrast(*series, &backdrops(surface, fills));
     if palette == Palette::Accent {
         let firm = FILL_STEPS.iter().filter(|(outer, _)| *outer >= ACCENT_MIN_BAND_OPACITY);
         let mut firm =
             candidates.iter().flat_map(|series| firm.clone().map(|step| (*series, fills_of(*series, *step))));
         // The single line and the marker, in normal text, must still hold over the firmer fills.
-        let text_holds = |(_, fills): &(Rgba, [Rgba; 2])| {
-            least_contrast(tokens.color.text.normal, &backdrops(surface, fills)) >= PICK_CONTRAST
-        };
+        let text_holds =
+            |(_, fills): &Choice| least_contrast(tokens.color.text.normal, &backdrops(surface, fills)) >= PICK_CONTRAST;
         if let Some(option) = firm.find(|o| score(o) >= PICK_CONTRAST && text_holds(o)) {
             return option;
         }
@@ -217,7 +236,7 @@ fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Pa
     // Normal text last, for a theme whose candidates are all too close to its surfaces.
     let candidates = candidates.iter().copied().chain([tokens.color.text.normal]);
     let options = candidates.flat_map(|series| FILL_STEPS.iter().map(move |step| (series, fills_of(series, *step))));
-    let mut best: Option<((Rgba, [Rgba; 2]), f64)> = None;
+    let mut best: Option<(Choice, f64)> = None;
     for option in options {
         let s = score(&option);
         if s >= PICK_CONTRAST {
@@ -227,7 +246,7 @@ fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Pa
             best = Some((option, s));
         }
     }
-    best.map_or((tokens.color.text.normal, [Rgba([0, 0, 0, 0]); 2]), |(option, _)| option)
+    best.map_or((tokens.color.text.normal, vec![Rgba([0, 0, 0, 0]); bands]), |(option, _)| option)
 }
 
 /// The contrast the axis labels need on the surface (WCAG 1.4.3, text).
@@ -270,8 +289,15 @@ impl FanColours {
     /// show (the strong accent where it can, a lighter accent tone where it can't), the fills are faint tints of that
     /// tone, and a mark that needs another colour falls back on other accent tones, not the data series.
     pub fn on_surface_in(tokens: &Tokens, surface: Rgba, palette: Palette) -> FanColours {
+        FanColours::on_surface_with_bands(tokens, surface, palette, 2)
+    }
+
+    /// [`FanColours::on_surface_in`] for a fan of `bands` nested bands (at least 2; fewer are taken as 2): their fills
+    /// step from the outer band's opacity to the inner one's, and each mark is checked against every fill laid over the
+    /// ones outside it. With 2 bands this is [`FanColours::on_surface_in`].
+    pub fn on_surface_with_bands(tokens: &Tokens, surface: Rgba, palette: Palette, bands: usize) -> FanColours {
         let spare = band_candidates(tokens, palette);
-        let (series, fills) = band_colours(tokens, surface, &spare, palette);
+        let (series, fills) = band_colours(tokens, surface, &spare, palette, bands.max(2));
         let under = backdrops(surface, &fills);
         let text = &tokens.color.text;
         // A text colour first, then normal text, then the palette's colours other than the bands'.

@@ -42,6 +42,7 @@ mod search_task;
 mod sentences;
 mod settings;
 mod shell;
+mod spendable;
 mod spending;
 mod start;
 mod still_paying;

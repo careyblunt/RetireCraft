@@ -7,6 +7,7 @@
 //! keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
+use crate::basis_switch::BasisSwitch;
 use crate::flat;
 use crate::header::Header;
 use crate::i18n::{tr, tr_text, trf};
@@ -17,6 +18,7 @@ use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
+use crate::spendable::{FanControls, FanView, Spendable};
 use crate::still_paying;
 use crate::uncertainty::{DiagnosticsOut, run_monte_carlo, spending_rule};
 use craft::egui::{Context, Ui};
@@ -91,7 +93,13 @@ impl Failure {
 type Edits = Option<Vec<Value>>;
 
 /// What a run on its own thread gives: its result, and `monte_carlo`'s diagnostics of the same run when it has them.
-type Ran = (Output, Option<DiagnosticsOut>);
+type Ran = (Output, Option<Simulated>);
+
+/// What `monte_carlo` says of the run beyond the bands `project` gives: the diagnostics, and the accounts' balance.
+struct Simulated {
+    diagnostics: DiagnosticsOut,
+    spendable: Option<Spendable>,
+}
 
 /// The single path `single` with the fan of `monte_carlo`, as `project` gives it, and `monte_carlo`'s diagnostics: the
 /// Monte Carlo runs once, through the operation the CLI and MCP call, and the bands, the share of paths that last and the
@@ -111,7 +119,8 @@ fn with_monte_carlo(session: &Session, args: &Args, single: Output, control: &Ru
         spending_rule,
         bands: run.bands.iter().map(|b| b.band.clone()).collect(),
     });
-    Ok((output, Some(run.diagnostics)))
+    let spendable = Spendable::of(&run);
+    Ok((output, Some(Simulated { diagnostics: run.diagnostics, spendable })))
 }
 
 /// A run of `project` on its own thread.
@@ -179,6 +188,11 @@ pub struct ProjectionScreen {
     /// What `monte_carlo` found of the run shown, for when its paths that ran short first did so; `None` for the single
     /// path alone, a what-if, whose runs have none, and a run whose diagnostics could not be had.
     diagnostics: Option<DiagnosticsOut>,
+    /// The accounts' balance across the paths of the run shown, which the fan of spendable money draws; `None` under the
+    /// same conditions as `diagnostics` (#666).
+    spendable: Option<Spendable>,
+    /// Which fan the Overview shows and in which basis: the view's own state, not the household's.
+    fan: FanControls,
     /// Why the last run failed, while it stands.
     failure: Option<Failure>,
     /// The period the year slider is on.
@@ -242,6 +256,8 @@ impl ProjectionScreen {
             paths: None,
             output: None,
             diagnostics: None,
+            spendable: None,
+            fan: FanControls::default(),
             failure: None,
             selected: 0.0,
             job: None,
@@ -285,6 +301,7 @@ impl ProjectionScreen {
         let edited = self.shown_what_if;
         self.output.as_ref().map(|output| {
             OverviewModel::with_diagnostics(output, self.facts.as_ref(), edited, self.diagnostics.as_ref())
+                .with_spendable(output, self.spendable.clone())
         })
     }
 
@@ -311,6 +328,29 @@ impl ProjectionScreen {
     /// Whether the link to Net worth was pressed since the last call, for the shell to open it (#537).
     pub fn take_net_worth_request(&mut self) -> bool {
         std::mem::take(&mut self.wants_net_worth)
+    }
+
+    /// Shows the Overview's fan of spendable money or of net worth: what the chart's choice of fan does, for scripts and
+    /// tests. It is the view's own state; nothing runs.
+    pub fn set_fan_view(&mut self, view: FanView) {
+        self.fan.view = view;
+    }
+
+    /// Has the screen read and change the Results tabs' shared choice of basis, in place of one of its own
+    /// ([`ShellModel::basis`](crate::shell::ShellModel::basis)).
+    pub fn share_basis(&mut self, basis: BasisSwitch) {
+        self.fan.basis = basis;
+    }
+
+    /// Shows the fan of spendable money in today's money (`true`) or the money of each year: what the chart's basis switch
+    /// does, for scripts and tests. It is the view's own state; nothing runs.
+    pub fn set_basis_real(&mut self, real: bool) {
+        self.fan.basis.choose(real);
+    }
+
+    /// Whether the fan of spendable money is shown in today's money: the switch's pick, else the result's own basis.
+    pub fn basis_real(&self) -> Option<bool> {
+        self.output.as_ref().map(|output| self.fan.basis.real(output.real))
     }
 
     /// Shows the fan as a table, or as the chart: what the "Show as table" toggle does, for scripts and tests.
@@ -439,7 +479,7 @@ impl ProjectionScreen {
             return;
         };
         match result {
-            Ok((output, diagnostics)) => self.take(output, what_if, diagnostics),
+            Ok((output, simulated)) => self.take(output, what_if, simulated),
             // A run the user cancelled is no failure: the result before it stays, as it was.
             Err(OpError::Cancelled) => self.cancelled = true,
             Err(error) => self.failure = Some(Failure::of(&error)),
@@ -448,11 +488,16 @@ impl ProjectionScreen {
 
     /// Shows `output`: the single path of an edit, then the run that adds its fan. `diagnostics` are `monte_carlo`'s for
     /// the same run, which say when the paths that ran short first did; the single path has none.
-    fn take(&mut self, output: Output, what_if: bool, diagnostics: Option<DiagnosticsOut>) {
+    fn take(&mut self, output: Output, what_if: bool, simulated: Option<Simulated>) {
         let last = output.periods.len().saturating_sub(1) as f64;
         self.selected = self.selected.clamp(0.0, last);
         self.output = Some(output);
+        let (diagnostics, spendable) = match simulated {
+            Some(Simulated { diagnostics, spendable }) => (Some(diagnostics), spendable),
+            None => (None, None),
+        };
         self.diagnostics = diagnostics;
+        self.spendable = spendable;
         self.shown_what_if = what_if;
         self.failure = None;
     }
@@ -525,7 +570,14 @@ impl ProjectionScreen {
                     overview::show_key_figures(ui, model, spending, progress.is_some());
                     let still = model.still_paying.as_ref().filter(|s| spending && s.failed() > 0);
                     let also = |index: usize| still.map(|s| format!("{} {}", s.first_short_readout(index), s.readout(index))).unwrap_or_default();
-                    overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table, &also);
+                    let inputs = self.fan.inputs(output, model);
+                    let fan = overview::FanState {
+                        controls: &mut self.fan,
+                        selected: &mut self.selected,
+                        as_table: &mut self.table,
+                        running: progress.is_some(),
+                    };
+                    overview::show_fan(ui, output, model, inputs.as_ref(), spending, fan, &also);
                     // Hosted in the shell, the fan links to Net worth, which shows what it is made of (#537).
                     if self.hosted {
                         let link = flat::icon_button(tr("See what net worth is made of"), flat::ROW_CLOSED)
@@ -537,7 +589,18 @@ impl ProjectionScreen {
                     }
                     // The paths still paying, on the fan's axis, with "About this chart", which holds the figures and
                     // disclaimer (R18, #660).
-                    still_paying::show(ui, output, model, spending, progress.is_some(), self.selected, self.table);
+                    let inputs = self.fan.inputs(output, model);
+                    let under = still_paying::UnderFan {
+                        output,
+                        model,
+                        fan: inputs.as_ref(),
+                        view: self.fan.view_in_force(model),
+                        spending,
+                        running: progress.is_some(),
+                        selected: self.selected,
+                        as_table: self.table,
+                    };
+                    still_paying::show(ui, &under);
                     overview::show_key_dates(ui, model);
                     let total = self.panel_count.unwrap_or(model.warning_total);
                     panel = overview::show_top_warnings(ui, model, total);
